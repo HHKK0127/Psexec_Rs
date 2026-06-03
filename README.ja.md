@@ -304,8 +304,7 @@ MIT ライセンス — LICENSE ファイルを参照してください。
 
 ## 著者
 
-HHKK0127  
-メール: user@example.com
+HHKK0127
 
 ---
 
