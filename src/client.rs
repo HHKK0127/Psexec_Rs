@@ -10,10 +10,10 @@ use windows_sys::Win32::System::Services::SC_HANDLE;
 use crate::cli::RunOptions;
 use crate::consts::{PIPE_PREFIX, SERVICE_PREFIX};
 use crate::error::{
-    PsexecRsError, Result, EXIT_INTERNAL, EXIT_PIPE_COMM, EXIT_REMOTE_SPAWN,
+    PsexecRsError, Result, EXIT_INTERNAL, EXIT_PIPE_COMM, EXIT_REMOTE_SPAWN, EXIT_SERVICE_START,
 };
 use crate::pipes::{self, Direction};
-use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_OK, MSGID_STOP};
+use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_OK, MSGID_STARTED, MSGID_STOP};
 use crate::scm::{self, Scm};
 use crate::share;
 use crate::win::{self, Wide};
@@ -136,10 +136,15 @@ struct Guard {
     name: String,
     service: SC_HANDLE,
     copied: bool,
+    detach: bool,
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
+        if self.detach {
+            // 切り離し時はサービスと exe をサービス自身が後始末する
+            return;
+        }
         if !self.service.is_null() {
             for _ in 0..25 {
                 if scm::stop(self.service, 5_000).is_ok() {
@@ -256,6 +261,30 @@ fn relay(control: HANDLE, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE) -> i32 
     code
 }
 
+/// 切り離し起動の STARTED を待つ。
+fn wait_started(control: HANDLE) -> i32 {
+    loop {
+        match pipes::peek_available(control) {
+            None => return EXIT_PIPE_COMM,
+            Some(0) => {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Some(_) => {}
+        }
+        match pipes::read_msg(control) {
+            Ok(m) if m.msg_id == MSGID_STARTED => return 0,
+            Ok(m) if m.msg_id == MSGID_FAILED => {
+                let mut r = m.reader();
+                eprintln!("[!] {}", r.str().unwrap_or_default());
+                return EXIT_SERVICE_START;
+            }
+            Ok(_) => continue,
+            Err(_) => return EXIT_PIPE_COMM,
+        }
+    }
+}
+
 fn run_host(
     opts: &RunOptions,
     host: &str,
@@ -264,10 +293,17 @@ fn run_host(
 ) -> Result<i32> {
     let mut settings = opts.settings.clone();
     let suffix = rand_suffix();
+    let detach = settings.detach;
     let name = opts
         .service_name_override
         .clone()
-        .unwrap_or_else(|| format!("{}{}", SERVICE_PREFIX, suffix));
+        .unwrap_or_else(|| {
+            if detach {
+                format!("{}d_{}", SERVICE_PREFIX, suffix)
+            } else {
+                format!("{}{}", SERVICE_PREFIX, suffix)
+            }
+        });
     let base = format!("{}{}", PIPE_PREFIX, suffix);
 
     let session = share::open(host, opts.user.as_deref(), password)?;
@@ -289,6 +325,7 @@ fn run_host(
         name: name.clone(),
         service: std::ptr::null_mut(),
         copied: true,
+        detach,
     };
 
     let scm = Scm::connect(Some(host))?;
@@ -302,11 +339,12 @@ fn run_host(
     };
 
     let bin_path = format!(
-        "\"{}\" -service -name {} -pipe {} -parent {}",
+        "\"{}\" -service -name {} -pipe {} -parent {}{}",
         remote_exe,
         name,
         base,
-        std::process::id()
+        std::process::id(),
+        if detach { " -detach" } else { "" }
     );
 
     let service = scm::create(&scm, &name, &bin_path, account)?;
@@ -339,6 +377,18 @@ fn run_host(
     CTRL_HANDLE.store(control as isize, Ordering::Relaxed);
     unsafe {
         windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_ctrl), 1);
+    }
+
+    if detach {
+        // 切り離し: 起動確認だけして復帰する。後始末はサービス側が行う。
+        let code = wait_started(control);
+        for h in [control, stdin, stdout, stderr] {
+            pipes::disconnect(h);
+            pipes::close(h);
+        }
+        drop(guard);
+        drop(session);
+        return Ok(code);
     }
 
     let code = relay(control, stdin, stdout, stderr);

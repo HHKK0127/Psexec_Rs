@@ -146,6 +146,14 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
     while i < args.len() {
         let arg = &args[i];
 
+        // アプリ確定後はすべてアプリの引数として扱う（PsExec 互換）。
+        // 例: `cmd /c ping -n 10 host` の `-n 10` をオプションとして食わない。
+        if !cli.app.is_empty() {
+            cli.app_args.push(arg.clone());
+            i += 1;
+            continue;
+        }
+
         match arg.as_str() {
             // Help options
             "-?" | "/?" | "-h" | "--help" => {
@@ -524,6 +532,7 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
         session_id,
         interactive: cli.interactive,
         dont_wait: cli.dont_wait,
+        detach: cli.dont_wait,
         timeout_secs: cli.terminate_after.unwrap_or(0),
         run_elevated: cli.elevate,
         run_limited: cli.run_limited,
@@ -849,5 +858,23 @@ mod tests {
         let cli = parse_command_line_args(&args).unwrap();
         assert_eq!(cli.password_file, Some("C:\\pw.txt".to_string()));
         assert!(cli.password_file_delete);
+    }
+
+    #[test]
+    fn test_options_after_app_are_args() {
+        let args = vec![
+            "\\\\server".to_string(),
+            "-s".to_string(),
+            "cmd".to_string(),
+            "/c".to_string(),
+            "ping".to_string(),
+            "-n".to_string(),
+            "10".to_string(),
+            "127.0.0.1".to_string(),
+        ];
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.app, "cmd");
+        assert_eq!(cli.app_args, vec!["/c", "ping", "-n", "10", "127.0.0.1"]);
+        assert_eq!(cli.timeout_seconds, None);
     }
 }

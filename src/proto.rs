@@ -6,6 +6,7 @@ pub const MSGID_START_APP: u16 = 5;
 pub const MSGID_FAILED: u16 = 6;
 pub const MSGID_EXIT_CODE: u16 = 7;
 pub const MSGID_STOP: u16 = 8;
+pub const MSGID_STARTED: u16 = 9;
 
 const HEADER_FIXED: usize = 2 + 4 + 4; // msg_id + process_id + payload_len
 const MAX_PAYLOAD: usize = 1 << 20;

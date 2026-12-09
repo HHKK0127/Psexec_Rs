@@ -212,7 +212,7 @@ pub fn sweep_orphans(host: Option<&str>) {
             for i in 0..returned as usize {
                 let entry = unsafe { &*base.add(i) };
                 let name = unsafe { from_wide_ptr(entry.lpServiceName) };
-                if !name.starts_with(SERVICE_PREFIX) {
+                if !name.starts_with(SERVICE_PREFIX) || name.contains("_d_") {
                     continue;
                 }
                 let w = Wide::new(&name);

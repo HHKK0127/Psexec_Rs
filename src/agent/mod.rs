@@ -21,6 +21,7 @@ use windows_sys::Win32::System::Services::{
 };
 
 use crate::error::EXIT_INTERNAL;
+use crate::proto::{RemMsg, MSGID_STARTED};
 use crate::win::{from_wide_ptr, Wide};
 
 pub static STOP: AtomicBool = AtomicBool::new(false);
@@ -106,6 +107,20 @@ fn run_body() {
     }
 
     CHILD.store(session.child_handle().map(|h| h as isize).unwrap_or(0), Ordering::Relaxed);
+
+    if session.settings.detach {
+        // 切り離し: 起動を通知し、子の終了まで待つ。制御パイプ切断では止めない。
+        let _ = crate::pipes::write_msg(session.control, &RemMsg::new(MSGID_STARTED, 0));
+        report(SERVICE_RUNNING, 0, 0);
+        let code = session.wait(session.settings.timeout_secs).unwrap_or(0);
+        let _ = crate::pipes::write_msg(session.control, &session.exit_code_msg(code));
+        report(SERVICE_STOP_PENDING, 0, 0);
+        session.close();
+        self_cleanup();
+        report(SERVICE_STOPPED, 0, 0);
+        return;
+    }
+
     session.spawn_control_reader(session.job_raw());
 
     report(SERVICE_RUNNING, SERVICE_ACCEPT_STOP, 0);
