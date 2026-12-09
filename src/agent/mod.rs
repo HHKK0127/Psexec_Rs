@@ -67,38 +67,47 @@ unsafe extern "system" fn ctrl(_ctrl_type: u32) -> windows_sys::core::BOOL {
     1
 }
 
-/// 削除対象のパス。サービス自身の exe と、`-c` で転送されたアプリ。
-fn cleanup_paths(app: &str) -> Vec<std::path::PathBuf> {
+/// 削除対象。サービス自身の exe（フルパス）と、`-c` で転送されたファイル
+/// （`psexec_rs_<hash>_*` のワイルドカード。basename のメタ文字を避ける）。
+fn cleanup_targets(app: &str) -> Vec<std::path::PathBuf> {
     let mut paths = Vec::new();
     if let Ok(p) = crate::win::module_path() {
         paths.push(p);
     }
-    // -c の転送ファイルは ADMIN$ 直下の psexec_rs_<hex>_<basename>
-    let name = std::path::Path::new(app)
+    let app_path = std::path::Path::new(app);
+    let name = app_path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if name.starts_with(crate::consts::SERVICE_PREFIX)
-        && !paths.iter().any(|p| p.to_string_lossy() == app)
-    {
-        paths.push(std::path::PathBuf::from(app));
+    if let Some(rest) = name.strip_prefix(crate::consts::SERVICE_PREFIX) {
+        if let Some(i) = rest.find('_') {
+            let pat = format!("{}{}_*", crate::consts::SERVICE_PREFIX, &rest[..i]);
+            if let Some(dir) = app_path.parent() {
+                paths.push(dir.join(pat));
+            }
+        }
     }
     paths
 }
 
 /// 再起動時の削除を予約する（ヘルパーが失敗しても残らないための保険）。
+/// ワイルドカードは MoveFileExW では使えないのでスキップする。
 fn register_reboot_delete(app: &str) {
-    for p in cleanup_paths(app) {
-        spawn::move_file_delay_until_reboot(&p);
+    for p in cleanup_targets(app) {
+        if !p.to_string_lossy().contains('*') {
+            spawn::move_file_delay_until_reboot(&p);
+        }
     }
 }
 
 /// サービス自身の exe と転送ファイルを後始末する。
 fn self_cleanup(app: &str) {
-    let paths = cleanup_paths(app);
+    let paths = cleanup_targets(app);
     if !spawn::spawn_self_delete(&paths) {
         for p in &paths {
-            spawn::move_file_delay_until_reboot(p);
+            if !p.to_string_lossy().contains('*') {
+                spawn::move_file_delay_until_reboot(p);
+            }
         }
         eprintln!("[!] self-delete helper failed; scheduled deletion at reboot");
     }
