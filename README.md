@@ -7,7 +7,7 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 ![Rust](https://img.shields.io/badge/Rust-1.75%2B-red)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-blue)
 ![Status](https://img.shields.io/badge/Status-WIP-orange)
-![License](https://img.shields.io/badge/License-MIT-green)
+![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-green)
 
 ## 実装状況
 
@@ -173,7 +173,14 @@ cargo test --lib
 
 ## ライセンス
 
-MIT。`LICENSE` を参照してください。著作権者は `LICENSE` の記載どおりです。
+MIT または Apache-2.0 のデュアルライセンスです。どちらかを選んで利用できます。
+
+- [LICENSE-MIT](LICENSE-MIT)
+- [LICENSE-APACHE](LICENSE-APACHE)
+
+帰属表示は [NOTICE](NOTICE) にあります。派生作品を配布する場合は NOTICE の内容を引き継いでください。著作権表示は各ライセンスファイルに記載しています。
+
+PsExec は Microsoft Corporation の商標です。本プロジェクトは Microsoft と提携していません。
 
 CLI の構文と終了コードの慣習は、Sysinternals PsExec と PowerAdmin PAExec に倣っています。実装は独立したものです。
 
@@ -223,4 +230,11 @@ psexec_rs \\srv01,srv02 -c -f .\tool.exe
 
 ## ライセンス
 
-MIT。
+MIT または Apache-2.0 のデュアルライセンスです。どちらかを選んで利用できます。
+
+- [LICENSE-MIT](LICENSE-MIT)
+- [LICENSE-APACHE](LICENSE-APACHE)
+
+帰属表示は [NOTICE](NOTICE) にあります。派生作品を配布する場合は NOTICE の内容を引き継いでください。著作権表示は各ライセンスファイルに記載しています。
+
+PsExec は Microsoft Corporation の商標です。本プロジェクトは Microsoft と提携していません。

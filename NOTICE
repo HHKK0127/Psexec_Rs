@@ -1,0 +1,9 @@
+Psexec_rs
+Copyright 2026 HHKK0127
+
+本プロジェクトは、Sysinternals PsExec および PowerAdmin PAExec の
+コマンドライン構文と終了コードの慣習を参考にしています。
+実装は独立したもので、両者のコードは含みません。
+
+PsExec は Microsoft Corporation の商標です。
+本プロジェクトは Microsoft と提携していません。

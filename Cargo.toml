@@ -2,6 +2,11 @@
 name = "psexec_rs"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "PsExec 互換の Windows リモート実行ツール（Rust 実装）"
+repository = "https://github.com/HHKK0127/Psexec_Rs"
+keywords = ["psexec", "windows", "remote-execution", "smb", "sysinternals"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 rand = "0.8"
