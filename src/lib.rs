@@ -4,5 +4,6 @@ pub mod consts;
 pub mod error;
 pub mod pipes;
 pub mod proto;
+pub mod scm;
 pub mod settings;
 pub mod win;
