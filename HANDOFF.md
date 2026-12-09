@@ -1,4 +1,4 @@
-# Handoff Document: PAExec-rs (Windows Remote Command Execution Tool)
+# Handoff Document: Psexec_rs (Windows Remote Command Execution Tool)
 
 [English](#handoff-document-paexec-rs-windows-remote-command-execution-tool) | [日本語](#ハンドオフドキュメント-paexec-rs)
 
@@ -32,7 +32,7 @@ A comprehensive Windows remote command execution tool written in Rust, combining
 ## 2. Current State and Known Issues
 
 ### Build Status
-- ✅ **Compiles successfully** — `cargo build --release` produces `target/release/psexec-rs.exe`
+- ✅ **Compiles successfully** — `cargo build --release` produces `target/release/psexec_rs.exe`
 - ✅ **Release Build**: 2.6 MB, fully statically linked
 - ✅ **All 20+ unit tests pass** — Phase 1-11 implementation verified
 - ⚠️ **No CI/CD pipeline** — manual testing only
@@ -160,22 +160,22 @@ src/
 ```bash
 cargo build --release
 ```
-Output: `target/release/psexec-rs.exe` (2.6 MB)
+Output: `target/release/psexec_rs.exe` (2.6 MB)
 
 ### Run
 ```bash
 # GUI mode (default or explicit)
-./target/release/psexec-rs.exe
-./target/release/psexec-rs.exe --gui
+./target/release/psexec_rs.exe
+./target/release/psexec_rs.exe --gui
 
 # CLI mode (modern syntax)
-./target/release/psexec-rs.exe exec --host localhost --command "cmd" --args "/c echo Hello"
+./target/release/psexec_rs.exe exec --host localhost --command "cmd" --args "/c echo Hello"
 
 # CLI mode (legacy PsExec syntax)
-./target/release/psexec-rs.exe \\computer1,computer2 cmd /c "dir"
+./target/release/psexec_rs.exe \\computer1,computer2 cmd /c "dir"
 
 # Service mode
-./target/release/psexec-rs.exe -service
+./target/release/psexec_rs.exe -service
 ```
 
 ### Dependencies
@@ -236,7 +236,7 @@ Key crates (pinned in Cargo.toml):
 
 ---
 
-# ハンドオフドキュメント: PAExec-rs
+# ハンドオフドキュメント: Psexec_rs
 
 ## 1. 完成した作業のサマリー
 
@@ -287,13 +287,13 @@ Rust で実装された包括的な Windows リモートコマンド実行ツー
 cargo build --release
 
 # GUI モード
-./target/release/psexec-rs.exe
+./target/release/psexec_rs.exe
 
 # CLI モード
-./target/release/psexec-rs.exe exec --host localhost --command cmd
+./target/release/psexec_rs.exe exec --host localhost --command cmd
 
 # Service モード
-./target/release/psexec-rs.exe -service
+./target/release/psexec_rs.exe -service
 ```
 
 ## 4. 次のステップ
