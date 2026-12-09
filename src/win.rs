@@ -44,6 +44,11 @@ pub fn ok(b: i32) -> bool {
     b != 0
 }
 
+/// 標準ハンドル（`STD_INPUT_HANDLE` 等）を取得する。
+pub fn std_handle(which: u32) -> windows_sys::Win32::Foundation::HANDLE {
+    unsafe { windows_sys::Win32::System::Console::GetStdHandle(which) }
+}
+
 /// UTF-16 ヌル終端ポインタから String を作る。
 pub unsafe fn from_wide_ptr(p: *const u16) -> String {
     if p.is_null() {

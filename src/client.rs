@@ -1,19 +1,26 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Storage::FileSystem::DeleteFileW;
+use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::Services::SC_HANDLE;
 
 use crate::cli::RunOptions;
 use crate::consts::{PIPE_PREFIX, SERVICE_PREFIX};
-use crate::error::{PsexecRsError, Result, EXIT_INTERNAL};
+use crate::error::{
+    PsexecRsError, Result, EXIT_INTERNAL, EXIT_PIPE_COMM, EXIT_REMOTE_SPAWN,
+};
 use crate::pipes::{self, Direction};
-use crate::proto::MSGID_OK;
+use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_OK, MSGID_STOP};
 use crate::scm::{self, Scm};
 use crate::share;
 use crate::win::{self, Wide};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+static CTRL_HANDLE: AtomicIsize = AtomicIsize::new(0);
 
 fn rand_suffix() -> String {
     format!("{:08x}", rand::random::<u32>())
@@ -84,6 +91,102 @@ impl Drop for Guard {
             }
         }
     }
+}
+
+/// Ctrl-C でサービスへ STOP を送る。
+unsafe extern "system" fn on_ctrl(_t: u32) -> windows_sys::core::BOOL {
+    let h = CTRL_HANDLE.load(Ordering::Relaxed);
+    if h != 0 {
+        let _ = pipes::write_msg(h as HANDLE, &RemMsg::new(MSGID_STOP, 0));
+    }
+    1
+}
+
+/// 子の stdio をコンソールと中継し、終了コードを受け取る。
+fn relay(control: HANDLE, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE) -> i32 {
+    // HANDLE は Send でないため isize に落としてスレッドへ渡す。
+    let in_h = win::std_handle(STD_INPUT_HANDLE) as isize;
+    let out_h = win::std_handle(STD_OUTPUT_HANDLE) as isize;
+    let err_h = win::std_handle(STD_ERROR_HANDLE) as isize;
+    let stdin_v = stdin as isize;
+    let stdout_v = stdout as isize;
+    let stderr_v = stderr as isize;
+
+    let t_in = std::thread::spawn(move || {
+        let in_h = in_h as HANDLE;
+        let stdin = stdin_v as HANDLE;
+        let mut buf = [0u8; 4096];
+        loop {
+            match pipes::read_raw(in_h, &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if pipes::write_raw(stdin, &buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let t_out = std::thread::spawn(move || {
+        let stdout = stdout_v as HANDLE;
+        let out_h = out_h as HANDLE;
+        let mut buf = [0u8; 8192];
+        loop {
+            match pipes::read_raw(stdout, &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let _ = pipes::write_raw(out_h, &buf[..n]);
+                }
+            }
+        }
+    });
+    let t_err = std::thread::spawn(move || {
+        let stderr = stderr_v as HANDLE;
+        let err_h = err_h as HANDLE;
+        let mut buf = [0u8; 8192];
+        loop {
+            match pipes::read_raw(stderr, &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let _ = pipes::write_raw(err_h, &buf[..n]);
+                }
+            }
+        }
+    });
+
+    let code = loop {
+        // ブロッキング ReadFile を保留すると on_ctrl の WriteFile が失敗するため、
+        // 可用バイトを確認してから読む。
+        match pipes::peek_available(control) {
+            None => break EXIT_PIPE_COMM,
+            Some(0) => {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Some(_) => {}
+        }
+        match pipes::read_msg(control) {
+            Ok(m) if m.msg_id == MSGID_EXIT_CODE => {
+                let mut r = m.reader();
+                break r.u32().unwrap_or(0) as i32;
+            }
+            Ok(m) if m.msg_id == MSGID_FAILED => {
+                let mut r = m.reader();
+                eprintln!("[!] {}", r.str().unwrap_or_default());
+                break EXIT_REMOTE_SPAWN;
+            }
+            Ok(_) => continue,
+            Err(_) => break EXIT_PIPE_COMM,
+        }
+    };
+    for h in [stdin, stdout, stderr] {
+        pipes::disconnect(h);
+    }
+    // stdin 中継はコンソール入力待ちでブロックし得るため join しない（プロセス終了で消える）。
+    drop(t_in);
+    let _ = t_out.join();
+    let _ = t_err.join();
+    code
 }
 
 fn run_host(opts: &RunOptions, host: &str, local_exe: &PathBuf) -> Result<i32> {
@@ -157,14 +260,18 @@ fn run_host(opts: &RunOptions, host: &str, local_exe: &PathBuf) -> Result<i32> {
         return Err(PsexecRsError::PipeComm(text));
     }
 
-    // M2 はここまで。M3 で子プロセスの中継に置き換える。
+    CTRL_HANDLE.store(control as isize, Ordering::Relaxed);
+    unsafe {
+        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_ctrl), 1);
+    }
+
+    let code = relay(control, stdin, stdout, stderr);
+
     for h in [control, stdin, stdout, stderr] {
         pipes::disconnect(h);
         pipes::close(h);
     }
     drop(guard);
     drop(session);
-
-    println!("[+] handshake ok");
-    Ok(0)
+    Ok(code)
 }

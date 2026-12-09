@@ -19,7 +19,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     PIPE_ACCESS_OUTBOUND,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, NAMED_PIPE_MODE,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, NAMED_PIPE_MODE, PeekNamedPipe,
     PIPE_READMODE_MESSAGE, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     WaitNamedPipeW,
 };
@@ -179,6 +179,25 @@ pub fn connect_client(name: &str, dir: Direction, timeout: Duration) -> Result<H
             return Err(PsexecRsError::ConnectTimeout(name.to_string()));
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// 読み取り可能なバイト数。パイプが切断されていれば None。
+///
+/// ブロッキング `ReadFile` を保留させると同一ハンドルの `WriteFile` が
+/// ERROR_NO_DATA で失敗するため、読み取り前にこれで可用性を確認する。
+pub fn peek_available(h: HANDLE) -> Option<u32> {
+    let mut avail = 0u32;
+    if unsafe {
+        PeekNamedPipe(
+            h, std::ptr::null_mut(), 0,
+            std::ptr::null_mut(), &mut avail, std::ptr::null_mut(),
+        )
+    } != 0
+    {
+        Some(avail)
+    } else {
+        None
     }
 }
 

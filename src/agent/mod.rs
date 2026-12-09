@@ -73,7 +73,7 @@ fn run_body() {
     report(SERVICE_START_PENDING, 0, 0);
 
     let base = PIPE_BASE.lock().map(|g| g.clone()).unwrap_or_default();
-    let session = match session::open(&base) {
+    let mut session = match session::open(&base) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("[!] session setup failed: {}", e);
@@ -82,16 +82,33 @@ fn run_body() {
         }
     };
 
-    report(SERVICE_RUNNING, SERVICE_ACCEPT_STOP, 0);
-
-    // TODO(M3): 子プロセス起動と stdio 中継
-
-    while !STOP.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(50));
+    if let Err(e) = session.start() {
+        session.fail(&e.to_string());
+        report(SERVICE_STOPPED, 0, 1);
+        session.close();
+        return;
     }
 
+    CHILD.store(session.child_handle().map(|h| h as isize).unwrap_or(0), Ordering::Relaxed);
+    session.spawn_control_reader();
+
+    report(SERVICE_RUNNING, SERVICE_ACCEPT_STOP, 0);
+
+    if !session.settings.dont_wait {
+        let code = session.wait(session.settings.timeout_secs).unwrap_or(0);
+        let msg = session.exit_code_msg(code);
+        let _ = crate::pipes::write_msg(session.control, &msg);
+    } else {
+        let msg = session.exit_code_msg(0);
+        let _ = crate::pipes::write_msg(session.control, &msg);
+    }
+
+    // STOP 制御を受け取るまで RUNNING のままにする。ここで STOP_PENDING を報告すると
+    // SCM が停止処理中とみなし、以後の STOP 制御を受け付けなくなる。
+    while !STOP.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     report(SERVICE_STOP_PENDING, 0, 0);
-    // TODO(M3): 子停止待ち
     session.close();
     report(SERVICE_STOPPED, 0, 0);
 }
