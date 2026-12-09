@@ -272,7 +272,8 @@ fn relay(control: HANDLE, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE) -> i32 
 }
 
 /// 切り離し起動の STARTED を待つ。timeout_secs を超えたら EXIT_PIPE_COMM。
-fn wait_started(control: HANDLE, timeout_secs: u64) -> i32 {
+/// FAILED を受けたら `failed_code`（通常は -9、切り離しは -6）を返す。
+fn wait_started(control: HANDLE, timeout_secs: u64, failed_code: i32) -> i32 {
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         match pipes::peek_available(control) {
@@ -292,7 +293,7 @@ fn wait_started(control: HANDLE, timeout_secs: u64) -> i32 {
             Ok(m) if m.msg_id == MSGID_FAILED => {
                 let mut r = m.reader();
                 eprintln!("[!] {}", r.str().unwrap_or_default());
-                return EXIT_SERVICE_START;
+                return failed_code;
             }
             Ok(_) => continue,
             Err(_) => return EXIT_PIPE_COMM,
@@ -406,21 +407,34 @@ fn run_host(
         windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_ctrl), 1);
     }
 
-    if detach {
-        // 切り離し: 起動確認だけして復帰する。後始末はサービス側が行う。
-        let code = wait_started(control, 20);
+    // 起動確認（通常・切り離し共通）。STARTED / FAILED / 切断 のいずれかを待つ。
+    let started = wait_started(
+        control,
+        20,
+        if detach { EXIT_SERVICE_START } else { EXIT_REMOTE_SPAWN },
+    );
+    if started != 0 {
         for h in [control, stdin, stdout, stderr] {
             pipes::disconnect(h);
             pipes::close(h);
         }
-        if code != 0 {
-            // 起動を確認できなかったので、クライアントが後始末する
-            eprintln!("[!] detach: STARTED 未受信のため後始末します");
-            guard.detach = false;
+        // 起動を確認できなかったので、クライアントが後始末する
+        eprintln!("[!] 起動を確認できませんでした（exit={}）", started);
+        guard.detach = false;
+        drop(guard);
+        drop(session);
+        return Ok(started);
+    }
+
+    if detach {
+        // 切り離し: 起動確認だけして復帰する。後始末はサービス側が行う。
+        for h in [control, stdin, stdout, stderr] {
+            pipes::disconnect(h);
+            pipes::close(h);
         }
         drop(guard);
         drop(session);
-        return Ok(code);
+        return Ok(0);
     }
 
     let code = relay(control, stdin, stdout, stderr);
