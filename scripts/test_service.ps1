@@ -1,3 +1,6 @@
+# 注意: クライアントを介さずサービスを直接叩くテスト。
+# M2 以降は session::open が制御パイプでブロックするため START_PENDING のまま FAIL する。
+# M3 完了後に「クライアント起動込み」へ改修する。
 #Requires -RunAsAdministrator
 param([string]$Exe = "$PSScriptRoot\..\target\release\psexec_rs.exe")
 $svc = 'psexec_rs_test'
