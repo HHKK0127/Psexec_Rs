@@ -9,9 +9,7 @@ use windows_sys::Win32::System::Services::SC_HANDLE;
 
 use crate::cli::RunOptions;
 use crate::consts::{PIPE_PREFIX, SERVICE_PREFIX};
-use crate::error::{
-    PsexecRsError, Result, EXIT_INTERNAL, EXIT_PIPE_COMM, EXIT_REMOTE_SPAWN, EXIT_SERVICE_START,
-};
+use crate::error::{PsexecRsError, Result, EXIT_INTERNAL, EXIT_PIPE_COMM};
 use crate::pipes::{self, Direction};
 use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_OK, MSGID_STARTED, MSGID_STOP};
 use crate::scm::{self, Scm};
@@ -254,8 +252,9 @@ fn relay(control: HANDLE, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE) -> i32 
             }
             Ok(m) if m.msg_id == MSGID_FAILED => {
                 let mut r = m.reader();
+                let code = r.u32().unwrap_or(0) as i32;
                 eprintln!("[!] {}", r.str().unwrap_or_default());
-                break EXIT_REMOTE_SPAWN;
+                break code;
             }
             Ok(_) => continue,
             Err(_) => break EXIT_PIPE_COMM,
@@ -272,8 +271,8 @@ fn relay(control: HANDLE, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE) -> i32 
 }
 
 /// 切り離し起動の STARTED を待つ。timeout_secs を超えたら EXIT_PIPE_COMM。
-/// FAILED を受けたら `failed_code`（通常は -9、切り離しは -6）を返す。
-fn wait_started(control: HANDLE, timeout_secs: u64, failed_code: i32) -> i32 {
+/// FAILED を受けたらサービスが送ってきたエラーコードをそのまま返す。
+fn wait_started(control: HANDLE, timeout_secs: u64) -> i32 {
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         match pipes::peek_available(control) {
@@ -292,8 +291,9 @@ fn wait_started(control: HANDLE, timeout_secs: u64, failed_code: i32) -> i32 {
             Ok(m) if m.msg_id == MSGID_STARTED => return 0,
             Ok(m) if m.msg_id == MSGID_FAILED => {
                 let mut r = m.reader();
+                let code = r.u32().unwrap_or(0) as i32;
                 eprintln!("[!] {}", r.str().unwrap_or_default());
-                return failed_code;
+                return code;
             }
             Ok(_) => continue,
             Err(_) => return EXIT_PIPE_COMM,
@@ -361,9 +361,15 @@ fn run_host(
     // 死んだ親 PID を持つ自ツールの残骸を先に掃除する。
     scm::sweep_orphans(Some(host));
 
-    let account = match (&opts.user, opts.use_system_account) {
-        (Some(u), false) => Some((u.as_str(), password.unwrap_or(""))),
-        _ => None,
+    // -i はサービスを LocalSystem で動かす必要がある（WTSQueryUserToken のため）。
+    // -u は ADMIN$ 接続にだけ使う。
+    let account = if settings.interactive {
+        None
+    } else {
+        match (&opts.user, opts.use_system_account) {
+            (Some(u), false) => Some((u.as_str(), password.unwrap_or(""))),
+            _ => None,
+        }
     };
 
     let bin_path = format!(
@@ -408,11 +414,7 @@ fn run_host(
     }
 
     // 起動確認（通常・切り離し共通）。STARTED / FAILED / 切断 のいずれかを待つ。
-    let started = wait_started(
-        control,
-        20,
-        if detach { EXIT_SERVICE_START } else { EXIT_REMOTE_SPAWN },
-    );
+    let started = wait_started(control, 20);
     if started != 0 {
         for h in [control, stdin, stdout, stderr] {
             pipes::disconnect(h);

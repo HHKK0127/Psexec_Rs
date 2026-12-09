@@ -1,6 +1,9 @@
+use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 
-use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Security::SE_TCB_NAME;
+use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 
 use crate::agent::job::{self, Job};
 use crate::agent::spawn::{self, SpawnArgs};
@@ -10,6 +13,22 @@ use crate::pipes::{self, Direction, PipeSd};
 use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_OK, MSGID_SETTINGS, MSGID_STOP};
 use crate::settings::Settings;
 use crate::win::Wide;
+
+/// `-i` のセッション ID を決める。明示指定が無ければアクティブセッション。
+/// 明示指定が存在しなければ -2、アクティブが無ければ -9。
+fn resolve_session(session_id: u32) -> Result<u32> {
+    if session_id != u32::MAX {
+        if !token::session_exists(session_id) {
+            return Err(PsexecRsError::Args(format!(
+                "-i {}: そのセッションは存在しません",
+                session_id
+            )));
+        }
+        return Ok(session_id);
+    }
+    token::active_session()
+        .ok_or_else(|| PsexecRsError::RemoteSpawn("ログオン中のユーザーがいない".into()))
+}
 
 pub struct Session {
     pub control: HANDLE,
@@ -60,18 +79,34 @@ pub fn open(base: &str) -> Result<Session> {
 impl Session {
     /// 子プロセスを起動する。子の std ハンドルはパイプのサーバ側そのもの。
     pub fn start(&mut self) -> Result<()> {
-        if self.settings.interactive && self.settings.session_id != u32::MAX {
-            self.caller.set_session(self.settings.session_id)?;
-        }
-
         let job = Job::new()?;
-        let token = if self.settings.run_as_system {
+
+        // -i はアクティブセッションのユーザートークンで起動する
+        let mut user_token: Option<HANDLE> = None;
+        let mut env: *mut c_void = std::ptr::null_mut();
+        let token = if self.settings.interactive {
+            let sid = resolve_session(self.settings.session_id)?;
+            // SeTcbPrivilege は LocalSystem でも既定で無効。無いと WTSQueryUserToken が
+            // ERROR_PRIVILEGE_NOT_HELD になる。
+            token::enable_privilege(SE_TCB_NAME).map_err(|e| {
+                PsexecRsError::RemoteSpawn(format!("SeTcbPrivilege を有効化できません: {}", e))
+            })?;
+            let t = token::session_user_token(sid)
+                .map_err(|e| PsexecRsError::RemoteSpawn(format!("session {}: {}", sid, e)))?;
+            let mut block: *mut c_void = std::ptr::null_mut();
+            if unsafe { CreateEnvironmentBlock(&mut block, t, 0) } == 0 {
+                unsafe { CloseHandle(t); }
+                return Err(PsexecRsError::win32("CreateEnvironmentBlock"));
+            }
+            user_token = Some(t);
+            env = block;
+            Some(t)
+        } else if self.settings.run_as_system {
             None
         } else {
             Some(self.caller.token())
         };
 
-        // `-d` は子の stdio を NUL にする（パイプを待たず即返すため）。
         let (stdin, stdout, stderr, nul) = if self.settings.dont_wait {
             let n = open_nul()?;
             (n, n, n, Some(n))
@@ -91,8 +126,18 @@ impl Session {
             no_profile: self.settings.no_profile,
             interactive: self.settings.interactive,
             token,
+            env,
             job: Some(&job),
-        })?;
+        });
+
+        // 環境ブロックとユーザートークンは成否を問わず解放する
+        if !env.is_null() {
+            unsafe { DestroyEnvironmentBlock(env); }
+        }
+        if let Some(t) = user_token {
+            unsafe { CloseHandle(t); }
+        }
+        let spawned = spawned?;
 
         self.job = Some(job);
         self.child = Some(spawned.process);
@@ -188,9 +233,11 @@ impl Session {
         m
     }
 
-    pub fn fail(&self, text: &str) {
+    pub fn fail(&self, code: i32, text: &str) {
         let mut m = RemMsg::new(MSGID_FAILED, 0);
-        m.writer().str(text);
+        let mut w = m.writer();
+        w.u32(code as u32);
+        w.str(text);
         let _ = pipes::write_msg(self.control, &m);
     }
 
