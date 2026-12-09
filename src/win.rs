@@ -2,12 +2,10 @@ use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, WinBuiltinAdministratorsSid, TOKEN_QUERY,
+    CheckTokenMembership, CreateWellKnownSid, WinBuiltinAdministratorsSid,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::error::{PsexecRsError, Result};
 
@@ -75,23 +73,25 @@ pub fn module_path() -> Result<PathBuf> {
 }
 
 /// 現在のプロセスが管理者グループで実行されているか。
+///
+/// `CheckTokenMembership` に自プロセスのトークンハンドルを渡すと 1309
+/// (ERROR_NO_TOKEN) で失敗するため、NULL（呼び出し元トークンを使用）を渡す。
 pub fn is_admin() -> bool {
     unsafe {
-        let mut token: HANDLE = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return false;
-        }
         let mut sid = [0u64; 9];
         let mut n = 68u32;
-        let mut member: windows_sys::core::BOOL = 0;
-        let ok = CreateWellKnownSid(
+        if CreateWellKnownSid(
             WinBuiltinAdministratorsSid,
             std::ptr::null_mut(),
             sid.as_mut_ptr() as *mut c_void,
             &mut n,
-        ) != 0
-            && CheckTokenMembership(token, sid.as_mut_ptr() as *mut c_void, &mut member) != 0;
-        CloseHandle(token);
-        ok && member != 0
+        ) == 0
+        {
+            return false;
+        }
+        let mut member: windows_sys::core::BOOL = 0;
+        CheckTokenMembership(std::ptr::null_mut(), sid.as_mut_ptr() as *mut c_void, &mut member)
+            != 0
+            && member != 0
     }
 }

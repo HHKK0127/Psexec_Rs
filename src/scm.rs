@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_MORE_DATA, ERROR_SERVICE_ALREADY_RUNNING,
+    GetLastError, ERROR_MORE_DATA, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_NOT_ACTIVE,
 };
 use windows_sys::Win32::Storage::FileSystem::DELETE;
 use windows_sys::Win32::System::Services::{
@@ -47,8 +47,8 @@ impl Drop for Scm {
     }
 }
 
-/// サービスを作成し、直後に削除マークを付ける。ハンドルは呼び出し側が閉じる。
-pub fn create_and_mark(
+/// サービスを作成する。削除マークは起動後に `mark_delete` で付ける。
+pub fn create(
     scm: &Scm,
     name: &str,
     binary_path: &str,
@@ -80,9 +80,16 @@ pub fn create_and_mark(
         return Err(PsexecRsError::win32("CreateServiceW"));
     }
 
-    // 異常終了しても SCM に残らないよう、起動前に削除マークを付ける
-    unsafe { DeleteService(h); }
     Ok(h)
+}
+
+/// 削除マークを付ける。起動前に付けると当該サービスは起動できず
+/// `ERROR_SERVICE_DISABLED` (1058) になるため、必ず起動後に呼ぶこと。
+/// ハンドルを閉じた時点で SCM から消える。
+pub fn mark_delete(service: SC_HANDLE) {
+    unsafe {
+        DeleteService(service);
+    }
 }
 
 pub fn start(service: SC_HANDLE) -> Result<()> {
@@ -99,8 +106,11 @@ pub fn start(service: SC_HANDLE) -> Result<()> {
 pub fn stop(service: SC_HANDLE, timeout_ms: u32) -> Result<()> {
     let mut status = SERVICE_STATUS::default();
     if unsafe { ControlService(service, SERVICE_CONTROL_STOP, &mut status) } == 0 {
-        // 既に停止済み等は失敗扱いにしない
-        return Ok(());
+        // 既に停止済みは成功扱い。それ以外（START_PENDING 中の要求など）は失敗を返す。
+        return match unsafe { GetLastError() } {
+            ERROR_SERVICE_NOT_ACTIVE => Ok(()),
+            _ => Err(PsexecRsError::win32("ControlService")),
+        };
     }
 
     let step = 100u32;

@@ -436,6 +436,7 @@ pub struct RunOptions {
     pub connect_timeout_secs: u32,
     pub copy_source: Option<String>,
     pub service_name_override: Option<String>,
+    pub use_system_account: bool,
     pub warnings: Vec<String>,
 }
 
@@ -504,6 +505,7 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
         run_elevated: cli.elevate,
         run_limited: cli.run_limited,
         no_profile: cli.no_profile,
+        run_as_system: cli.use_system_account,
         show_on_winlogon: cli.console,
         copy_files,
     };
@@ -517,6 +519,7 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
         connect_timeout_secs: cli.timeout_seconds.unwrap_or(30),
         copy_source: cli.copy_to,
         service_name_override: cli.service_name,
+        use_system_account: cli.use_system_account,
         warnings: w,
     }
 }
