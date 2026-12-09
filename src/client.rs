@@ -10,7 +10,8 @@ use windows_sys::Win32::System::Services::SC_HANDLE;
 use crate::cli::RunOptions;
 use crate::consts::{PIPE_PREFIX, SERVICE_PREFIX};
 use crate::error::{
-    PsexecRsError, Result, EXIT_INTERNAL, EXIT_PIPE_COMM, EXIT_REMOTE_SPAWN, EXIT_SERVICE_START,
+    PsexecRsError, Result, EXIT_CONNECT_TIMEOUT, EXIT_INTERNAL, EXIT_PIPE_COMM, EXIT_REMOTE_SPAWN,
+    EXIT_SERVICE_START,
 };
 use crate::pipes::{self, Direction};
 use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_OK, MSGID_STARTED, MSGID_STOP};
@@ -261,12 +262,16 @@ fn relay(control: HANDLE, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE) -> i32 
     code
 }
 
-/// 切り離し起動の STARTED を待つ。
-fn wait_started(control: HANDLE) -> i32 {
+/// 切り離し起動の STARTED を待つ。timeout_secs を超えたら EXIT_CONNECT_TIMEOUT。
+fn wait_started(control: HANDLE, timeout_secs: u64) -> i32 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         match pipes::peek_available(control) {
             None => return EXIT_PIPE_COMM,
             Some(0) => {
+                if std::time::Instant::now() >= deadline {
+                    return EXIT_CONNECT_TIMEOUT;
+                }
                 std::thread::sleep(Duration::from_millis(10));
                 continue;
             }
@@ -381,10 +386,15 @@ fn run_host(
 
     if detach {
         // 切り離し: 起動確認だけして復帰する。後始末はサービス側が行う。
-        let code = wait_started(control);
+        let code = wait_started(control, 20);
         for h in [control, stdin, stdout, stderr] {
             pipes::disconnect(h);
             pipes::close(h);
+        }
+        if code != 0 {
+            // 起動を確認できなかったので、クライアントが後始末する
+            eprintln!("[!] detach: STARTED 未受信のため後始末します");
+            guard.detach = false;
         }
         drop(guard);
         drop(session);
