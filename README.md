@@ -15,19 +15,32 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 
 | 機能 | 状態 |
 |---|---|
-| `\\host cmd` によるリモート実行 | 未実装 |
-| `-service` モード（サービス本体） | 未実装 |
-| 名前付きパイプ 3 本の stdio 中継 | 未実装 |
-| `-s`（SYSTEM 実行） | 未実装 |
-| `-u` / `-p` / `-p@`（認証） | 未実装 |
-| `-i`（対話セッション） | 未実装 |
-| `-c` / `-f` / `-v`（ファイル転送） | 未実装 |
-| `-w` / `-d` / `-t` / `-a` / `-e` / `-n` / 優先度 | 未実装 |
+| `\\host cmd` によるリモート実行 | 実装済み |
+| ホスト省略時のローカル実行 | 実装済み |
+| `-service` モード（サービス本体） | 実装済み |
+| 名前付きパイプ 4 本（制御 1 + stdio 3）の stdio 中継 | 実装済み |
+| 接続元 SID の検証 | 実装済み |
+| `-s`（SYSTEM 実行） | 実装済み |
+| `-u` / `-p`（認証） | 実装済み |
+| `-p@` / `-p@d`（パスワードファイル） | 実装済み |
+| `-p` 省略時のプロンプト入力（エコー抑止） | 実装済み |
+| `-w`（作業ディレクトリ） | 実装済み |
+| `-e`（プロファイル非ロード） / `-env`（環境変数） | 実装済み |
+| `-d`（待たずに起動し、サービスは子の終了まで継続） | 実装済み |
+| `-t`（タイムアウト） | 実装済み |
+| `-n`（接続タイムアウト） | 実装済み |
+| 子プロセスの終了コード伝播 | 実装済み |
+| Ctrl-C による子プロセスツリーの停止 | 実装済み |
+| 正常・異常終了時のサービスとリモート exe の削除 | 実装済み |
+| クライアント強制終了時のサービス検出と exe の自己削除 | 実装済み |
+| `-c` / `-f` / `-v`（ファイル転送） | 実装済み |
+| `-i`（対話セッション） | 実装済み |
+| `-a`（CPU アフィニティ） | 未実装 |
+| `-<priority>`（優先度） | 未実装 |
+| `-x`（Winlogon デスクトップへの表示） | 未実装 |
 | `@file` / `\\a,b,c` / `\\*`（複数ホスト） | 未実装 |
-| 孤児サービス・リモート exe の自動掃除 | 未実装 |
-| 対話シェル（stdin 中継 / Ctrl-C） | 未実装 |
 
-M0（リポジトリ整備）は進行中です。旧版にあった GUI の PE アナライザと管理サブコマンドは削除しました。削除したソースは `docs/removed/` に退避してあります。
+旧版にあった GUI の PE アナライザと管理サブコマンドは削除しました。削除したソースは `docs/removed/` に退避してあります。
 
 ### これは何ではないか
 
@@ -39,10 +52,10 @@ M0（リポジトリ整備）は進行中です。旧版にあった GUI の PE 
 
 ```
 psexec_rs \\computer[,computer2[,...] | @file]
-          [-u user [-p psswd | -p@ file]]
+          [-u user [-p psswd | -p@ file[-d]]]
           [-n s] [-s|-e] [-x] [-i [session]]
           [-c [-f|-v]] [-w directory] [-d] [-t secs]
-          [-<priority>] [-a n,n,...] cmd [arguments]
+          [-env KEY=VAL ...] [-<priority>] [-a n,n,...] cmd [arguments]
 ```
 
 ### 例
@@ -51,22 +64,31 @@ psexec_rs \\computer[,computer2[,...] | @file]
 :: 単発実行
 psexec_rs \\srv01 cmd /c whoami
 
-:: SYSTEM で対話シェル
-psexec_rs \\srv01 -s -i cmd
+:: SYSTEM で実行
+psexec_rs \\srv01 -s cmd /c whoami
 
-:: 資格情報を指定して複数ホスト
-psexec_rs \\srv01,srv02 -u DOMAIN\svcadmin -p@ pass.txt ipconfig /all
+:: 資格情報をファイルから読む（読み後に削除）
+psexec_rs \\srv01 -u DOMAIN\svcadmin -p@d pass.txt ipconfig /all
+
+:: 作業ディレクトリを指定して対話シェル
+psexec_rs \\srv01 -w C:\Temp cmd
 
 :: ローカルの exe を配布して実行
 psexec_rs \\srv01 -c -f .\tool.exe
 
-:: 待たずに起動
+:: 待たずに起動（サービスは子の終了まで残る）
 psexec_rs \\srv01 -d -s notepad.exe
+
+:: コンソールユーザーのデスクトップで GUI を起動
+psexec_rs \\srv01 -d -i winver.exe
+
+:: 60 秒で打ち切る
+psexec_rs \\srv01 -t 60 cmd /c ping -n 100 127.0.0.1
 ```
 
 ### 終了コード
 
-子プロセスの終了コードをそのまま返します。ツール自身のエラーは負値です。
+子プロセスの終了コードをそのまま返します。ツール自身のエラーは負値です。`-d` は起動を確認できた時点で `0` を返します。
 
 | 値 | 意味 |
 |---|---|
@@ -92,7 +114,7 @@ psexec_rs \\srv01 -d -s notepad.exe
 
 **対象**
 
-- Windows Server 2012 以降、または Windows 10 / 11 (x64)
+- Windows Server 2016 以降、または Windows 10 / 11 (x64)
 - ADMIN$ 共有に到達できること
 - ドメイン管理者、または対象のローカル管理者権限
 - リモートレジストリサービスが動作していること
@@ -112,14 +134,15 @@ cargo build --release
 
 ## 仕組み
 
-1. `\\host\ADMIN$` に自分自身をコピー
-2. 対象の SCM にサービスを一時登録して起動
-3. サービスが 3 本の名前付きパイプ（stdin / stdout / stderr）を作成
-4. クライアントが接続し、実行設定を送信
-5. サービスが `CreateProcessW` で子プロセスを起動し、stdio を中継
-6. 終了コードを返し、サービスとリモート exe を削除
+1. `\\host\ADMIN$` に自分自身（`-c` 時は対象ファイルも）をコピー
+2. 対象の SCM にサービスを一時登録して起動（起動直後に削除をマークし、停止時に自動で消える）
+3. サービスが 4 本の名前付きパイプ（制御 1 + stdin / stdout / stderr）を作成
+4. クライアントが接続し、実行設定を送信。サービスは接続元トークンの SID を検証する
+5. サービスが kill-on-close のジョブに子プロセスを割り当てて `CreateProcessW` で起動し、stdio を中継
+6. 終了コードを返し、子プロセスツリーを停止してサービスを終了
+7. サービスはデタッチしたヘルパーで自分自身と転送ファイルを削除する
 
-メッセージは 4 バイト単位の XOR で難読化します。暗号化ではありません。
+詳しい設計は [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) を参照してください。
 
 ## モジュール構成
 
@@ -129,45 +152,85 @@ src/
 ├── cli.rs         引数パーサ
 ├── settings.rs    実行設定
 ├── error.rs       エラー型と終了コード
-├── proto.rs       メッセージ定義
+├── consts.rs      定数
+├── proto.rs       メッセージ定義と難読化
 ├── win.rs         Win32 ヘルパ
-├── client/        クライアント側（share / scm / pipes）
-└── agent/         サービス側（本体 / プロセス生成）
+├── share.rs       ADMIN$ への配置と UNC 変換
+├── scm.rs         サービスの登録・起動・削除・孤児掃除
+├── pipes.rs       名前付きパイプ
+├── client.rs      クライアント側の実行手順
+└── agent/         サービス側
+    ├── mod.rs     ディスパッチャと本体
+    ├── spawn.rs   プロセス生成・stdio 中継・自己削除
+    ├── token.rs   接続元検証とトークン
+    ├── job.rs     ジョブオブジェクト
+    └── session.rs セッション
 ```
+
+生の Win32 呼び出しは `scm.rs` / `pipes.rs` / `agent/spawn.rs` に閉じ込めています。
 
 ## セキュリティ上の注意
 
 - **未署名バイナリ**です。配布前にコード署名を推奨します
-- `-p` はプロセス一覧から見えます。`-p@` か、`-p` 省略時のプロンプト入力を推奨します
-- 資格情報は `CreateServiceW` の `lpPassword` で渡すため、サービス設定には残りません
-- パイプの DACL は SYSTEM と接続元 SID に限定します
+- `-p` はプロセス一覧から見えます。`-p@` / `-p@d` か、`-p` 省略時のプロンプト入力を推奨します
+- 資格情報は `CreateServiceW` の `lpPassword` で渡すため、`sc qc` にパスワードは出ません
+- パイプの DACL は SYSTEM と Administrators に限定し、接続後に SID を検証します
 - サービスは既定で `LocalSystem` として動作します。**対象機に SYSTEM のシェルが一時的に開く**ことを前提にしてください
-- 正常終了・異常終了・Ctrl-C のいずれでも、サービスとリモート exe を削除します。異常終了時は次回起動時に孤児を掃除します
+- `-i` 指定時もサービスは `LocalSystem` で動き、子だけがコンソールユーザーのトークンになります
+- 正常終了・異常終了・Ctrl-C・クライアント強制終了のいずれでも、サービスとリモート exe を削除します
+
+### メッセージの難読化について
+
+メッセージ本文は 4 バイト単位の XOR で難読化しています。**暗号化ではありません。** XOR の鍵は各メッセージの先頭に平文で付いており、鍵を知れば誰でも復号できます。目的は平文文字列のマッチを避けることだけで、**秘匿性はありません**。
+
+## トラブルシューティング
+
+よくある症状と対処は [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) にまとめています。代表例:
+
+- AutoRun（Clink 等）が出力を汚す場合は `cmd /d /c ...` を使う
+- Store アプリ版の `notepad` / `calc` は `-i` でも起動しない
+- `-i` はコンソールユーザーのトークンで動く。`-u` のユーザーでは動かない
+- `-c` の既定は「リモートに同名があれば再利用」。更新するなら `-v` か `-f`
 
 ## 既知の制限
 
 - WMI / Task Scheduler / DCOM の実行方式は未対応
 - Pass-the-Hash は未対応
 - x86 の対象機は未対応
-- 実機での統合テストと CI は未整備
-- 対象機にログオン中のユーザーがいない場合、`-i` は session 0 にフォールバックします
+- `-a` / 優先度 / `-x` / 複数ホストは未実装（解析は受け付けますが実行に反映されません）
+- `-d` の子の出力は破棄されます（受け取る先がありません）
+- `-d` の子が終了しない限り、サービスと exe は残ります
+- `-i` はログオン中のセッションが必要です
+- Store アプリ版の `notepad` / `calc` などは `-i` でも起動しません（AppModel 経由の起動は未対応）
+- `-p@` で読んだパスワードはメモリ上でゼロ化していません（M6 で対応予定）
+- 実機での自動統合テストは `scripts/test_e2e.ps1` にありますが、CI は未整備です
 
 ## ロードマップ
 
-- [ ] M0 リポジトリ整備（不要モジュール削除、履歴整理、ドキュメント）
-- [ ] M1 サービスモード（ディスパッチャ、制御ハンドラ）
-- [ ] M2 パイプ疎通とプロトコル
-- [ ] M3 プロセス起動・stdio 中継・終了コード・後始末
-- [ ] M4 認証と主要フラグ
-- [ ] M5 対話シェル、複数ホスト、孤児掃除
-- [ ] M6 MCP サーバ対応
+- [x] M0 リポジトリ整備（不要モジュール削除、配線、依存整理、ドキュメント）
+- [x] M1 サービスモード（ディスパッチャ、制御ハンドラ）
+- [x] M2 パイプ疎通とプロトコル
+- [x] M3 プロセス起動・stdio 中継・終了コード・後始末
+- [x] M4 認証と主要フラグ（`-p@`、プロンプト、`-d` の切り離し、孤児掃除）
+- [x] M5 対話セッション（`-i`）、ファイル転送
+- [ ] M6 複数ホストと残フラグ、仕上げ
 
-## 開発
+## テスト
 
 ```bat
 cargo build --release   :: 警告ゼロで通ること
-cargo test --lib
+cargo test --release
 ```
+
+```powershell
+# サービス・exe・パイプの残留チェック（対象は C:\Windows\psexec_rs_*.exe に限定）
+powershell -File scripts\verify_clean.ps1
+
+# 実機 E2E
+powershell -File scripts\test_e2e.ps1
+```
+
+`test_e2e.ps1` は `-s` で `NT AUTHORITY\SYSTEM`、`-t` の強制終了、`-d` の継続、`-c` の後始末、`-i` の起動、非 exe の起動失敗、残留ゼロを確認します。
 
 1 ステップ = 1 コミット。`cargo build --release` が警告を出したら次に進みません。
 
@@ -182,13 +245,15 @@ MIT または Apache-2.0 のデュアルライセンスです。どちらかを�
 
 PsExec は Microsoft Corporation の商標です。本プロジェクトは Microsoft と提携していません。
 
+新規に追加するソースファイルには `// SPDX-License-Identifier: MIT OR Apache-2.0` を入れてください。
+
 CLI の構文と終了コードの慣習は、Sysinternals PsExec と PowerAdmin PAExec に倣っています。実装は独立したものです。
 
 ---
 
 # 日本語
 
-PsExec の CLI 互換を目指す Rust 実装です。**開発中**で、上の実装状況表のとおり大部分は未実装です。
+PsExec の CLI 互換を目指す Rust 実装です。**開発中**で、上の実装状況表のとおり未実装の機能が残っています。
 
 旧版の GUI と管理サブコマンドは削除しました。ソースは `docs/removed/` に残しています。
 
@@ -201,7 +266,7 @@ PsExec の CLI 互換を目指す Rust 実装です。**開発中**で、上の�
 
 ## 要件
 
-クライアントは Windows 10/11 x64、管理者権限。対象は Windows Server 2012 以降の x64 で、ADMIN$ に到達できること。
+クライアントは Windows 10/11 x64、管理者権限。対象は Windows Server 2016 以降の x64 で、ADMIN$ に到達できること。
 
 ## ビルド
 
@@ -214,9 +279,10 @@ cargo build --release
 ## 使い方
 
 ```
-psexec_rs \\srv01 -s -i cmd
-psexec_rs \\srv01 -u DOMAIN\user -p@ pass.txt ipconfig /all
-psexec_rs \\srv01,srv02 -c -f .\tool.exe
+psexec_rs \\srv01 -s cmd /c whoami
+psexec_rs \\srv01 -u DOMAIN\user -p@d pass.txt ipconfig /all
+psexec_rs \\srv01 -c -f .\tool.exe
+psexec_rs \\srv01 -w C:\Temp -t 60 cmd
 ```
 
 終了コードは子プロセスの値をそのまま返し、ツール自身のエラーは -1〜-11 の負値です。
@@ -224,17 +290,11 @@ psexec_rs \\srv01,srv02 -c -f .\tool.exe
 ## 注意
 
 - 未署名。配布前に署名を推奨
-- `-p` はプロセス一覧から見える。`-p@` を推奨
+- `-p` はプロセス一覧から見える。`-p@d` を使う
 - サービスは既定で SYSTEM。対象機に SYSTEM のシェルが一時的に開く
-- 正常・異常・Ctrl-C のいずれでも後始末する。異常時は次回起動時に孤児を掃除する
+- 正常・異常・Ctrl-C・クライアント強制終了のいずれでも後始末する。ただし `-d` の子が動き続けている間はサービスと exe が残る
+- メッセージの難読化は XOR で、鍵は平文で付く。秘匿性はない
 
 ## ライセンス
 
-MIT または Apache-2.0 のデュアルライセンスです。どちらかを選んで利用できます。
-
-- [LICENSE-MIT](LICENSE-MIT)
-- [LICENSE-APACHE](LICENSE-APACHE)
-
-帰属表示は [NOTICE](NOTICE) にあります。派生作品を配布する場合は NOTICE の内容を引き継いでください。著作権表示は各ライセンスファイルに記載しています。
-
-PsExec は Microsoft Corporation の商標です。本プロジェクトは Microsoft と提携していません。
+MIT または Apache-2.0。`LICENSE-MIT` か `LICENSE-APACHE` の好きな方を選べます。
