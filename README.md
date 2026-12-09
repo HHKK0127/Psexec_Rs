@@ -1,6 +1,6 @@
 # Psexec_rs
 
-PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツール。
+PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツールです。
 
 `\\host` 形式の構文で対象機にコマンドを送り、SMB 経由でサービスを一時登録して実行し、名前付きパイプで標準入出力を中継します。単一の実行ファイルで、クライアントとサービスを兼ねます。
 
@@ -174,6 +174,7 @@ src/
 - **未署名バイナリ**です。配布前にコード署名を推奨します
 - `-p` はプロセス一覧から見えます。`-p@` / `-p@d` か、`-p` 省略時のプロンプト入力を推奨します
 - 資格情報は `CreateServiceW` の `lpPassword` で渡すため、`sc qc` にパスワードは出ません
+- パスワードは `Zeroizing<String>` で保持し、`lpPassword` 用のワイドバッファも使用後にゼロ化します
 - パイプの DACL は SYSTEM と Administrators に限定し、接続後に SID を検証します
 - サービスは既定で `LocalSystem` として動作します。**対象機に SYSTEM のシェルが一時的に開く**ことを前提にしてください
 - `-i` 指定時もサービスは `LocalSystem` で動き、子だけがコンソールユーザーのトークンになります
@@ -201,8 +202,8 @@ src/
 - `-d` の子の出力は破棄されます（受け取る先がありません）
 - `-d` の子が終了しない限り、サービスと exe は残ります
 - `-i` はログオン中のセッションが必要です
-- `-n` は**パイプ接続のタイムアウトにしか効きません**。SMB（ADMIN$）接続は OS 既定のタイムアウト（到達不能ホストで約 50 秒）で `-4` になります
 - Store アプリ版の `notepad` / `calc` などは `-i` でも起動しません（AppModel 経由の起動は未対応）
+- `-n` は**パイプ接続のタイムアウトにしか効きません**。SMB（ADMIN$）接続は OS 既定のタイムアウト（到達不能ホストで約 50 秒）で `-4` になります
 - 実機での自動統合テストは `scripts/test_e2e.ps1` にありますが、CI は未整備です
 
 ## ロードマップ
@@ -251,50 +252,8 @@ CLI の構文と終了コードの慣習は、Sysinternals PsExec と PowerAdmin
 
 ---
 
-# 日本語
+## English abstract
 
-PsExec の CLI 互換を目指す Rust 実装です。**開発中**で、上の実装状況表のとおり未実装の機能が残っています。
+Psexec_rs is a Rust reimplementation of the PsExec CLI for Windows x64. It runs a command on a remote host over SMB by registering a temporary service and relaying stdio through named pipes. The command-line syntax and exit-code conventions follow Sysinternals PsExec and PowerAdmin PAExec; the implementation is independent.
 
-旧版の GUI と管理サブコマンドは削除しました。ソースは `docs/removed/` に残しています。
-
-## 主な違い
-
-- GUI なし。CLI 専用
-- 実行方式は SMB サービス方式のみ
-- Pass-the-Hash、x86 対象機、WMI 系は未対応
-- MCP 対応は後日
-
-## 要件
-
-クライアントは Windows 10/11 x64、管理者権限。対象は Windows Server 2016 以降の x64 で、ADMIN$ に到達できること。
-
-## ビルド
-
-```
-cargo build --release
-```
-
-出力は `target\release\psexec_rs.exe` です。未署名のため SmartScreen の警告が出ます。
-
-## 使い方
-
-```
-psexec_rs \\srv01 -s cmd /c whoami
-psexec_rs \\srv01 -u DOMAIN\user -p@d pass.txt ipconfig /all
-psexec_rs \\srv01 -c -f .\tool.exe
-psexec_rs \\srv01 -w C:\Temp -t 60 cmd
-```
-
-終了コードは子プロセスの値をそのまま返し、ツール自身のエラーは -1〜-11 の負値です。
-
-## 注意
-
-- 未署名。配布前に署名を推奨
-- `-p` はプロセス一覧から見える。`-p@d` を使う
-- サービスは既定で SYSTEM。対象機に SYSTEM のシェルが一時的に開く
-- 正常・異常・Ctrl-C・クライアント強制終了のいずれでも後始末する。ただし `-d` の子が動き続けている間はサービスと exe が残る
-- メッセージの難読化は XOR で、鍵は平文で付く。秘匿性はない
-
-## ライセンス
-
-MIT または Apache-2.0。`LICENSE-MIT` か `LICENSE-APACHE` の好きな方を選べます。
+The main documentation above is in Japanese. Key files: `docs/ARCHITECTURE.md`, `docs/TROUBLESHOOTING.md`. Licensed under MIT OR Apache-2.0.
