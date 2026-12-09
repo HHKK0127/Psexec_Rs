@@ -101,8 +101,11 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
                 std::io::Error::from_raw_os_error(crate::win::last_error() as i32)
             ));
         }
-        if a.priority_class != 0 {
-            SetPriorityClass(pi.hProcess, a.priority_class);
+        if a.priority_class != 0 && SetPriorityClass(pi.hProcess, a.priority_class) == 0 {
+            warnings.push(format!(
+                "priority: 優先度の設定に失敗しました: {}",
+                std::io::Error::from_raw_os_error(crate::win::last_error() as i32)
+            ));
         }
         if ResumeThread(pi.hThread) == u32::MAX {
             let err = crate::win::last_error();
