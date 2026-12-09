@@ -1,49 +1,88 @@
 use std::env;
-use psexec_rs::cli::parse_command_line;
+use std::process::{exit, Command};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = env::args().collect();
+use psexec_rs::cli::{parse_command_line_args, print_help, print_usage, to_run_options, CliArgs};
+use psexec_rs::error::EXIT_ARGS;
 
-    // Service mode (must be handled before anything else)
-    if args.len() == 2 && args[1] == "-service" {
-        return run_service_mode();
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+
+    if args.len() == 1 && args[0] == "-service" {
+        exit(psexec_rs::agent::service_main());
     }
 
-    // No arguments -> usage
-    if args.len() == 1 {
-        psexec_rs::cli::print_usage();
-        return Ok(());
+    if args.len() == 1 && args[0] == "--version" {
+        println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        exit(0);
     }
 
-    // PsExec-compatible syntax
-    let cli = parse_command_line();
-
-    if cli.show_usage || cli.show_help {
-        psexec_rs::cli::print_usage();
-        return Ok(());
+    if args.len() == 1 && (args[0] == "/?" || args[0] == "--help" || args[0] == "-?") {
+        print_help();
+        exit(0);
     }
 
-    if cli.computer_list.is_empty() {
-        eprintln!("Error: No computers specified");
-        psexec_rs::cli::print_usage();
-        return Err("Missing computers".into());
+    if args.is_empty() {
+        print_usage();
+        exit(EXIT_ARGS);
     }
 
-    if cli.app.is_empty() {
-        eprintln!("Error: No command specified");
-        psexec_rs::cli::print_usage();
-        return Err("Missing command".into());
+    let cli = match parse_command_line_args(&args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{}", e);
+            print_usage();
+            exit(EXIT_ARGS);
+        }
+    };
+
+    if cli.show_help {
+        print_help();
+        exit(0);
+    }
+    if cli.show_usage {
+        print_usage();
+        exit(EXIT_ARGS);
     }
 
-    // TODO(M0-3): クライアントフローへ接続する
-    println!("target : {}", cli.computer_list.join(","));
-    println!("command: {} {}", cli.app, cli.app_args.join(" "));
-
-    Ok(())
+    let remote = !cli.computer_list.is_empty();
+    let code = if remote { run_remote(cli) } else { run_local(cli) };
+    exit(code);
 }
 
-/// Service mode: Run as Windows service
-fn run_service_mode() -> Result<(), Box<dyn std::error::Error>> {
-    println!("Service mode not yet implemented");
-    Ok(())
+/// ローカル実行。コンピュータ名を省略した場合の既定。
+fn run_local(cli: CliArgs) -> i32 {
+    let opts = to_run_options(cli);
+    for w in &opts.warnings {
+        eprintln!("[!] {}", w);
+    }
+
+    let mut cmd = Command::new(&opts.settings.app);
+    cmd.args(&opts.app_args);
+    if !opts.settings.working_dir.is_empty() {
+        cmd.current_dir(&opts.settings.working_dir);
+    }
+
+    match cmd.status() {
+        Ok(s) => s.code().unwrap_or(psexec_rs::error::EXIT_INTERNAL),
+        Err(e) => {
+            eprintln!("failed to start '{}': {}", opts.settings.app, e);
+            psexec_rs::error::EXIT_LOCAL_SPAWN
+        }
+    }
+}
+
+/// リモート実行。M0-3e までは表示のみ。
+fn run_remote(cli: CliArgs) -> i32 {
+    let opts = to_run_options(cli);
+    for w in &opts.warnings {
+        eprintln!("[!] {}", w);
+    }
+
+    println!("targets : {}", opts.hosts.join(","));
+    println!("command : {} {}", opts.settings.app, opts.settings.args);
+    println!("session : {} (interactive={})", opts.settings.session_id, opts.settings.interactive);
+    println!("timeout : connect={}s run={}s", opts.connect_timeout_secs, opts.settings.timeout_secs);
+
+    // TODO(M3): client::run(&opts)
+    0
 }

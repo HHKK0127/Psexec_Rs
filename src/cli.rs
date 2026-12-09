@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use crate::settings::Settings;
+
 /// Parsed command line arguments (PsExec-compatible)
 #[derive(Debug, Clone)]
 pub struct CliArgs {
@@ -128,28 +130,6 @@ impl CliArgs {
             background: false,
             show_help: false,
             show_usage: false,
-        }
-    }
-}
-
-/// Parse command line arguments (PsExec-compatible)
-pub fn parse_command_line() -> CliArgs {
-    let args: Vec<String> = std::env::args().collect();
-
-    if args.len() < 2 {
-        let mut cli = CliArgs::new();
-        cli.show_usage = true;
-        return cli;
-    }
-
-    // Skip program name and pass to new parser
-    match parse_command_line_args(&args[1..]) {
-        Ok(cli) => cli,
-        Err(e) => {
-            eprintln!("Error: {}", e);
-            let mut cli = CliArgs::new();
-            cli.show_usage = true;
-            cli
         }
     }
 }
@@ -422,14 +402,8 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
 
             // Application and arguments
             _ => {
-                if cli.computer_list.is_empty() {
-                    // First positional is the target computer
-                    if arg.starts_with('@') {
-                        let file_path = &arg[1..];
-                        cli.computer_list = read_computer_list(file_path)?;
-                    } else {
-                        cli.computer_list = vec![arg.clone()];
-                    }
+                if arg.starts_with('@') && cli.computer_list.is_empty() && cli.app.is_empty() {
+                    cli.computer_list = read_computer_list(&arg[1..])?;
                 } else if cli.app.is_empty() {
                     cli.app = arg.clone();
                 } else {
@@ -441,16 +415,110 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
         i += 1;
     }
 
-    // Validate required arguments
-    if cli.computer_list.is_empty() && !cli.show_help {
-        return Err("No target computer specified. Use \\\\computer or -c @file".to_string());
+    if cli.computer_list.len() == 1 && cli.computer_list[0] == "*" {
+        eprintln!("[!] \\\\* は未対応（M5）");
     }
 
+    // Validate required arguments
     if cli.app.is_empty() && !cli.show_help {
-        return Err("No application specified".to_string());
+        return Err("No command specified".to_string());
     }
 
     Ok(cli)
+}
+
+pub struct RunOptions {
+    pub hosts: Vec<String>,
+    pub app_args: Vec<String>,
+    pub settings: Settings,
+    pub user: Option<String>,
+    pub password: Option<String>,
+    pub connect_timeout_secs: u32,
+    pub copy_source: Option<String>,
+    pub service_name_override: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+fn priority_class(p: &ProcessPriority) -> u32 {
+    match p {
+        ProcessPriority::Realtime => 0x100,
+        ProcessPriority::High => 0x80,
+        ProcessPriority::AboveNormal => 0x8000,
+        ProcessPriority::Normal => 0x20,
+        ProcessPriority::BelowNormal => 0x4000,
+        ProcessPriority::Idle => 0x40,
+    }
+}
+
+pub fn to_run_options(cli: CliArgs) -> RunOptions {
+    let mut w = Vec::new();
+
+    if cli.use_kerberos {
+        w.push("-k (Kerberos): 未実装。現在のログオンセッションを使用します".to_string());
+    }
+    if !cli.environment.is_empty() {
+        w.push("-e <KEY=VAL>: 未実装。プロファイル非ロードは -noprofile を使用してください".to_string());
+    }
+    if cli.redirect_stdin.is_some() || cli.redirect_stdout.is_some() || cli.redirect_stderr.is_some() {
+        w.push("-stdin/-stdout/-stderr: 未実装".to_string());
+    }
+    if cli.remote_paexec_path.is_some() {
+        w.push("-rpath: 未実装".to_string());
+    }
+    if cli.service_display_name.is_some() {
+        w.push("-sdname: 未実装".to_string());
+    }
+    if cli.background {
+        w.push("-background: 未実装".to_string());
+    }
+
+    let mut mask: usize = 0;
+    if let Some(cpus) = &cli.processors {
+        for &c in cpus {
+            if c == 0 || c > 64 {
+                w.push(format!("-a: プロセッサ {} を無視（1〜64 のみ対応）", c));
+                continue;
+            }
+            mask |= 1usize << (c - 1);
+        }
+    }
+
+    let session_id = match (cli.interactive, cli.session_id) {
+        (true, Some(n)) if n >= 0 => n as u32,
+        (true, _) => u32::MAX, // コンソールセッション
+        (false, _) => 0,
+    };
+
+    let copy_files = if cli.copy_files { vec![cli.app.clone()] } else { Vec::new() };
+
+    let settings = Settings {
+        app: cli.app.clone(),
+        args: cli.app_args.join(" "),
+        working_dir: cli.working_dir.unwrap_or_default(),
+        priority_class: priority_class(&cli.priority),
+        affinity_mask: mask,
+        session_id,
+        interactive: cli.interactive,
+        dont_wait: cli.dont_wait,
+        timeout_secs: cli.terminate_after.unwrap_or(0),
+        run_elevated: cli.elevate,
+        run_limited: cli.run_limited,
+        no_profile: cli.no_profile,
+        show_on_winlogon: cli.console,
+        copy_files,
+    };
+
+    RunOptions {
+        hosts: cli.computer_list,
+        app_args: cli.app_args.clone(),
+        settings,
+        user: cli.user,
+        password: cli.password,
+        connect_timeout_secs: cli.timeout_seconds.unwrap_or(30),
+        copy_source: cli.copy_to,
+        service_name_override: cli.service_name,
+        warnings: w,
+    }
 }
 
 /// Read computer list from file
