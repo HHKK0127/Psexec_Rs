@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 pub mod job;
 pub mod session;
 pub mod spawn;

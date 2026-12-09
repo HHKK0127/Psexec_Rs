@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_MORE_DATA, ERROR_SERVICE_ALREADY_RUNNING,
     ERROR_SERVICE_NOT_ACTIVE,

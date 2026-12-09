@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::ffi::c_void;
 use std::mem::size_of;
 

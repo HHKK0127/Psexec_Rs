@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::time::{Duration, Instant};
@@ -43,7 +41,6 @@ pub enum Direction {
 /// SECURITY_DESCRIPTOR と ACL を 8 バイト境界に保つ所有者。
 pub struct PipeSd {
     words: Vec<u64>,
-    sd_area: usize,
 }
 
 impl PipeSd {
@@ -103,7 +100,7 @@ impl PipeSd {
             }
         }
 
-        Ok(Self { words, sd_area })
+        Ok(Self { words })
     }
 
     fn as_ptr(&mut self) -> *mut c_void {

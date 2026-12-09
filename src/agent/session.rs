@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::sync::atomic::Ordering;
 
 use windows_sys::Win32::Foundation::HANDLE;
