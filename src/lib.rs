@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod cli;
+pub mod client;
 pub mod consts;
 pub mod error;
 pub mod pipes;

@@ -2,16 +2,14 @@
 
 use std::ffi::c_void;
 
-use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, GetTokenInformation,
-    TokenUser, WinBuiltinAdministratorsSid, TOKEN_QUERY, TOKEN_USER,
+    CreateWellKnownSid, EqualSid, GetTokenInformation, RevertToSelf, TokenGroups, TokenUser,
+    WinBuiltinAdministratorsSid, TOKEN_GROUPS, TOKEN_QUERY, TOKEN_USER,
 };
-use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
-use windows_sys::Win32::System::Threading::{
-    OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-};
+use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
+use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
+use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 
 use crate::error::{PsexecRsError, Result};
 
@@ -21,55 +19,38 @@ pub struct CallerSid {
     sid: [u8; SID_MAX],
 }
 
-/// パイプ接続元のトークンを開き、Administrators 所属を確認して SID を返す。
-pub fn verify_admin(h: HANDLE) -> Result<CallerSid> {
-    let pid = client_pid(h)?;
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if process.is_null() || process == INVALID_HANDLE_VALUE {
-        return Err(PsexecRsError::win32("OpenProcess"));
+/// パイプ接続元を偽装し、そのトークンで `f` を実行してから元に戻す。
+fn with_caller_token<T>(h: HANDLE, f: impl FnOnce(HANDLE) -> Result<T>) -> Result<T> {
+    if unsafe { ImpersonateNamedPipeClient(h) } == 0 {
+        return Err(PsexecRsError::win32("ImpersonateNamedPipeClient"));
     }
-
     let mut token: HANDLE = std::ptr::null_mut();
-    let ok = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
-    unsafe { CloseHandle(process); }
-    if ok == 0 {
-        return Err(PsexecRsError::win32("OpenProcessToken"));
-    }
+    let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 0, &mut token) };
+    let result = if opened == 0 {
+        Err(PsexecRsError::win32("OpenThreadToken"))
+    } else {
+        let r = f(token);
+        unsafe { CloseHandle(token); }
+        r
+    };
+    unsafe { RevertToSelf(); }
+    result
+}
 
-    let sid = token_sid(token);
-    let admin = is_admin(token);
-    unsafe { CloseHandle(token); }
-
-    if !admin? {
-        return Err(PsexecRsError::Internal("caller is not an administrator".into()));
-    }
-    sid
+/// パイプ接続元が Administrators 所属かを確認し、その SID を返す。
+pub fn verify_admin(h: HANDLE) -> Result<CallerSid> {
+    with_caller_token(h, |token| {
+        let sid = token_sid(token)?;
+        if !is_admin(token)? {
+            return Err(PsexecRsError::Internal("caller is not an administrator".into()));
+        }
+        Ok(sid)
+    })
 }
 
 /// このストリーム接続の主体が制御パイプの主体と同一か。
 pub fn same_caller(expected: &CallerSid, h: HANDLE) -> Result<bool> {
-    let pid = client_pid(h)?;
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if process.is_null() {
-        return Ok(false);
-    }
-    let mut token: HANDLE = std::ptr::null_mut();
-    let ok = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
-    unsafe { CloseHandle(process); }
-    if ok == 0 {
-        return Ok(false);
-    }
-    let sid = token_sid(token);
-    unsafe { CloseHandle(token); }
-    Ok(sid?.sid == expected.sid)
-}
-
-fn client_pid(h: HANDLE) -> Result<u32> {
-    let mut pid = 0u32;
-    if unsafe { GetNamedPipeClientProcessId(h, &mut pid) } == 0 {
-        return Err(PsexecRsError::win32("GetNamedPipeClientProcessId"));
-    }
-    Ok(pid)
+    with_caller_token(h, |token| Ok(token_sid(token)?.sid == expected.sid))
 }
 
 fn token_sid(token: HANDLE) -> Result<CallerSid> {
@@ -79,7 +60,7 @@ fn token_sid(token: HANDLE) -> Result<CallerSid> {
         return Err(PsexecRsError::win32("GetTokenInformation(size)"));
     }
 
-    let mut buf = vec![0u8; needed as usize];
+    let mut buf = vec![0u64; (needed as usize + 7) / 8];
     if unsafe {
         GetTokenInformation(
             token, TokenUser, buf.as_mut_ptr() as *mut c_void, needed, &mut needed,
@@ -90,13 +71,22 @@ fn token_sid(token: HANDLE) -> Result<CallerSid> {
     }
 
     let user = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
+    let sid_ptr = user.User.Sid as *const u8;
+    // SID: Revision(1) + SubAuthorityCount(1) + IdentifierAuthority(6) + SubAuthority*4
+    let sub_count = unsafe { *sid_ptr.add(1) } as usize;
+    let len = 8 + 4 * sub_count;
     let mut sid = [0u8; SID_MAX];
-    unsafe {
-        std::ptr::copy_nonoverlapping(user.User.Sid as *const u8, sid.as_mut_ptr(), SID_MAX);
+    if len <= SID_MAX {
+        unsafe { std::ptr::copy_nonoverlapping(sid_ptr, sid.as_mut_ptr(), len); }
     }
     Ok(CallerSid { sid })
 }
 
+/// トークンが Administrators グループを保持し、かつ有効か。
+///
+/// `CheckTokenMembership` は impersonation token を要求し、primary token を渡すと
+/// ERROR_NO_TOKEN (1309) で失敗する。ここでは `TokenGroups` を走査して
+/// SID 一致と `SE_GROUP_ENABLED` を確認する。
 fn is_admin(token: HANDLE) -> Result<bool> {
     let mut admin_sid = [0u64; 9];
     let mut n = SID_MAX as u32;
@@ -110,12 +100,29 @@ fn is_admin(token: HANDLE) -> Result<bool> {
         return Err(PsexecRsError::win32("CreateWellKnownSid"));
     }
 
-    let mut member: BOOL = 0;
+    let mut needed = 0u32;
+    unsafe { GetTokenInformation(token, TokenGroups, std::ptr::null_mut(), 0, &mut needed); }
+    if needed == 0 {
+        return Err(PsexecRsError::win32("GetTokenInformation(size)"));
+    }
+    // 8 バイト境界を保証するため u64 単位で確保する。
+    let mut buf = vec![0u64; (needed as usize + 7) / 8];
     if unsafe {
-        CheckTokenMembership(token, admin_sid.as_mut_ptr() as *mut c_void, &mut member)
+        GetTokenInformation(
+            token, TokenGroups, buf.as_mut_ptr() as *mut c_void, needed, &mut needed,
+        )
     } == 0
     {
-        return Err(PsexecRsError::win32("CheckTokenMembership"));
+        return Err(PsexecRsError::win32("GetTokenInformation"));
     }
-    Ok(member != 0)
+
+    let groups = unsafe { &*(buf.as_ptr() as *const TOKEN_GROUPS) };
+    let admin = admin_sid.as_mut_ptr() as *mut c_void;
+    for i in 0..groups.GroupCount as usize {
+        let g = unsafe { &*groups.Groups.as_ptr().add(i) };
+        if unsafe { EqualSid(g.Sid, admin) } != 0 {
+            return Ok(g.Attributes & SE_GROUP_ENABLED as u32 != 0);
+        }
+    }
+    Ok(false)
 }

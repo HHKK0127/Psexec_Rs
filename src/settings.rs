@@ -17,6 +17,7 @@ pub struct Settings {
     pub run_elevated: bool,
     pub run_limited: bool,
     pub no_profile: bool,
+    pub run_as_system: bool,
     pub show_on_winlogon: bool,
     pub copy_files: Vec<String>,
 }
@@ -37,6 +38,7 @@ impl Settings {
         w.bool(self.run_elevated);
         w.bool(self.run_limited);
         w.bool(self.no_profile);
+        w.bool(self.run_as_system);
         w.bool(self.show_on_winlogon);
         w.u32(self.copy_files.len() as u32);
         for f in &self.copy_files { w.str(f); }
@@ -59,6 +61,7 @@ impl Settings {
         let run_elevated = r.bool().ok_or_else(bad)?;
         let run_limited = r.bool().ok_or_else(bad)?;
         let no_profile = r.bool().ok_or_else(bad)?;
+        let run_as_system = r.bool().ok_or_else(bad)?;
         let show_on_winlogon = r.bool().ok_or_else(bad)?;
         let n = r.u32().ok_or_else(bad)? as usize;
         let mut copy_files = Vec::with_capacity(n);
@@ -67,7 +70,7 @@ impl Settings {
         Ok(Self {
             app, args, working_dir, priority_class, affinity_mask, session_id,
             interactive, dont_wait, timeout_secs, run_elevated, run_limited,
-            no_profile, show_on_winlogon, copy_files,
+            no_profile, run_as_system, show_on_winlogon, copy_files,
         })
     }
 }

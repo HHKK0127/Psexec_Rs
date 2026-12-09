@@ -71,18 +71,11 @@ fn run_local(cli: CliArgs) -> i32 {
     }
 }
 
-/// リモート実行。M0-3e までは表示のみ。
+/// リモート実行。クライアント側フローへ委譲する。
 fn run_remote(cli: CliArgs) -> i32 {
     let opts = to_run_options(cli);
     for w in &opts.warnings {
         eprintln!("[!] {}", w);
     }
-
-    println!("targets : {}", opts.hosts.join(","));
-    println!("command : {} {}", opts.settings.app, opts.settings.args);
-    println!("session : {} (interactive={})", opts.settings.session_id, opts.settings.interactive);
-    println!("timeout : connect={}s run={}s", opts.connect_timeout_secs, opts.settings.timeout_secs);
-
-    // TODO(M3): client::run(&opts)
-    0
+    psexec_rs::client::run(&opts)
 }
