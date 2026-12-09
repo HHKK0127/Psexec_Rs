@@ -32,6 +32,8 @@ pub struct SpawnArgs<'a> {
     pub no_profile: bool,
     pub interactive: bool,
     pub token: Option<HANDLE>,
+    /// CreateEnvironmentBlock のブロック（-i 用）。通常は null。
+    pub env: *mut c_void,
     pub job: Option<&'a Job>,
 }
 
@@ -66,12 +68,12 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
             Some(t) => CreateProcessAsUserW(
                 t, std::ptr::null(), cmdline.pwstr(),
                 std::ptr::null(), std::ptr::null(), 1, flags,
-                std::ptr::null(), cwd.pcwstr(), &si, &mut pi,
+                a.env, cwd.pcwstr(), &si, &mut pi,
             ),
             None => CreateProcessW(
                 std::ptr::null(), cmdline.pwstr(),
                 std::ptr::null(), std::ptr::null(), 1, flags,
-                std::ptr::null(), cwd.pcwstr(), &si, &mut pi,
+                a.env, cwd.pcwstr(), &si, &mut pi,
             ),
         }
     };

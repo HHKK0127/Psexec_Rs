@@ -131,8 +131,8 @@ fn run_body() {
     };
 
     if let Err(e) = session.start() {
-        // 失敗を通知（クライアントは -9 として扱う）
-        session.fail(&e.to_string());
+        // 失敗を通知（エラーコード + メッセージ。クライアントはコードをそのまま返す）
+        session.fail(e.code(), &e.to_string());
         // クライアントが FAILED を読んで閉じるまで待つ（最大2秒、50ms間隔）
         wait_client_close(session.control, 2_000);
         // ジョブを閉じてプロセスツリーを止め、転送ファイルと自 exe を後始末する

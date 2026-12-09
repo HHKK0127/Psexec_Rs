@@ -505,6 +505,9 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
     if cli.background {
         w.push("-background: 未実装".to_string());
     }
+    if cli.interactive && cli.use_system_account {
+        w.push("-i と -s: -s は無視されます（-i はセッションユーザーで起動します）".to_string());
+    }
 
     let mut mask: usize = 0;
     if let Some(cpus) = &cli.processors {

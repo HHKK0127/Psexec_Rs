@@ -1,14 +1,21 @@
 use std::ffi::c_void;
 
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LUID};
 use windows_sys::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, DuplicateTokenEx, GetTokenInformation,
-    RevertToSelf, SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenSessionId,
-    TokenUser, WinBuiltinAdministratorsSid, TOKEN_ALL_ACCESS, TOKEN_USER,
+    AdjustTokenPrivileges, CheckTokenMembership, CreateWellKnownSid, DuplicateTokenEx,
+    GetTokenInformation, LookupPrivilegeValueW, RevertToSelf, SecurityImpersonation,
+    SetTokenInformation, TokenPrimary, TokenSessionId, TokenUser, WinBuiltinAdministratorsSid,
+    LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS,
+    TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
-use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+use windows_sys::Win32::System::RemoteDesktop::{
+    WTSEnumerateSessionsW, WTSFreeMemory, WTSQueryUserToken, WTS_SESSION_INFOW, WTSActive,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
+};
 
 use crate::error::{PsexecRsError, Result};
 
@@ -151,4 +158,86 @@ pub fn same_caller(expected: &Caller, pipe: HANDLE) -> Result<bool> {
     })();
     unsafe { RevertToSelf(); }
     r
+}
+
+/// 指定した特権を有効化する。LocalSystem でも既定で無効なものがある（例: SeTcbPrivilege）。
+pub fn enable_privilege(name: windows_sys::core::PCWSTR) -> Result<()> {
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(
+            GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token,
+        ) == 0
+        {
+            return Err(PsexecRsError::win32("OpenProcessToken"));
+        }
+        let mut luid: LUID = std::mem::zeroed();
+        let found = LookupPrivilegeValueW(std::ptr::null(), name, &mut luid);
+        let tp = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }],
+        };
+        let set = if found != 0 {
+            AdjustTokenPrivileges(token, 0, &tp, 0, std::ptr::null_mut(), std::ptr::null_mut())
+        } else {
+            0
+        };
+        // AdjustTokenPrivileges は一部未付与でも成功を返すため GetLastError を見る
+        let err = crate::win::last_error();
+        CloseHandle(token);
+        if found == 0 || set == 0 || err != 0 {
+            return Err(PsexecRsError::win32("AdjustTokenPrivileges"));
+        }
+        Ok(())
+    }
+}
+
+/// WTS のセッション一覧（SessionId, State）。失敗したら空。
+fn enumerate_sessions() -> Vec<(u32, i32)> {
+    let mut out = Vec::new();
+    unsafe {
+        let mut info: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
+        let mut count = 0u32;
+        if WTSEnumerateSessionsW(std::ptr::null_mut(), 0, 1, &mut info, &mut count) == 0 {
+            return out;
+        }
+        for i in 0..count as usize {
+            let s = &*info.add(i);
+            out.push((s.SessionId, s.State));
+        }
+        WTSFreeMemory(info as *mut std::ffi::c_void);
+    }
+    out
+}
+
+/// 最初のアクティブセッション ID。
+pub fn active_session() -> Option<u32> {
+    enumerate_sessions()
+        .into_iter()
+        .find(|(_, st)| *st == WTSActive)
+        .map(|(id, _)| id)
+}
+
+/// セッション ID が存在するか。
+pub fn session_exists(id: u32) -> bool {
+    enumerate_sessions().iter().any(|(sid, _)| *sid == id)
+}
+
+/// 指定セッションのユーザートークンを複製して返す（primary）。
+pub fn session_user_token(session_id: u32) -> Result<HANDLE> {
+    unsafe {
+        let mut raw: HANDLE = std::ptr::null_mut();
+        if WTSQueryUserToken(session_id, &mut raw) == 0 {
+            return Err(PsexecRsError::win32("WTSQueryUserToken"));
+        }
+        let mut primary: HANDLE = std::ptr::null_mut();
+        let ok = DuplicateTokenEx(
+            raw, TOKEN_ALL_ACCESS, std::ptr::null(), SecurityImpersonation, TokenPrimary,
+            &mut primary,
+        );
+        CloseHandle(raw);
+        if ok == 0 {
+            return Err(PsexecRsError::win32("DuplicateTokenEx"));
+        }
+        Ok(primary)
+    }
 }
