@@ -14,7 +14,7 @@ Case 'current-user'  0 { & $Exe \\localhost cmd /c whoami }
 Case 'timeout'      -10 { & $Exe \\localhost -t 2 cmd /c "ping -n 10 127.0.0.1" }
 Case 'working-dir'   0 { & $Exe \\localhost -w C:\Windows cmd /c cd }
 Case 'detached'      0 { & $Exe \\localhost -d -s cmd /c whoami }
-Start-Sleep -Seconds 2
+Start-Sleep -Seconds 4
 Write-Host "--- clean" -ForegroundColor Cyan
 & "$PSScriptRoot\verify_clean.ps1"
 if ($LASTEXITCODE -ne 0) { $fail++ }

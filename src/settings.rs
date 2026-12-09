@@ -13,6 +13,7 @@ pub struct Settings {
     pub session_id: u32,
     pub interactive: bool,
     pub dont_wait: bool,
+    pub detach: bool,
     pub timeout_secs: u32,
     pub run_elevated: bool,
     pub run_limited: bool,
@@ -34,6 +35,7 @@ impl Settings {
         w.u32(self.session_id);
         w.bool(self.interactive);
         w.bool(self.dont_wait);
+        w.bool(self.detach);
         w.u32(self.timeout_secs);
         w.bool(self.run_elevated);
         w.bool(self.run_limited);
@@ -57,6 +59,7 @@ impl Settings {
         let session_id = r.u32().ok_or_else(bad)?;
         let interactive = r.bool().ok_or_else(bad)?;
         let dont_wait = r.bool().ok_or_else(bad)?;
+        let detach = r.bool().ok_or_else(bad)?;
         let timeout_secs = r.u32().ok_or_else(bad)?;
         let run_elevated = r.bool().ok_or_else(bad)?;
         let run_limited = r.bool().ok_or_else(bad)?;
@@ -69,7 +72,7 @@ impl Settings {
 
         Ok(Self {
             app, args, working_dir, priority_class, affinity_mask, session_id,
-            interactive, dont_wait, timeout_secs, run_elevated, run_limited,
+            interactive, dont_wait, detach, timeout_secs, run_elevated, run_limited,
             no_profile, run_as_system, show_on_winlogon, copy_files,
         })
     }
