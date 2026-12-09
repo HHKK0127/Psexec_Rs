@@ -119,10 +119,14 @@ fn run_body() {
     };
 
     if let Err(e) = session.start() {
+        // 失敗を通知（クライアントは -9 として扱う）
         session.fail(&e.to_string());
-        report(SERVICE_STOPPED, 0, 1);
+        // クライアントが FAILED を読む前に制御パイプを閉じると -7 になるため、少し待つ
+        std::thread::sleep(Duration::from_millis(300));
+        // ジョブを閉じてプロセスツリーを止め、転送ファイルと自 exe を後始末する
         session.close();
         self_cleanup(&session.settings.app);
+        report(SERVICE_STOPPED, 0, 1);
         return;
     }
 
