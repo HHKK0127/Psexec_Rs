@@ -328,6 +328,10 @@ fn run_host(
         });
     let base = format!("{}{}", PIPE_PREFIX, suffix);
 
+    // -n 指定時は TCP 445 を事前にプローブし、到達不能を早く落とす
+    if let Some(n) = opts.probe_timeout {
+        share::probe_smb(host, n)?;
+    }
     let session = share::open(host, opts.user.as_deref(), password)?;
 
     if !settings.copy_files.is_empty() {

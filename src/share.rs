@@ -135,6 +135,92 @@ fn connect_one(
     }
 }
 
+/// 対象の TCP 445 に接続できるか、timeout_secs 秒で判定する。
+/// 接続できたら Ok、名前解決不能・タイムアウト・全滅なら ConnectTimeout。
+/// プローブ用ソケットは閉じるので、直後に WNetAddConnection2W で認証する。
+pub fn probe_smb(host: &str, timeout_secs: u32) -> Result<()> {
+    use std::ffi::CString;
+    use windows_sys::Win32::Networking::WinSock::{
+        closesocket, connect, freeaddrinfo, getaddrinfo, getsockopt, ioctlsocket, select, socket,
+        ADDRINFOA, FD_SET, FIONBIO, INVALID_SOCKET, SO_ERROR, SOL_SOCKET, TIMEVAL, WSAEWOULDBLOCK,
+        WSAGetLastError, WSAStartup, WSADATA,
+    };
+
+    unsafe {
+        let mut data: WSADATA = std::mem::zeroed();
+        if WSAStartup(0x0202, &mut data) != 0 {
+            return Err(PsexecRsError::win32("WSAStartup"));
+        }
+
+        let node = CString::new(host).map_err(|_| PsexecRsError::Args("invalid host".into()))?;
+        let service = CString::new("445").unwrap();
+        let hints = ADDRINFOA {
+            ai_family: windows_sys::Win32::Networking::WinSock::AF_UNSPEC as i32,
+            ai_socktype: windows_sys::Win32::Networking::WinSock::SOCK_STREAM,
+            ..Default::default()
+        };
+        let mut res: *mut ADDRINFOA = std::ptr::null_mut();
+        if getaddrinfo(
+            node.as_ptr() as *const u8,
+            service.as_ptr() as *const u8,
+            &hints,
+            &mut res,
+        ) != 0
+            || res.is_null()
+        {
+            // 名前解決できない → 即タイムアウト扱い
+            return Err(PsexecRsError::ConnectTimeout(host.to_string()));
+        }
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs as u64);
+        let mut cur = res;
+        let mut ok = false;
+        while !cur.is_null() {
+            let ai = &*cur;
+            let s = socket(ai.ai_family, ai.ai_socktype, ai.ai_protocol);
+            if s != INVALID_SOCKET {
+                let mut mode: u32 = 1;
+                ioctlsocket(s, FIONBIO, &mut mode);
+                let mut connected = connect(s, ai.ai_addr, ai.ai_addrlen as i32) == 0;
+                if !connected && WSAGetLastError() == WSAEWOULDBLOCK {
+                    let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                    if !rem.is_zero() {
+                        let tv = TIMEVAL {
+                            tv_sec: rem.as_secs() as i32,
+                            tv_usec: rem.subsec_micros() as i32,
+                        };
+                        let mut wset = FD_SET { fd_count: 1, fd_array: [0; 64] };
+                        wset.fd_array[0] = s;
+                        let n = select(0, std::ptr::null_mut(), &mut wset, std::ptr::null_mut(), &tv);
+                        if n > 0 {
+                            let mut err: i32 = 0;
+                            let mut len = size_of::<i32>() as i32;
+                            getsockopt(
+                                s, SOL_SOCKET, SO_ERROR,
+                                &mut err as *mut i32 as *mut u8, &mut len,
+                            );
+                            connected = err == 0;
+                        }
+                    }
+                }
+                closesocket(s);
+                if connected {
+                    ok = true;
+                    break;
+                }
+            }
+            cur = ai.ai_next;
+        }
+        freeaddrinfo(res);
+
+        if ok {
+            Ok(())
+        } else {
+            Err(PsexecRsError::ConnectTimeout(host.to_string()))
+        }
+    }
+}
+
 /// SCM 用に IPC$、コピー用に ADMIN$ へ接続する。
 pub fn open(host: &str, user: Option<&str>, pass: Option<&str>) -> Result<Session> {
     let mut s = Session { host: host.to_string(), connected: Vec::new() };

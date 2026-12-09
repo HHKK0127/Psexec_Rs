@@ -313,7 +313,11 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                     return Err(format!("{} requires seconds", arg));
                 }
                 i += 1;
-                cli.timeout_seconds = Some(args[i].parse().map_err(|_| "Invalid timeout")?);
+                let secs: u32 = args[i].parse().map_err(|_| "Invalid timeout")?;
+                if secs == 0 {
+                    return Err("-n requires a positive value".to_string());
+                }
+                cli.timeout_seconds = Some(secs);
             }
 
             // Terminate after
@@ -465,6 +469,8 @@ pub struct RunOptions {
     pub password_file: Option<String>,
     pub password_file_delete: bool,
     pub connect_timeout_secs: u32,
+    /// `-n` が指定されたときだけ Some。TCP 445 の事前プローブに使う。
+    pub probe_timeout: Option<u32>,
     pub copy_source: Option<String>,
     pub copy_force: bool,
     pub copy_version: bool,
@@ -556,6 +562,7 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
         password_file: cli.password_file,
         password_file_delete: cli.password_file_delete,
         connect_timeout_secs: cli.timeout_seconds.unwrap_or(30),
+        probe_timeout: cli.timeout_seconds,
         copy_source: cli.copy_to,
         copy_force: cli.force_copy,
         copy_version: cli.version_check_copy,
