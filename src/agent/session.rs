@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+use std::sync::atomic::Ordering;
+
 use windows_sys::Win32::Foundation::HANDLE;
 
 use crate::agent::job::{self, Job};
@@ -9,6 +11,7 @@ use crate::error::{PsexecRsError, Result, EXIT_TIMEOUT};
 use crate::pipes::{self, Direction, PipeSd};
 use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_OK, MSGID_SETTINGS, MSGID_STOP};
 use crate::settings::Settings;
+use crate::win::Wide;
 
 pub struct Session {
     pub control: HANDLE,
@@ -19,6 +22,8 @@ pub struct Session {
     pub caller: Caller,
     child: Option<HANDLE>,
     job: Option<Job>,
+    /// `-d` のとき子の stdio に使う NUL ハンドル。
+    nul: Option<HANDLE>,
     pid: u32,
 }
 
@@ -50,7 +55,7 @@ pub fn open(base: &str) -> Result<Session> {
 
     Ok(Session {
         control, stdin, stdout, stderr, settings, caller,
-        child: None, job: None, pid: 0,
+        child: None, job: None, nul: None, pid: 0,
     })
 }
 
@@ -68,13 +73,21 @@ impl Session {
             Some(self.caller.token())
         };
 
+        // `-d` は子の stdio を NUL にする（パイプを待たず即返すため）。
+        let (stdin, stdout, stderr, nul) = if self.settings.dont_wait {
+            let n = open_nul()?;
+            (n, n, n, Some(n))
+        } else {
+            (self.stdin, self.stdout, self.stderr, None)
+        };
+
         let spawned = spawn::spawn(&SpawnArgs {
             app: &self.settings.app,
             args: &self.settings.args,
             working_dir: &self.settings.working_dir,
-            stdin: self.stdin,
-            stdout: self.stdout,
-            stderr: self.stderr,
+            stdin,
+            stdout,
+            stderr,
             priority_class: self.settings.priority_class,
             affinity_mask: self.settings.affinity_mask,
             no_profile: self.settings.no_profile,
@@ -86,6 +99,7 @@ impl Session {
         self.job = Some(job);
         self.child = Some(spawned.process);
         self.pid = spawned.pid;
+        self.nul = nul;
 
         // 子がサーバ側ハンドルを保持しているので、サービス側の複製は閉じる。
         // これで子の終了時にパイプが切れ、クライアントの中継スレッドが EOF を受け取る。
@@ -106,37 +120,43 @@ impl Session {
         self.child
     }
 
-    /// 制御パイプを読み続け、STOP で子を止める。
-    pub fn spawn_control_reader(&self) {
+    pub fn job_raw(&self) -> isize {
+        self.job.as_ref().map(|j| j.raw() as isize).unwrap_or(0)
+    }
+
+    /// 制御パイプを読み続ける。STOP かクライアント切断でジョブごと止める。
+    pub fn spawn_control_reader(&self, job_raw: isize) {
         // HANDLE は Send でないため isize に落として渡す。
         let control = self.control as isize;
-        let child = self.child.map(|c| c as isize).unwrap_or(0);
-        let job = self.job.as_ref().map(|j| j.raw() as isize).unwrap_or(0);
-        std::thread::spawn(move || {
-            let control = control as HANDLE;
-            loop {
-                // ブロッキング ReadFile を保留すると同一ハンドルの WriteFile が
-                // ERROR_NO_DATA で失敗するため、可用バイトを確認してから読む。
-                match pipes::peek_available(control) {
-                    None => break,
-                    Some(0) => {
-                        std::thread::sleep(std::time::Duration::from_millis(20));
-                        continue;
-                    }
-                    Some(_) => {}
+        let child = self.child.map(|c| c as isize);
+        std::thread::spawn(move || loop {
+            // ブロッキング ReadFile を保留すると同一ハンドルの WriteFile が
+            // ERROR_NO_DATA で失敗するため、可用バイトを確認してから読む。
+            match pipes::peek_available(control as HANDLE) {
+                None => {
+                    // クライアントが消えた: 子を止めてサービスも終了させる
+                    job::terminate_raw(job_raw);
+                    crate::agent::STOP.store(true, Ordering::Relaxed);
+                    break;
                 }
-                match pipes::read_msg(control) {
-                    Ok(m) if m.msg_id == MSGID_STOP => {
-                        // 子の孫も含めて止める（ジョブごと終了）。
-                        if job != 0 {
-                            job::terminate_raw(job as HANDLE);
-                        }
-                        if child != 0 {
-                            spawn::kill(child as HANDLE);
-                        }
+                Some(0) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    continue;
+                }
+                Some(_) => {}
+            }
+            match pipes::read_msg(control as HANDLE) {
+                Ok(m) if m.msg_id == MSGID_STOP => {
+                    if let Some(c) = child {
+                        job::terminate_raw(job_raw);
+                        spawn::kill(c as HANDLE);
                     }
-                    Ok(_) => continue,
-                    Err(_) => break,
+                }
+                Ok(_) => continue,
+                Err(_) => {
+                    job::terminate_raw(job_raw);
+                    crate::agent::STOP.store(true, Ordering::Relaxed);
+                    break;
                 }
             }
         });
@@ -184,7 +204,33 @@ impl Session {
         if let Some(c) = self.child.take() {
             spawn::close(c);
         }
+        if let Some(n) = self.nul.take() {
+            pipes::close(n);
+        }
         // Job を落とすと kill-on-close で子ツリーごと止まる。
         self.job = None;
     }
+}
+
+/// `NUL` デバイスを開く（`-d` の子 stdio 用）。
+fn open_nul() -> Result<HANDLE> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    let name = Wide::new("NUL");
+    let h = unsafe {
+        CreateFileW(
+            name.pcwstr(),
+            0xC000_0000, // GENERIC_READ | GENERIC_WRITE
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    };
+    if h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+        return Err(PsexecRsError::win32("CreateFileW(NUL)"));
+    }
+    Ok(h)
 }

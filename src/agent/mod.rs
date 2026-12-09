@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Services::{
 use crate::error::EXIT_INTERNAL;
 use crate::win::{from_wide_ptr, Wide};
 
-static STOP: AtomicBool = AtomicBool::new(false);
+pub static STOP: AtomicBool = AtomicBool::new(false);
 // HANDLE は生ポインタで Send/Sync でないため、isize に落として保持する。
 static CHILD: AtomicIsize = AtomicIsize::new(0);
 static STATUS: AtomicIsize = AtomicIsize::new(0);
@@ -90,7 +90,7 @@ fn run_body() {
     }
 
     CHILD.store(session.child_handle().map(|h| h as isize).unwrap_or(0), Ordering::Relaxed);
-    session.spawn_control_reader();
+    session.spawn_control_reader(session.job_raw());
 
     report(SERVICE_RUNNING, SERVICE_ACCEPT_STOP, 0);
 
