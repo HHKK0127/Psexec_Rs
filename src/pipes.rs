@@ -1,328 +1,257 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::thread;
-use std::os::windows::ffi::OsStrExt;
-use windows::Win32::Foundation::{HANDLE, BOOL};
-use windows::Win32::System::Pipes::*;
-use windows::Win32::Storage::FileSystem::*;
-use windows::Win32::System::Console::*;
-use windows::Win32::Security::SECURITY_ATTRIBUTES;
-use windows::core::PCWSTR;
+#![allow(dead_code)]
 
-use crate::settings::RemoteSettings;
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::time::{Duration, Instant};
 
-pub static STOP_FLAG: AtomicBool = AtomicBool::new(false);
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    ERROR_BROKEN_PIPE, ERROR_MORE_DATA, ERROR_PIPE_CONNECTED,
+};
+use windows_sys::Win32::Security::{
+    AddAccessAllowedAce, CreateWellKnownSid, InitializeAcl, InitializeSecurityDescriptor,
+    SetSecurityDescriptorDacl, ACL, ACL_REVISION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, PIPE_ACCESS_INBOUND,
+    PIPE_ACCESS_OUTBOUND,
+};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, NAMED_PIPE_MODE,
+    PIPE_READMODE_MESSAGE, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    WaitNamedPipeW,
+};
+use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 
-pub struct IoPipes {
-    pub stdout_pipe: HANDLE,
-    pub stderr_pipe: HANDLE,
-    pub stdin_pipe: HANDLE,
+use crate::error::{PsexecRsError, Result};
+use crate::proto::RemMsg;
+use crate::win::Wide;
+
+const BUF: usize = 64 * 1024;
+const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
+const SID_MAX: usize = 68;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Direction {
+    ToService,
+    FromService,
+    Duplex,
 }
 
-const PIPE_BUFFER_SIZE: usize = 4096;
+/// SECURITY_DESCRIPTOR と ACL を 8 バイト境界に保つ所有者。
+pub struct PipeSd {
+    words: Vec<u64>,
+    sd_area: usize,
+}
 
-pub fn create_io_pipes_in_service(
-    settings: &mut RemoteSettings,
-    caller: &str,
-    pid: u32,
-) -> Result<IoPipes, String> {
-    let mut sec_desc = build_secure_pipe_security_descriptor()?;
+impl PipeSd {
+    pub fn new() -> Result<Self> {
+        let sd_len = size_of::<SECURITY_DESCRIPTOR>();
+        let sd_area = (sd_len + 7) & !7;
+        let acl_len = size_of::<ACL>()
+            + 2 * size_of::<windows_sys::Win32::Security::ACCESS_ALLOWED_ACE>()
+            + 64;
+        let total = sd_area + ((acl_len + 7) & !7);
 
-    let stdout_name = format!(r"\\.\pipe\PAExecOut{}{}", caller, pid);
-    let stderr_name = format!(r"\\.\pipe\PAExecErr{}{}", caller, pid);
-    let stdin_name = format!(r"\\.\pipe\PAExecIn{}{}", caller, pid);
+        let mut words = vec![0u64; total / 8];
+        let mut system = [0u64; 9];
+        let mut admins = [0u64; 9];
+        let mut n = SID_MAX as u32;
 
-    let mut sa = SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: sec_desc.as_mut_ptr() as *mut std::ffi::c_void,
-        bInheritHandle: BOOL(0),
+        let base = words.as_mut_ptr() as *mut u8;
+        let sd = base as PSECURITY_DESCRIPTOR;
+        let acl = unsafe { base.add(sd_area) } as *mut ACL;
+
+        unsafe {
+            if CreateWellKnownSid(
+                WinLocalSystemSid, std::ptr::null_mut(),
+                system.as_mut_ptr() as PSID, &mut n,
+            ) == 0
+            {
+                return Err(PsexecRsError::win32("CreateWellKnownSid(SYSTEM)"));
+            }
+            n = SID_MAX as u32;
+            if CreateWellKnownSid(
+                WinBuiltinAdministratorsSid, std::ptr::null_mut(),
+                admins.as_mut_ptr() as PSID, &mut n,
+            ) == 0
+            {
+                return Err(PsexecRsError::win32("CreateWellKnownSid(Admins)"));
+            }
+            if InitializeSecurityDescriptor(sd, SECURITY_DESCRIPTOR_REVISION) == 0 {
+                return Err(PsexecRsError::win32("InitializeSecurityDescriptor"));
+            }
+            if InitializeAcl(acl, acl_len as u32, ACL_REVISION) == 0 {
+                return Err(PsexecRsError::win32("InitializeAcl"));
+            }
+            if AddAccessAllowedAce(
+                acl, ACL_REVISION, FILE_ALL_ACCESS, system.as_mut_ptr() as PSID,
+            ) == 0
+            {
+                return Err(PsexecRsError::win32("AddAccessAllowedAce(SYSTEM)"));
+            }
+            if AddAccessAllowedAce(
+                acl, ACL_REVISION, FILE_ALL_ACCESS, admins.as_mut_ptr() as PSID,
+            ) == 0
+            {
+                return Err(PsexecRsError::win32("AddAccessAllowedAce(Admins)"));
+            }
+            if SetSecurityDescriptorDacl(sd, 1, acl as *const ACL, 0) == 0 {
+                return Err(PsexecRsError::win32("SetSecurityDescriptorDacl"));
+            }
+        }
+
+        Ok(Self { words, sd_area })
+    }
+
+    fn as_ptr(&mut self) -> *mut c_void {
+        self.words.as_mut_ptr() as *mut c_void
+    }
+}
+
+pub fn create(name: &str, dir: Direction, sd: &mut PipeSd) -> Result<HANDLE> {
+    let w = Wide::new(name);
+    let access = match dir {
+        Direction::ToService => PIPE_ACCESS_INBOUND,
+        Direction::FromService => PIPE_ACCESS_OUTBOUND,
+        Direction::Duplex => PIPE_ACCESS_DUPLEX,
+    };
+    let mode: NAMED_PIPE_MODE = match dir {
+        Direction::Duplex => PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+        _ => 0,
     };
 
-    fn create_pipe(name: &str, outbound: bool, sa: &SECURITY_ATTRIBUTES) -> Result<HANDLE, String> {
-        let wide: Vec<u16> = std::os::windows::ffi::OsStr::new(name)
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
+    let mut sa = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.as_ptr(),
+        bInheritHandle: 1,
+    };
 
+    let h = unsafe {
+        CreateNamedPipeW(
+            w.pcwstr(), access, mode, PIPE_UNLIMITED_INSTANCES,
+            BUF as u32, BUF as u32, 0, &mut sa,
+        )
+    };
+
+    if h == INVALID_HANDLE_VALUE {
+        return Err(PsexecRsError::win32("CreateNamedPipeW"));
+    }
+    Ok(h)
+}
+
+pub fn connect_server(h: HANDLE) -> Result<()> {
+    if unsafe { ConnectNamedPipe(h, std::ptr::null_mut()) } != 0 {
+        return Ok(());
+    }
+    if unsafe { GetLastError() } == ERROR_PIPE_CONNECTED {
+        Ok(())
+    } else {
+        Err(PsexecRsError::win32("ConnectNamedPipe"))
+    }
+}
+
+pub fn connect_client(name: &str, dir: Direction, timeout: Duration) -> Result<HANDLE> {
+    let w = Wide::new(name);
+    let access = match dir {
+        Direction::ToService => 0x4000_0000,
+        Direction::FromService => 0x8000_0000,
+        Direction::Duplex => 0xC000_0000,
+    };
+
+    let deadline = Instant::now() + timeout;
+    loop {
         unsafe {
-            let handle = CreateNamedPipeW(
-                PCWSTR(wide.as_ptr()),
-                if outbound {
-                    PIPE_ACCESS_OUTBOUND
-                } else {
-                    PIPE_ACCESS_INBOUND
-                },
-                PIPE_TYPE_BYTE | PIPE_WAIT,
-                PIPE_UNLIMITED_INSTANCES,
-                0,
-                0,
-                0xFFFFFFFF,
-                Some(sa as *const SECURITY_ATTRIBUTES),
+            if WaitNamedPipeW(w.pcwstr(), 1_000) != 0 {
+                let h = CreateFileW(
+                    w.pcwstr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null_mut(), OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                    std::ptr::null_mut(),
+                );
+                if h != INVALID_HANDLE_VALUE {
+                    return Ok(h);
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(PsexecRsError::ConnectTimeout(name.to_string()));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+pub fn read_msg(h: HANDLE) -> Result<RemMsg> {
+    let mut buf: Vec<u8> = Vec::with_capacity(BUF);
+    let mut chunk = vec![0u8; BUF];
+
+    loop {
+        let mut n = 0u32;
+        let r = unsafe {
+            ReadFile(
+                h, chunk.as_mut_ptr(), BUF as u32,
+                &mut n, std::ptr::null_mut(),
             )
-            .map_err(|e| format!("CreateNamedPipe({}) failed: {}", name, e))?;
+        };
+        buf.extend_from_slice(&chunk[..n as usize]);
 
-            Ok(handle)
+        if r != 0 {
+            break;
+        }
+        match unsafe { GetLastError() } {
+            ERROR_MORE_DATA => continue,
+            ERROR_BROKEN_PIPE => return Err(PsexecRsError::PipeComm("broken pipe".into())),
+            _ => return Err(PsexecRsError::win32("ReadFile")),
         }
     }
 
-    let stdout_pipe = create_pipe(&stdout_name, true, &sa)?;
-    let stderr_pipe = create_pipe(&stderr_name, true, &sa)?;
-    let stdin_pipe = create_pipe(&stdin_name, false, &sa)?;
+    RemMsg::decode(&buf).ok_or_else(|| PsexecRsError::PipeComm("malformed message".into()))
+}
 
-    unsafe {
-        ConnectNamedPipe(stdout_pipe, None).ok();
-        ConnectNamedPipe(stderr_pipe, None).ok();
-        ConnectNamedPipe(stdin_pipe, None).ok();
+pub fn write_msg(h: HANDLE, msg: &RemMsg) -> Result<()> {
+    let data = msg.encode();
+    let mut n = 0u32;
+    if unsafe {
+        WriteFile(h, data.as_ptr(), data.len() as u32, &mut n, std::ptr::null_mut())
+    } == 0
+    {
+        return Err(PsexecRsError::win32("WriteFile"));
     }
-
-    settings.h_stdout = stdout_pipe;
-    settings.h_stderr = stderr_pipe;
-    settings.h_stdin = stdin_pipe;
-
-    Ok(IoPipes {
-        stdout_pipe,
-        stderr_pipe,
-        stdin_pipe,
-    })
+    Ok(())
 }
 
-pub fn connect_to_remote_pipes(
-    server: &str,
-    machine_name: &str,
-    pid: u32,
-    settings: &mut RemoteSettings,
-    stop: Arc<AtomicBool>,
-    retries: u32,
-) -> bool {
-    let stdout_name = format!(r"\\{}\pipe\PAExecOut{}{}", server, machine_name, pid);
-    let stderr_name = format!(r"\\{}\pipe\PAExecErr{}{}", server, machine_name, pid);
-    let stdin_name = format!(r"\\{}\pipe\PAExecIn{}{}", server, machine_name, pid);
-
-    for attempt in 0..retries {
-        if stop.load(Ordering::Relaxed) {
-            return false;
-        }
-
-        if is_bad_handle(settings.h_stdout) {
-            if let Ok(h) = connect_to_pipe(&stdout_name, GENERIC_READ) {
-                settings.h_stdout = h;
-            }
-        }
-        if is_bad_handle(settings.h_stderr) {
-            if let Ok(h) = connect_to_pipe(&stderr_name, GENERIC_READ) {
-                settings.h_stderr = h;
-            }
-        }
-        if is_bad_handle(settings.h_stdin) {
-            if let Ok(h) = connect_to_pipe(&stdin_name, GENERIC_WRITE) {
-                settings.h_stdin = h;
-            }
-        }
-
-        let stdout_ok = !is_bad_handle(settings.h_stdout);
-        let stderr_ok = !is_bad_handle(settings.h_stderr);
-        let stdin_ok = !is_bad_handle(settings.h_stdin);
-
-        if stdout_ok && stderr_ok && stdin_ok {
-            return true;
-        }
-
-        if attempt < retries - 1 {
-            std::thread::sleep(std::time::Duration::from_millis(1000));
-        }
+pub fn read_raw(h: HANDLE, buf: &mut [u8]) -> Result<usize> {
+    let mut n = 0u32;
+    let r = unsafe {
+        ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut())
+    };
+    if r == 0 {
+        return match unsafe { GetLastError() } {
+            ERROR_BROKEN_PIPE => Ok(0),
+            _ => Err(PsexecRsError::win32("ReadFile")),
+        };
     }
-
-    false
+    Ok(n as usize)
 }
 
-fn connect_to_pipe(name: &str, access: u32) -> Result<HANDLE, windows::core::Error> {
-    let wide: Vec<u16> = std::os::windows::ffi::OsStr::new(name)
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-
-    unsafe {
-        let wait_result = WaitNamedPipeW(PCWSTR(wide.as_ptr()), 0);
-        if wait_result.as_bool() {
-            let handle = CreateFileW(
-                PCWSTR(wide.as_ptr()),
-                access,
-                0,
-                None,
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                None,
-            )?;
-            Ok(handle)
-        } else {
-            Err(windows::core::Error::from_win32())
-        }
+pub fn write_raw(h: HANDLE, buf: &[u8]) -> Result<usize> {
+    let mut n = 0u32;
+    if unsafe {
+        WriteFile(h, buf.as_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut())
+    } == 0
+    {
+        return Err(PsexecRsError::win32("WriteFile"));
     }
+    Ok(n as usize)
 }
 
-fn is_bad_handle(h: HANDLE) -> bool {
-    h.is_invalid() || h == HANDLE(0)
+pub fn disconnect(h: HANDLE) {
+    unsafe { DisconnectNamedPipe(h); }
 }
 
-fn build_secure_pipe_security_descriptor() -> Result<Vec<u8>, String> {
-    use windows::Win32::Security::*;
-    use std::mem;
-    unsafe {
-        let acl_size = mem::size_of::<ACL>() + mem::size_of::<ACCESS_ALLOWED_ACE>() * 2 + 64;
-        let sd_alloc_len = SECURITY_DESCRIPTOR_MIN_LENGTH as usize;
-        let total_size = sd_alloc_len + acl_size;
-
-        let mut buf = vec![0u8; total_size];
-        let sd_ptr = buf.as_mut_ptr() as *mut SECURITY_DESCRIPTOR;
-
-        let mut sid_system = SID::default();
-        let mut sid_auth_users = SID::default();
-        let mut sid_size_system = mem::size_of::<SID>() as u32;
-        let mut sid_size_auth = mem::size_of::<SID>() as u32;
-
-        if CreateWellKnownSid(
-            WinLocalSystemSid,
-            None,
-            Some(&mut sid_system as *mut SID as *mut std::ffi::c_void),
-            &mut sid_size_system,
-        )
-        .is_err()
-        {
-            return Err("CreateWellKnownSid(SYSTEM) failed".into());
-        }
-        if CreateWellKnownSid(
-            WinAuthenticatedUserSid,
-            None,
-            Some(&mut sid_auth_users as *mut SID as *mut std::ffi::c_void),
-            &mut sid_size_auth,
-        )
-        .is_err()
-        {
-            return Err("CreateWellKnownSid(AuthenticatedUsers) failed".into());
-        }
-
-        if InitializeSecurityDescriptor(sd_ptr, SECURITY_DESCRIPTOR_REVISION).is_err() {
-            return Err("InitializeSecurityDescriptor failed".into());
-        }
-
-        let acl_ptr = buf[sd_alloc_len..].as_mut_ptr() as *mut ACL;
-        if InitializeAcl(acl_ptr, acl_size as u32, ACL_REVISION).is_err() {
-            return Err("InitializeAcl failed".into());
-        }
-
-        if AddAccessAllowedAce(
-            acl_ptr,
-            ACL_REVISION,
-            GENERIC_ALL,
-            &sid_system as *const SID as *mut SID,
-        )
-        .is_err()
-        {
-            return Err("AddAccessAllowedAce(SYSTEM) failed".into());
-        }
-
-        if AddAccessAllowedAce(
-            acl_ptr,
-            ACL_REVISION,
-            GENERIC_ALL,
-            &sid_auth_users as *const SID as *mut SID,
-        )
-        .is_err()
-        {
-            return Err("AddAccessAllowedAce(AuthenticatedUsers) failed".into());
-        }
-
-        if SetSecurityDescriptorDacl(sd_ptr, true, acl_ptr, false).is_err() {
-            return Err("SetSecurityDescriptorDacl failed".into());
-        }
-
-        Ok(buf)
+pub fn close(h: HANDLE) {
+    if !h.is_null() && h != INVALID_HANDLE_VALUE {
+        unsafe { CloseHandle(h); }
     }
-}
-
-fn pipe_read_loop(
-    read_handle: HANDLE,
-    stop: Arc<AtomicBool>,
-    write_fn: impl Fn(&[u8]) + Send + 'static,
-) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
-        let mut buffer = [0u8; PIPE_BUFFER_SIZE];
-        loop {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-
-            let mut read = 0u32;
-            let result = unsafe {
-                ReadFile(read_handle, Some(&mut buffer), Some(&mut read), None)
-            };
-
-            if result.is_err() || read == 0 {
-                break;
-            }
-
-            write_fn(&buffer[..read as usize]);
-        }
-    })
-}
-
-pub fn listen_remote_stdout(
-    handle: HANDLE,
-    stop: Arc<AtomicBool>,
-) -> thread::JoinHandle<()> {
-    let h_output = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
-    pipe_read_loop(handle, stop, move |data| {
-        unsafe {
-            let mut written = 0u32;
-            WriteConsoleA(h_output, data, Some(&mut written), None).ok();
-        }
-    })
-}
-
-pub fn listen_remote_stderr(
-    handle: HANDLE,
-    stop: Arc<AtomicBool>,
-) -> thread::JoinHandle<()> {
-    pipe_read_loop(handle, stop, |data| {
-        let s = String::from_utf8_lossy(data);
-        eprint!("{}", s);
-    })
-}
-
-pub fn listen_remote_stdin(
-    handle: HANDLE,
-    stop: Arc<AtomicBool>,
-) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
-        let h_input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
-        let mut buffer = [0u8; PIPE_BUFFER_SIZE];
-        loop {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-
-            let mut read = 0u32;
-            let result = unsafe {
-                ReadFile(h_input, Some(&mut buffer), Some(&mut read), None)
-            };
-
-            if result.is_err() || read == 0 {
-                break;
-            }
-
-            let mut written = 0u32;
-            unsafe {
-                WriteFile(handle, Some(&buffer[..read as usize]), Some(&mut written), None).ok();
-            }
-        }
-    })
-}
-
-pub fn update_settings_handles(
-    settings: &mut RemoteSettings,
-    pipes: &IoPipes,
-) {
-    settings.h_stdout = pipes.stdout_pipe;
-    settings.h_stderr = pipes.stderr_pipe;
-    settings.h_stdin = pipes.stdin_pipe;
 }

@@ -1,0 +1,54 @@
+#![allow(dead_code)]
+
+use std::ffi::c_void;
+use std::mem::size_of;
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+
+use crate::error::{PsexecRsError, Result};
+
+/// ハンドルを閉じると子プロセスツリーごと停止するジョブ。
+pub struct Job(HANDLE);
+
+impl Job {
+    pub fn new() -> Result<Self> {
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            return Err(PsexecRsError::win32("CreateJobObjectW"));
+        }
+
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+        if unsafe {
+            SetInformationJobObject(
+                job, JobObjectExtendedLimitInformation,
+                &info as *const _ as *const c_void,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        } == 0
+        {
+            unsafe { CloseHandle(job); }
+            return Err(PsexecRsError::win32("SetInformationJobObject"));
+        }
+        Ok(Self(job))
+    }
+
+    pub fn assign(&self, process: HANDLE) -> Result<()> {
+        if unsafe { AssignProcessToJobObject(self.0, process) } == 0 {
+            return Err(PsexecRsError::win32("AssignProcessToJobObject"));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0); }
+    }
+}

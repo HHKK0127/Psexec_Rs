@@ -1,7 +1,5 @@
-//! Command-line interface for PAExec-rs
-//! Supports both modern clap-based CLI and legacy PsExec-compatible syntax
-
-use clap::{Parser, Subcommand};
+//! Command-line interface for Psexec_rs
+//! PsExec-compatible syntax parser (no clap).
 
 use std::collections::HashMap;
 
@@ -55,7 +53,7 @@ pub struct CliArgs {
     // EULA acceptance
     pub accept_eula: bool,                  // -accepteula
 
-    // Remote PAExec options
+    // Remote Psexec_rs options
     pub remote_paexec_path: Option<String>, // -rpath
     pub service_name: Option<String>,       // -sname
     pub service_display_name: Option<String>, // -sdname
@@ -88,282 +86,6 @@ impl Default for ProcessPriority {
     fn default() -> Self {
         ProcessPriority::Normal
     }
-}
-
-/// Modern clap-based CLI
-#[derive(Parser, Debug)]
-#[command(name = "psexec-rs")]
-#[command(about = "Windows remote execution and management tool")]
-#[command(version)]
-pub struct ModernCli {
-    #[command(subcommand)]
-    pub command: Commands,
-
-    /// Enable verbose logging
-    #[arg(global = true, short, long)]
-    pub verbose: bool,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum Commands {
-    /// Execute a command remotely or locally
-    Exec {
-        /// Target hostname or 'localhost'
-        #[arg(short, long)]
-        host: Option<String>,
-
-        /// Command to execute
-        #[arg(value_name = "COMMAND")]
-        command: String,
-
-        /// Execution method (smb, wmi, task, dcom)
-        #[arg(short, long)]
-        method: Option<String>,
-
-        /// Working directory on remote host
-        #[arg(short, long)]
-        working_dir: Option<String>,
-
-        /// Copy executable before execution
-        #[arg(short, long)]
-        copy: bool,
-    },
-
-    /// Service management
-    #[command(subcommand)]
-    Service(ServiceCommands),
-
-    /// Registry operations
-    #[command(subcommand)]
-    Registry(RegistryCommands),
-
-    /// Script execution
-    Script {
-        /// Script type (ps, vbs, batch, js)
-        #[arg(short, long)]
-        r#type: String,
-
-        /// Path to script file or inline script
-        #[arg(short, long)]
-        file: String,
-
-        /// Target host
-        #[arg(short, long)]
-        host: Option<String>,
-
-        /// Execution policy (PowerShell only)
-        #[arg(short, long)]
-        policy: Option<String>,
-
-        /// Script arguments
-        #[arg(short, long)]
-        args: Option<String>,
-    },
-
-    /// File transfer
-    Transfer {
-        /// upload or download
-        #[arg(short, long)]
-        direction: String,
-
-        /// Source path
-        #[arg(short, long)]
-        source: String,
-
-        /// Destination path
-        #[arg(short, long)]
-        destination: String,
-
-        /// Target host
-        #[arg(short, long)]
-        host: Option<String>,
-    },
-
-    /// Interactive shell
-    Shell {
-        /// Target host
-        #[arg(short, long)]
-        host: Option<String>,
-
-        /// Command timeout in seconds
-        #[arg(short, long)]
-        timeout: Option<u32>,
-    },
-
-    /// Service mode (internal)
-    #[command(hide = true)]
-    ServiceMode,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum ServiceCommands {
-    /// List services
-    List {
-        /// Target host
-        #[arg(short, long)]
-        host: Option<String>,
-
-        /// Filter by name
-        #[arg(short, long)]
-        filter: Option<String>,
-
-        /// Running only
-        #[arg(long)]
-        running_only: bool,
-    },
-
-    /// Get service details
-    Get {
-        /// Service name
-        #[arg(value_name = "NAME")]
-        name: String,
-
-        /// Target host
-        #[arg(short, long)]
-        host: Option<String>,
-    },
-
-    /// Start service
-    Start {
-        /// Service name
-        #[arg(value_name = "NAME")]
-        name: String,
-
-        /// Target host
-        #[arg(short, long)]
-        host: Option<String>,
-    },
-
-    /// Stop service
-    Stop {
-        /// Service name
-        #[arg(value_name = "NAME")]
-        name: String,
-
-        /// Target host
-        #[arg(short, long)]
-        host: Option<String>,
-    },
-
-    /// Restart service
-    Restart {
-        /// Service name
-        #[arg(value_name = "NAME")]
-        name: String,
-
-        /// Target host
-        #[arg(short, long)]
-        host: Option<String>,
-    },
-
-    /// Create service
-    Create {
-        /// Service name
-        #[arg(short, long)]
-        name: String,
-
-        /// Display name
-        #[arg(short, long)]
-        display_name: Option<String>,
-
-        /// Path to executable
-        #[arg(short, long)]
-        path: String,
-
-        /// Target host
-        #[arg(short, long)]
-        host: Option<String>,
-
-        /// Startup type
-        #[arg(short, long)]
-        startup_type: Option<String>,
-    },
-
-    /// Delete service
-    Delete {
-        /// Service name
-        #[arg(value_name = "NAME")]
-        name: String,
-
-        /// Target host
-        #[arg(short, long)]
-        host: Option<String>,
-
-        /// Force deletion
-        #[arg(short, long)]
-        force: bool,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum RegistryCommands {
-    /// Read registry value
-    Read {
-        /// Registry key path (e.g., HKEY_LOCAL_MACHINE\Software\...)
-        #[arg(short, long)]
-        key: String,
-
-        /// Value name
-        #[arg(short, long)]
-        value: String,
-
-        /// Target host
-        #[arg(short, long)]
-        host: Option<String>,
-    },
-
-    /// Write registry value
-    Write {
-        /// Registry key path
-        #[arg(short, long)]
-        key: String,
-
-        /// Value name
-        #[arg(short, long)]
-        value: String,
-
-        /// Data to write
-        #[arg(short, long)]
-        data: String,
-
-        /// Data type (REG_SZ, REG_DWORD, etc.)
-        #[arg(short, long, default_value = "REG_SZ")]
-        r#type: String,
-
-        /// Target host
-        #[arg(short, long)]
-        host: Option<String>,
-    },
-
-    /// Delete registry value
-    Delete {
-        /// Registry key path
-        #[arg(short, long)]
-        key: String,
-
-        /// Value name
-        #[arg(short, long)]
-        value: String,
-
-        /// Target host
-        #[arg(short, long)]
-        host: Option<String>,
-    },
-
-    /// List registry key contents
-    List {
-        /// Registry key path
-        #[arg(short, long)]
-        key: String,
-
-        /// Target host
-        #[arg(short, long)]
-        host: Option<String>,
-
-        /// Recursive listing
-        #[arg(long)]
-        recursive: bool,
-    },
 }
 
 impl CliArgs {
@@ -453,7 +175,7 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                 return Ok(cli);
             }
 
-            // Computer list
+            // Computer list (\\computer or bare hostname as first positional)
             arg if arg.starts_with("\\\\") => {
                 let computers: Vec<String> = arg[2..].split(',')
                     .map(|s| s.to_string())
@@ -595,7 +317,8 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
             }
 
             // Kill if hung
-            "-h" | "-killhung" => {
+            // TODO(M4): -h は昇格。help は /? に移す
+            "-killhung" => {
                 cli.kill_if_hung = true;
             }
 
@@ -641,7 +364,7 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                 cli.accept_eula = true;
             }
 
-            // Remote PAExec
+            // Remote Psexec_rs
             "-rpath" | "-remotepath" => {
                 if i + 1 >= args.len() {
                     return Err(format!("{} requires a path", arg));
@@ -692,14 +415,22 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                 cli.background = true;
             }
 
-            // Unknown option
-            arg if arg.starts_with('-') || arg.starts_with('/') => {
+            // Unknown option before app is set
+            arg if (arg.starts_with('-') || arg.starts_with('/')) && cli.app.is_empty() && !cli.computer_list.is_empty() => {
                 return Err(format!("Unknown option: {}", arg));
             }
 
             // Application and arguments
             _ => {
-                if cli.app.is_empty() {
+                if cli.computer_list.is_empty() {
+                    // First positional is the target computer
+                    if arg.starts_with('@') {
+                        let file_path = &arg[1..];
+                        cli.computer_list = read_computer_list(file_path)?;
+                    } else {
+                        cli.computer_list = vec![arg.clone()];
+                    }
+                } else if cli.app.is_empty() {
                     cli.app = arg.clone();
                 } else {
                     cli.app_args.push(arg.clone());
@@ -741,20 +472,20 @@ fn read_computer_list(path: &str) -> Result<Vec<String>, String> {
 
 pub fn print_usage() {
     println!();
-    println!("PAExec-rs - Execute programs on remote systems");
-    println!("Usage: psexec-rs [\\\\computer[,computer2[,...]] | @file]");
+    println!("Psexec_rs - Execute programs on remote systems");
+    println!("Usage: psexec_rs [\\\\computer[,computer2[,...]] | @file]");
     println!("                [-u user [-p password] | -s] [-i [session]]");
     println!("                [-c [-f | -v]] [-d] [-w directory] [-high | -low | etc.]");
     println!("                [-a processors] [-n timeout] program [arguments]");
     println!();
-    println!("Type: psexec-rs -? for detailed help");
+    println!("Type: psexec_rs -? for detailed help");
     println!();
 }
 
 pub fn print_help() {
-    println!("PaExec-rs - Execute processes remotely");
+    println!("Psexec_rs - Execute processes remotely");
     println!();
-    println!("Usage: psexec-rs [\\\\computer[,computer[,...]] | @file] [options] program [arguments]");
+    println!("Usage: psexec_rs [\\\\computer[,computer[,...]] | @file] [options] program [arguments]");
     println!();
     println!("Options:");
     println!("  -? /? -h --help          Show this help");
@@ -802,7 +533,7 @@ pub fn print_help() {
     println!("Service:");
     println!("  -sname name              Use this service name");
     println!("  -sdname name             Use this service display name");
-    println!("  -rpath path              Path to PAExec on remote");
+    println!("  -rpath path              Path to Psexec_rs on remote");
     println!();
     println!("I/O Redirection:");
     println!("  -stdin file              Redirect stdin from file");
@@ -814,11 +545,11 @@ pub fn print_help() {
     println!("  -background / -bg        Run in background mode");
     println!();
     println!("Examples:");
-    println!("  psexec-rs \\\\server cmd");
-    println!("  psexec-rs \\\\server1,server2 -u admin -p pass -s cmd");
-    println!("  psexec-rs \\\\server -i 1 -d notepad");
-    println!("  psexec-rs \\\\server -c -f app.exe arg1 arg2");
-    println!("  psexec-rs @computers.txt -u domain\\\\user -p pass -s powershell");
+    println!("  psexec_rs \\\\server cmd");
+    println!("  psexec_rs \\\\server1,server2 -u admin -p pass -s cmd");
+    println!("  psexec_rs \\\\server -i 1 -d notepad");
+    println!("  psexec_rs \\\\server -c -f app.exe arg1 arg2");
+    println!("  psexec_rs @computers.txt -u domain\\\\user -p pass -s powershell");
     println!();
 }
 

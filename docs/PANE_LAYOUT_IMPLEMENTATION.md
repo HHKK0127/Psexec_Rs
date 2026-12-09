@@ -91,7 +91,7 @@ pub fn default_layout_path() -> PathBuf
 
 **ファイル形式**:
 - JSON (serde_json で処理)
-- 保存先: `~/.psexec-rs/layout.json` (dirs crate 使用)
+- 保存先: `~/.psexec_rs/layout.json` (dirs crate 使用)
 - 起動時に自動復元、失敗時はデフォルトレイアウト
 
 **LayoutConfig 構造**:
@@ -197,7 +197,7 @@ src/ui/pane_layout/
 | Divider 位置範囲 | 0.1～0.9 | 極端な分割を防止 |
 | Divider 表示幅 | 4px | 視認性 |
 | Divider ヒット範囲 | 10px | 操作精度 |
-| レイアウト保存先 | `~/.psexec-rs/layout.json` | 自動作成 |
+| レイアウト保存先 | `~/.psexec_rs/layout.json` | 自動作成 |
 | 再構築時間 | <50ms | ユーザー体験 |
 
 ---

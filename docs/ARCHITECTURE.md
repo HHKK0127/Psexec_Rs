@@ -518,7 +518,7 @@ handle_pane_events(ctx, state)
 
 ```
 save_default() / load_default()
-  ├─ default_layout_path() → ~/.psexec-rs/layout.json
+  ├─ default_layout_path() → ~/.psexec_rs/layout.json
   ├─ LayoutConfig { root, active_pane } を serde_json で処理
   └─ 起動時に自動復元 (フォールバック: デフォルトレイアウト)
 ```
