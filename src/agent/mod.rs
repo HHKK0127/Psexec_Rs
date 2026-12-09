@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod job;
+pub mod session;
 pub mod spawn;
 pub mod token;
 
@@ -19,7 +20,7 @@ use windows_sys::Win32::System::Services::{
     SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
 };
 
-use crate::error::{PsexecRsError, Result, EXIT_INTERNAL};
+use crate::error::EXIT_INTERNAL;
 use crate::win::{from_wide_ptr, Wide};
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -71,7 +72,15 @@ unsafe extern "system" fn ctrl(_ctrl_type: u32) -> windows_sys::core::BOOL {
 fn run_body() {
     report(SERVICE_START_PENDING, 0, 0);
 
-    // TODO(M2): パイプ作成・接続待ち・SETTINGS 受信・トークン検証
+    let base = PIPE_BASE.lock().map(|g| g.clone()).unwrap_or_default();
+    let session = match session::open(&base) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[!] session setup failed: {}", e);
+            report(SERVICE_STOPPED, 0, 1);
+            return;
+        }
+    };
 
     report(SERVICE_RUNNING, SERVICE_ACCEPT_STOP, 0);
 
@@ -82,7 +91,8 @@ fn run_body() {
     }
 
     report(SERVICE_STOP_PENDING, 0, 0);
-    // TODO(M3): 子停止待ち・パイプ切断・リモート exe 削除
+    // TODO(M3): 子停止待ち
+    session.close();
     report(SERVICE_STOPPED, 0, 0);
 }
 
@@ -147,5 +157,3 @@ pub fn service_main() -> i32 {
 
     EXIT_INTERNAL
 }
-
-pub fn _unused(_: Result<()>, _: PsexecRsError) {}

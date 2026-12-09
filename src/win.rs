@@ -1,6 +1,15 @@
-use std::ffi::OsStr;
+use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Security::{
+    CheckTokenMembership, CreateWellKnownSid, WinBuiltinAdministratorsSid, TOKEN_QUERY,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+use crate::error::{PsexecRsError, Result};
 
 /// UTF-16 ヌル終端バッファ。得たポインタは、呼び出しが終わるまで変数を生かすこと。
 pub struct Wide {
@@ -47,4 +56,42 @@ pub unsafe fn from_wide_ptr(p: *const u16) -> String {
         len += 1;
     }
     String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+}
+
+/// 実行中モジュール（自分自身の exe）のフルパス。
+pub fn module_path() -> Result<PathBuf> {
+    let mut buf = vec![0u16; 512];
+    loop {
+        let n = unsafe { GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) };
+        if n == 0 {
+            return Err(PsexecRsError::win32("GetModuleFileNameW"));
+        }
+        if (n as usize) < buf.len() {
+            return Ok(PathBuf::from(String::from_utf16_lossy(&buf[..n as usize])));
+        }
+        let len = buf.len() * 2;
+        buf.resize(len, 0);
+    }
+}
+
+/// 現在のプロセスが管理者グループで実行されているか。
+pub fn is_admin() -> bool {
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut sid = [0u64; 9];
+        let mut n = 68u32;
+        let mut member: windows_sys::core::BOOL = 0;
+        let ok = CreateWellKnownSid(
+            WinBuiltinAdministratorsSid,
+            std::ptr::null_mut(),
+            sid.as_mut_ptr() as *mut c_void,
+            &mut n,
+        ) != 0
+            && CheckTokenMembership(token, sid.as_mut_ptr() as *mut c_void, &mut member) != 0;
+        CloseHandle(token);
+        ok && member != 0
+    }
 }
