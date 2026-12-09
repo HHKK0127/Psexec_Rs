@@ -5,5 +5,6 @@ pub mod error;
 pub mod pipes;
 pub mod proto;
 pub mod scm;
+pub mod share;
 pub mod settings;
 pub mod win;
