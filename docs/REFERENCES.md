@@ -6,6 +6,7 @@
 
 - URL: https://github.com/arimaqz/RustExec
 - ライセンス: **MIT** (Copyright (c) 2026 RustExec contributors)
+- 参照範囲: 設計の参照のみ（コードは含まない）。ジョブオブジェクト、接続元検証、起動後削除マーク
 - 採用した設計:
   1. サービスは `CreateServiceW` 直後に `DeleteService` する（異常終了でも SCM に残らない）
   2. Ctrl-C は kill-on-close ジョブオブジェクトでプロセスツリーごと停止する
