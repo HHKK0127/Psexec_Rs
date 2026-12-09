@@ -14,10 +14,9 @@ use windows_sys::Win32::System::Services::{
     SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS,
 };
 
+use crate::consts::SERVICE_PREFIX;
 use crate::error::{PsexecRsError, Result};
 use crate::win::Wide;
-
-pub const SERVICE_PREFIX: &str = "psexec_rs_";
 
 fn bad(h: SC_HANDLE) -> bool {
     h.is_null()
