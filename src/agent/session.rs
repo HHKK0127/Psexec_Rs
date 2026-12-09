@@ -10,7 +10,7 @@ use crate::agent::spawn::{self, SpawnArgs};
 use crate::agent::token::{self, Caller};
 use crate::error::{PsexecRsError, Result, EXIT_TIMEOUT};
 use crate::pipes::{self, Direction, PipeSd};
-use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_OK, MSGID_SETTINGS, MSGID_STOP};
+use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_OK, MSGID_SETTINGS, MSGID_STOP, MSGID_WARNING};
 use crate::settings::Settings;
 use crate::win::Wide;
 
@@ -139,6 +139,11 @@ impl Session {
         }
         let spawned = spawned?;
 
+        // 非致命的な警告（アフィニティ設定失敗など）をクライアントへ中継する。
+        for w in &spawned.warnings {
+            self.warn(w);
+        }
+
         self.job = Some(job);
         self.child = Some(spawned.process);
         self.pid = spawned.pid;
@@ -238,6 +243,13 @@ impl Session {
         let mut w = m.writer();
         w.u32(code as u32);
         w.str(text);
+        let _ = pipes::write_msg(self.control, &m);
+    }
+
+    /// 非致命的な警告を送る。クライアントは stderr に出して続行する（終了コードは変えない）。
+    pub fn warn(&self, text: &str) {
+        let mut m = RemMsg::new(MSGID_WARNING, 0);
+        m.writer().str(text);
         let _ = pipes::write_msg(self.control, &m);
     }
 

@@ -13,7 +13,7 @@ use crate::cli::RunOptions;
 use crate::consts::{PIPE_PREFIX, SERVICE_PREFIX};
 use crate::error::{PsexecRsError, Result, EXIT_INTERNAL, EXIT_PIPE_COMM};
 use crate::pipes::{self, Direction};
-use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_OK, MSGID_STARTED, MSGID_STOP};
+use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_OK, MSGID_STARTED, MSGID_STOP, MSGID_WARNING};
 use crate::scm::{self, Scm};
 use crate::share;
 use crate::win::{self, Wide};
@@ -262,6 +262,10 @@ fn relay(control: HANDLE, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE) -> i32 
                 eprintln!("[!] {}", r.str().unwrap_or_default());
                 break code;
             }
+            Ok(m) if m.msg_id == MSGID_WARNING => {
+                eprintln!("[!] {}", m.reader().str().unwrap_or_default());
+                continue;
+            }
             Ok(_) => continue,
             Err(_) => break EXIT_PIPE_COMM,
         }
@@ -300,6 +304,10 @@ fn wait_started(control: HANDLE, timeout_secs: u64) -> i32 {
                 let code = r.u32().unwrap_or(0) as i32;
                 eprintln!("[!] {}", r.str().unwrap_or_default());
                 return code;
+            }
+            Ok(m) if m.msg_id == MSGID_WARNING => {
+                eprintln!("[!] {}", m.reader().str().unwrap_or_default());
+                continue;
             }
             Ok(_) => continue,
             Err(_) => return EXIT_PIPE_COMM,
