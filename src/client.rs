@@ -2,6 +2,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 
+use zeroize::Zeroizing;
+
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Storage::FileSystem::DeleteFileW;
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
@@ -33,19 +35,23 @@ fn fnv8(s: &str) -> String {
 }
 
 /// パスワードを1回だけ解決する（`-p` > `-p@` > 環境変数 > プロンプト）。
-fn resolve_password(opts: &RunOptions) -> Result<Option<String>> {
+/// 返り値は `Zeroizing` で、drop 時にゼロ化される。
+fn resolve_password(opts: &RunOptions) -> Result<Option<Zeroizing<String>>> {
     if let Some(p) = &opts.password {
-        return Ok(Some(p.clone()));
+        return Ok(Some(Zeroizing::new(p.clone())));
     }
     if let Some(path) = &opts.password_file {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| PsexecRsError::Args(format!("-p@ {}: {}", path, e)))?;
-        let first = text
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim_end_matches(['\r', '\n'])
-            .to_string();
+        let text = Zeroizing::new(
+            std::fs::read_to_string(path)
+                .map_err(|e| PsexecRsError::Args(format!("-p@ {}: {}", path, e)))?,
+        );
+        let first = Zeroizing::new(
+            text.lines()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(['\r', '\n'])
+                .to_string(),
+        );
         if opts.password_file_delete {
             let _ = std::fs::remove_file(path);
         }
@@ -55,11 +61,11 @@ fn resolve_password(opts: &RunOptions) -> Result<Option<String>> {
     }
     if let Ok(v) = std::env::var(crate::consts::PSEXEC_RS_PASSWORD) {
         if !v.is_empty() {
-            return Ok(Some(v));
+            return Ok(Some(Zeroizing::new(v)));
         }
     }
     if opts.user.is_some() {
-        return Ok(Some(prompt_password()?));
+        return Ok(Some(Zeroizing::new(prompt_password()?)));
     }
     Ok(None)
 }
@@ -123,7 +129,7 @@ pub fn run(opts: &RunOptions) -> i32 {
             continue;
         }
         println!("=== {} ===", host);
-        match run_host(opts, host, &local_exe, password.as_deref()) {
+        match run_host(opts, host, &local_exe, password.as_ref().map(|z| z.as_str())) {
             Ok(c) => {
                 if c != 0 {
                     code = c;
