@@ -16,7 +16,7 @@ use windows_sys::Win32::System::Services::{
 
 use crate::consts::SERVICE_PREFIX;
 use crate::error::{PsexecRsError, Result};
-use crate::win::Wide;
+use crate::win::{from_wide_ptr, Wide};
 
 fn bad(h: SC_HANDLE) -> bool {
     h.is_null()
@@ -157,7 +157,7 @@ pub fn sweep_orphans(host: Option<&str>) {
             let base = buf.as_ptr() as *const ENUM_SERVICE_STATUS_PROCESSW;
             for i in 0..returned as usize {
                 let entry = unsafe { &*base.add(i) };
-                let name = unsafe { wide_to_string(entry.lpServiceName) };
+                let name = unsafe { from_wide_ptr(entry.lpServiceName) };
                 if !name.starts_with(SERVICE_PREFIX) {
                     continue;
                 }
@@ -181,15 +181,4 @@ pub fn sweep_orphans(host: Option<&str>) {
             break;
         }
     }
-}
-
-unsafe fn wide_to_string(p: *const u16) -> String {
-    if p.is_null() {
-        return String::new();
-    }
-    let mut len = 0usize;
-    while *p.add(len) != 0 {
-        len += 1;
-    }
-    String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
 }

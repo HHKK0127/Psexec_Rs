@@ -36,3 +36,15 @@ pub fn last_error() -> u32 {
 pub fn ok(b: i32) -> bool {
     b != 0
 }
+
+/// UTF-16 ヌル終端ポインタから String を作る。
+pub unsafe fn from_wide_ptr(p: *const u16) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    while *p.add(len) != 0 {
+        len += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+}
