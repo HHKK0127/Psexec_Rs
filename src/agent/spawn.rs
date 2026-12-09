@@ -37,7 +37,6 @@ pub struct SpawnArgs<'a> {
 
 pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
     let mut cmdline = Wide::new(&format!("\"{}\" {}", a.app, a.args));
-    let app = Wide::new(a.app);
     let cwd = Wide::new(if a.working_dir.is_empty() { "." } else { a.working_dir });
     let mut desktop = Wide::new("winsta0\\default");
 
@@ -61,14 +60,16 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
     let mut pi = PROCESS_INFORMATION::default();
 
     let r = unsafe {
+        // lpApplicationName は拡張子とパスを要求し "cmd" では解決できない。
+        // NULL にして lpCommandLine の先頭トークンから PATH 探索させる。
         match a.token {
             Some(t) => CreateProcessAsUserW(
-                t, app.pcwstr(), cmdline.pwstr(),
+                t, std::ptr::null(), cmdline.pwstr(),
                 std::ptr::null(), std::ptr::null(), 1, flags,
                 std::ptr::null(), cwd.pcwstr(), &si, &mut pi,
             ),
             None => CreateProcessW(
-                app.pcwstr(), cmdline.pwstr(),
+                std::ptr::null(), cmdline.pwstr(),
                 std::ptr::null(), std::ptr::null(), 1, flags,
                 std::ptr::null(), cwd.pcwstr(), &si, &mut pi,
             ),

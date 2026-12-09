@@ -6,7 +6,7 @@ use std::mem::size_of;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 
@@ -45,6 +45,21 @@ impl Job {
         }
         Ok(())
     }
+
+    /// ジョブ内のプロセスツリーを強制終了する。
+    pub fn terminate(&self) {
+        unsafe { TerminateJobObject(self.0, 1); }
+    }
+
+    /// 生ハンドル（スレッドへ渡す用）。
+    pub fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
+/// ジョブハンドルを直接指定してツリーを終了する（別スレッド用）。
+pub fn terminate_raw(job: HANDLE) {
+    unsafe { TerminateJobObject(job, 1); }
 }
 
 impl Drop for Job {
