@@ -56,7 +56,7 @@ pub fn create(
     let name_w = Wide::new(name);
     let path_w = Wide::new(binary_path);
     let user_w = account.map(|(u, _)| Wide::new(u));
-    let pass_w = account.map(|(_, p)| Wide::new(p));
+    let mut pass_w = account.map(|(_, p)| Wide::new(p));
 
     let h = unsafe {
         CreateServiceW(
@@ -75,6 +75,10 @@ pub fn create(
             pass_w.as_ref().map(|w| w.pcwstr()).unwrap_or(std::ptr::null()),
         )
     };
+    // パスワードのワイドバッファをゼロ化する（lpPassword は一時利用のみ）
+    if let Some(w) = pass_w.as_mut() {
+        w.zeroize();
+    }
     if bad(h) {
         return Err(PsexecRsError::win32("CreateServiceW"));
     }
