@@ -1,9 +1,151 @@
+#![allow(dead_code)]
+
 pub mod job;
 pub mod spawn;
 pub mod token;
 
-/// サービスモードの本体（M1 で実装）。
-pub fn service_main() -> i32 {
-    eprintln!("service mode not implemented");
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use windows_sys::Win32::Foundation::{
+    GetLastError, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, HANDLE,
+};
+use windows_sys::Win32::System::Services::{
+    RegisterServiceCtrlHandlerExW, SetServiceStatus, StartServiceCtrlDispatcherW,
+    SERVICE_ACCEPT_STOP, SERVICE_CONTROL_STOP, SERVICE_RUNNING, SERVICE_START_PENDING,
+    SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOPPED, SERVICE_STOP_PENDING,
+    SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
+};
+
+use crate::error::{PsexecRsError, Result, EXIT_INTERNAL};
+use crate::win::{from_wide_ptr, Wide};
+
+static STOP: AtomicBool = AtomicBool::new(false);
+// HANDLE は生ポインタで Send/Sync でないため、isize に落として保持する。
+static CHILD: AtomicIsize = AtomicIsize::new(0);
+static STATUS: AtomicIsize = AtomicIsize::new(0);
+static PIPE_BASE: Mutex<String> = Mutex::new(String::new());
+static PARENT_PID: Mutex<u32> = Mutex::new(0);
+
+fn report(state: u32, accepted: u32, exit_code: u32) {
+    let h = STATUS.load(Ordering::Relaxed);
+    if h == 0 {
+        return;
+    }
+    let status = SERVICE_STATUS {
+        dwServiceType: SERVICE_WIN32_OWN_PROCESS,
+        dwCurrentState: state,
+        dwControlsAccepted: accepted,
+        dwWin32ExitCode: exit_code,
+        dwServiceSpecificExitCode: 0,
+        dwCheckPoint: 0,
+        dwWaitHint: 0,
+    };
+    unsafe { SetServiceStatus(h as SERVICE_STATUS_HANDLE, &status); }
+}
+
+unsafe extern "system" fn handler(
+    control: u32,
+    _event: u32,
+    _data: *mut c_void,
+    _context: *mut c_void,
+) -> u32 {
+    if control == SERVICE_CONTROL_STOP {
+        STOP.store(true, Ordering::Relaxed);
+        let p = CHILD.load(Ordering::Relaxed);
+        if p != 0 {
+            spawn::kill(p as HANDLE);
+        }
+    }
     0
 }
+
+unsafe extern "system" fn ctrl(_ctrl_type: u32) -> windows_sys::core::BOOL {
+    STOP.store(true, Ordering::Relaxed);
+    1
+}
+
+/// サービス本体。SCM 経由でもコンソールからでも同じ処理を通る。
+fn run_body() {
+    report(SERVICE_START_PENDING, 0, 0);
+
+    // TODO(M2): パイプ作成・接続待ち・SETTINGS 受信・トークン検証
+
+    report(SERVICE_RUNNING, SERVICE_ACCEPT_STOP, 0);
+
+    // TODO(M3): 子プロセス起動と stdio 中継
+
+    while !STOP.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    report(SERVICE_STOP_PENDING, 0, 0);
+    // TODO(M3): 子停止待ち・パイプ切断・リモート exe 削除
+    report(SERVICE_STOPPED, 0, 0);
+}
+
+unsafe extern "system" fn service_proc(_argc: u32, argv: *mut windows_sys::core::PWSTR) {
+    let name = if argv.is_null() {
+        Wide::new("psexec_rs")
+    } else {
+        Wide::new(&from_wide_ptr(*argv))
+    };
+
+    // SCM 経由でない場合は NULL が返る。STATUS が 0 のまま report() は no-op になる。
+    let h = RegisterServiceCtrlHandlerExW(name.pcwstr(), Some(handler), std::ptr::null_mut());
+    if !h.is_null() {
+        STATUS.store(h as isize, Ordering::Relaxed);
+    }
+    run_body();
+}
+
+fn arg_value(flag: &str) -> Option<String> {
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        if a == flag {
+            return it.next();
+        }
+    }
+    None
+}
+
+pub fn service_main() -> i32 {
+    let name = arg_value("-name").unwrap_or_else(|| "psexec_rs".into());
+    *PIPE_BASE.lock().unwrap() = arg_value("-pipe").unwrap_or_default();
+    *PARENT_PID.lock().unwrap() = arg_value("-parent")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+
+    let mut name_buf = Wide::new(&name);
+    let table = [
+        SERVICE_TABLE_ENTRYW {
+            lpServiceName: name_buf.pwstr(),
+            lpServiceProc: Some(service_proc),
+        },
+        SERVICE_TABLE_ENTRYW {
+            lpServiceName: std::ptr::null_mut(),
+            lpServiceProc: None,
+        },
+    ];
+
+    if unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) } != 0 {
+        return 0;
+    }
+
+    // SCM 以外（コンソール）から起動された場合は直接実行する
+    if unsafe { GetLastError() } == ERROR_FAILED_SERVICE_CONTROLLER_CONNECT {
+        eprintln!("[!] not started by SCM; running service body directly");
+        // Ctrl-C で STOP を立てる
+        unsafe {
+            windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(ctrl), 1);
+        }
+        run_body();
+        return 0;
+    }
+
+    EXIT_INTERNAL
+}
+
+pub fn _unused(_: Result<()>, _: PsexecRsError) {}
