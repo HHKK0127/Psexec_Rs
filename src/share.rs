@@ -1,4 +1,5 @@
 use std::ffi::c_void;
+use std::mem::size_of;
 use std::path::Path;
 
 use windows_sys::Win32::Foundation::ERROR_SESSION_CREDENTIAL_CONFLICT;
@@ -7,12 +8,72 @@ use windows_sys::Win32::NetworkManagement::WNet::{
     WNetAddConnection2W, WNetCancelConnection2W, NETRESOURCEW, RESOURCETYPE_ANY, RESOURCETYPE_DISK,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CopyFileW, DeleteFileW, GetFileAttributesExW, GetFileExInfoStandard, NetShareGetInfo,
-    SHARE_INFO_2, WIN32_FILE_ATTRIBUTE_DATA,
+    CopyFileW, DeleteFileW, GetFileAttributesExW, GetFileExInfoStandard, GetFileVersionInfoSizeW,
+    GetFileVersionInfoW, NetShareGetInfo, VerQueryValueW, SHARE_INFO_2, VS_FIXEDFILEINFO,
+    WIN32_FILE_ATTRIBUTE_DATA,
 };
 
 use crate::error::{PsexecRsError, Result};
 use crate::win::{from_wide_ptr, Wide};
+
+/// 最終更新時刻（ftLastWriteTime）。無ければ None。
+fn write_time(path: &str) -> Option<u64> {
+    let w = Wide::new(path);
+    let mut data = WIN32_FILE_ATTRIBUTE_DATA::default();
+    if unsafe {
+        GetFileAttributesExW(
+            w.pcwstr(),
+            GetFileExInfoStandard,
+            &mut data as *mut WIN32_FILE_ATTRIBUTE_DATA as *mut c_void,
+        )
+    } == 0
+    {
+        return None;
+    }
+    Some(
+        ((data.ftLastWriteTime.dwHighDateTime as u64) << 32)
+            | data.ftLastWriteTime.dwLowDateTime as u64,
+    )
+}
+
+/// バージョン資源の FileVersion (MS, LS)。無ければ None。
+fn file_version(path: &str) -> Option<(u32, u32)> {
+    let w = Wide::new(path);
+    let mut handle = 0u32;
+    let size = unsafe { GetFileVersionInfoSizeW(w.pcwstr(), &mut handle) };
+    if size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    if unsafe { GetFileVersionInfoW(w.pcwstr(), 0, size, buf.as_mut_ptr() as *mut c_void) } == 0 {
+        return None;
+    }
+    let mut ptr: *mut c_void = std::ptr::null_mut();
+    let mut len = 0u32;
+    let sub = Wide::new("\\");
+    if unsafe {
+        VerQueryValueW(buf.as_ptr() as *const c_void, sub.pcwstr(), &mut ptr, &mut len)
+    } == 0
+        || ptr.is_null()
+        || len < size_of::<VS_FIXEDFILEINFO>() as u32
+    {
+        return None;
+    }
+    let info = unsafe { &*(ptr as *const VS_FIXEDFILEINFO) };
+    Some((info.dwFileVersionMS, info.dwFileVersionLS))
+}
+
+/// ローカルの方が新しいか。バージョン優先、無ければ更新日時で判定する。
+fn local_newer(local: &str, remote: &str) -> bool {
+    match (file_version(local), file_version(remote)) {
+        (Some(a), Some(b)) => a > b,
+        _ => match (write_time(local), write_time(remote)) {
+            (Some(a), Some(b)) => a > b,
+            // 判定できないときはコピーする
+            _ => true,
+        },
+    }
+}
 
 /// ホストへのセッション。Drop で切断する。
 pub struct Session {
@@ -104,14 +165,13 @@ impl Session {
     Ok(path)
 }
 
-/// リモートの Windows ディレクトリへコピーし、リモート側のフルパスを返す。
-pub fn copy_to_windows_dir(&self, local: &Path, file_name: &str) -> Result<String> {
-    let dir = self.admin_dir()?;
+/// ローカルファイルを ADMIN$ 直下へコピーし、サイズを検証する。
+fn copy_file(&self, local: &Path, file_name: &str) -> Result<()> {
     let unc = format!("\\\\{}\\ADMIN$\\{}", self.host, file_name);
     let local_w = Wide::from_path(local);
     let unc_w = Wide::new(&unc);
 
-    if unsafe { CopyFileW(local_w.pcwstr(), unc_w.pcwstr(), 1) } == 0 {
+    if unsafe { CopyFileW(local_w.pcwstr(), unc_w.pcwstr(), 0) } == 0 {
         return Err(PsexecRsError::win32("CopyFileW"));
     }
 
@@ -136,8 +196,46 @@ pub fn copy_to_windows_dir(&self, local: &Path, file_name: &str) -> Result<Strin
             got, expect
         )));
     }
+    Ok(())
+}
 
+/// リモートの Windows ディレクトリへコピーし、リモート側のフルパスを返す。
+pub fn copy_to_windows_dir(&self, local: &Path, file_name: &str) -> Result<String> {
+    let dir = self.admin_dir()?;
+    self.copy_file(local, file_name)?;
     Ok(format!("{}\\{}", dir.trim_end_matches('\\'), file_name))
+}
+
+/// `-c`: ローカルのアプリを ADMIN$ 直下へ転送し、(リモートフルパス, コピーしたか) を返す。
+///
+/// 既定は同名が既にあればコピーしない。`force` で常に上書き、`version_check` で
+/// ローカルの方が新しいときだけコピーする。
+pub fn copy_app(
+    &self,
+    local: &Path,
+    remote_name: &str,
+    force: bool,
+    version_check: bool,
+) -> Result<(String, bool)> {
+    let local_str = local.to_string_lossy().into_owned();
+    let unc = format!("\\\\{}\\ADMIN$\\{}", self.host, remote_name);
+    let exists = write_time(&unc).is_some();
+
+    let need_copy = if force {
+        true
+    } else if !exists {
+        true
+    } else if version_check {
+        local_newer(&local_str, &unc)
+    } else {
+        false
+    };
+
+    if need_copy {
+        self.copy_file(local, remote_name)?;
+    }
+    let dir = self.admin_dir()?;
+    Ok((format!("{}\\{}", dir.trim_end_matches('\\'), remote_name), need_copy))
 }
 
 pub fn delete_remote(&self, file_name: &str) {
