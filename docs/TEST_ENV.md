@@ -1,0 +1,39 @@
+# 検証環境（WSL + Windows ミラー）
+
+このドキュメントは**検証用の足場**の説明であり、製品の一部ではありません。
+
+## ビルド
+
+- ソース: WSL `~/Closet/Psexec_rs`
+- ビルド先: `C:\Temp\psexec_rs-build`（`scripts/sync_build.sh` 経由）
+- ミラーを直接編集しない
+
+## 昇格実行（psworker）
+
+WSL から昇格コマンドをヘッドレスに実行するための常駐ワーカー。
+
+- `C:\Temp\psworker.ps1` を**1本だけ**昇格起動する（UAC 1回）
+- 起動時に自分の PID を `C:\Temp\psreq\worker.pid` に書く
+- `C:\Temp\psreq\req.ps1` を監視し、置かれたら `powershell -File` で実行する
+- 出力は `out.tmp` に書いてから `Move-Item -Force` で `out.txt` にリネームする（読みかけを読まない）
+- `.cmd` の拡張子ディスパッチはしない。cmd を実行したいときは `req.ps1` の中で `cmd.exe /d /c ...` を呼ぶ
+
+### 実行側の規約
+
+1. `C:\Temp\psreq\out.txt` を削除する
+2. `C:\Temp\psreq\req.ps1` を置く
+3. `out.txt` の出現を最大 60 秒ポーリングする
+4. 出現しなければ失敗として扱う。**古い `out.txt` は絶対に読まない**
+5. 停止は `C:\Temp\psreq\worker.pid` を読み、その PID を `Stop-Process -Id <pid> -Force`
+
+### 停止（例）
+
+```powershell
+$pid = Get-Content C:\Temp\psreq\worker.pid
+Stop-Process -Id $pid -Force
+```
+
+## 注意
+
+- ワーカーは昇格した常駐プロセス。不要になったら停止する
+- これは検証専用の足場であり、製品には含まれない
