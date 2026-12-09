@@ -2,13 +2,15 @@
 
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
 use windows_sys::Win32::System::Threading::{
     CreateProcessAsUserW, CreateProcessW, ResumeThread, SetPriorityClass,
     SetProcessAffinityMask, TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE,
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
-    STARTUPINFOW,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, PROCESS_INFORMATION,
+    STARTF_USESTDHANDLES, STARTUPINFOW,
 };
 
 use crate::agent::job::Job;
@@ -117,6 +119,51 @@ pub fn close(process: HANDLE) {
     if !process.is_null() {
         unsafe { CloseHandle(process); }
     }
+}
+
+/// 再起動時に削除するよう予約する（実行中で消せない場合の保険）。
+pub fn move_file_delay_until_reboot(path: &Path) {
+    let w = Wide::from_path(path);
+    unsafe {
+        MoveFileExW(w.pcwstr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+    }
+}
+
+/// デタッチしたヘルパーでファイル群を後から削除する。起動できたら true。
+///
+/// サービス自身の exe は実行中に消せないため、サービス終了後に削除する
+/// ヘルパー（cmd.exe）を起動する。最大 15 回リトライする。
+pub fn spawn_self_delete(paths: &[PathBuf]) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let quoted: Vec<String> = paths.iter().map(|p| format!("\"{}\"", p.display())).collect();
+    let list = quoted.join(" ");
+    let first = &quoted[0];
+    let script = format!(
+        "/d /c for /l %i in (1,1,15) do @(ping -n 2 127.0.0.1>nul & del /f /q {} >nul 2>&1 & if not exist {} exit /b)",
+        list, first
+    );
+    let mut cmdline = Wide::new(&format!("cmd.exe {}", script));
+    let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let mut pi = PROCESS_INFORMATION::default();
+    let r = unsafe {
+        CreateProcessW(
+            std::ptr::null(), cmdline.pwstr(),
+            std::ptr::null(), std::ptr::null(),
+            0, DETACHED_PROCESS,
+            std::ptr::null(), std::ptr::null(),
+            &si, &mut pi,
+        )
+    };
+    if r == 0 {
+        return false;
+    }
+    unsafe {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    true
 }
 
 pub fn _unused(_: *const c_void) {}

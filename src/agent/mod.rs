@@ -68,6 +68,21 @@ unsafe extern "system" fn ctrl(_ctrl_type: u32) -> windows_sys::core::BOOL {
     1
 }
 
+/// サービス自身の exe（と M5 以降は転送ファイル）を後始末する。
+fn self_cleanup() {
+    let mut paths: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(p) = crate::win::module_path() {
+        paths.push(p);
+    }
+    // TODO(M5-1): 転送ファイルを削除対象に追加する
+    if !spawn::spawn_self_delete(&paths) {
+        for p in &paths {
+            spawn::move_file_delay_until_reboot(p);
+        }
+        eprintln!("[!] self-delete helper failed; scheduled deletion at reboot");
+    }
+}
+
 /// サービス本体。SCM 経由でもコンソールからでも同じ処理を通る。
 fn run_body() {
     report(SERVICE_START_PENDING, 0, 0);
@@ -86,6 +101,7 @@ fn run_body() {
         session.fail(&e.to_string());
         report(SERVICE_STOPPED, 0, 1);
         session.close();
+        self_cleanup();
         return;
     }
 
@@ -110,6 +126,7 @@ fn run_body() {
     }
     report(SERVICE_STOP_PENDING, 0, 0);
     session.close();
+    self_cleanup();
     report(SERVICE_STOPPED, 0, 0);
 }
 
