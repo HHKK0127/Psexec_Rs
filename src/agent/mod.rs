@@ -104,6 +104,18 @@ fn self_cleanup(app: &str) {
     }
 }
 
+/// クライアントが制御パイプを閉じる（peek がエラーになる）まで最大 max_ms 待つ。
+/// 時間ではなく状態で待つので、速い経路では即座に進む。
+fn wait_client_close(h: HANDLE, max_ms: u64) {
+    let deadline = std::time::Instant::now() + Duration::from_millis(max_ms);
+    while std::time::Instant::now() < deadline {
+        if crate::pipes::peek_available(h).is_none() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// サービス本体。SCM 経由でもコンソールからでも同じ処理を通る。
 fn run_body() {
     report(SERVICE_START_PENDING, 0, 0);
@@ -121,8 +133,8 @@ fn run_body() {
     if let Err(e) = session.start() {
         // 失敗を通知（クライアントは -9 として扱う）
         session.fail(&e.to_string());
-        // クライアントが FAILED を読む前に制御パイプを閉じると -7 になるため、少し待つ
-        std::thread::sleep(Duration::from_millis(300));
+        // クライアントが FAILED を読んで閉じるまで待つ（最大2秒、50ms間隔）
+        wait_client_close(session.control, 2_000);
         // ジョブを閉じてプロセスツリーを止め、転送ファイルと自 exe を後始末する
         session.close();
         self_cleanup(&session.settings.app);
@@ -132,9 +144,11 @@ fn run_body() {
 
     CHILD.store(session.child_handle().map(|h| h as isize).unwrap_or(0), Ordering::Relaxed);
 
+    // 起動を通知（通常・切り離し共通。クライアントはこれで起動を確認する）
+    let _ = crate::pipes::write_msg(session.control, &RemMsg::new(MSGID_STARTED, 0));
+
     if session.settings.detach {
-        // 切り離し: 起動を通知し、子の終了まで待つ。制御パイプ切断では止めない。
-        let _ = crate::pipes::write_msg(session.control, &RemMsg::new(MSGID_STARTED, 0));
+        // 切り離し: 子の終了まで待つ。制御パイプ切断では止めない。
         register_reboot_delete(&session.settings.app);
         report(SERVICE_RUNNING, 0, 0);
         let code = session.wait(session.settings.timeout_secs).unwrap_or(0);
