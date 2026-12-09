@@ -34,10 +34,11 @@ impl Wide {
     pub fn pwstr(&mut self) -> *mut u16 {
         self.buf.as_mut_ptr()
     }
+}
 
-    /// バッファをゼロで上書きする（パスワードなど機微な値の後始末）。
-    pub fn zeroize(&mut self) {
-        use zeroize::Zeroize;
+/// drop でバッファをゼロ化する。早期 return でも必ず潰れる。
+impl zeroize::Zeroize for Wide {
+    fn zeroize(&mut self) {
         self.buf.zeroize();
     }
 }

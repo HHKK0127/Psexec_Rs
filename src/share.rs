@@ -101,7 +101,8 @@ fn connect_one(
 ) -> Result<String> {
     let mut remote = Wide::new(&format!("\\\\{}\\{}", host, share));
     let user_w = user.map(Wide::new);
-    let mut pass_w = pass.map(Wide::new);
+    // drop でゼロ化される（早期 return でも潰れる）
+    let pass_w = pass.map(|p| zeroize::Zeroizing::new(Wide::new(p)));
 
     let mut nr = NETRESOURCEW {
         dwScope: 0,
@@ -122,10 +123,6 @@ fn connect_one(
             0,
         )
     };
-    // パスワードのワイドバッファをゼロ化する
-    if let Some(w) = pass_w.as_mut() {
-        w.zeroize();
-    }
 
     if rc == 0 || rc == ERROR_SESSION_CREDENTIAL_CONFLICT {
         Ok(format!("\\\\{}\\{}", host, share))
