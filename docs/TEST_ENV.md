@@ -37,3 +37,22 @@ Stop-Process -Id $pid -Force
 
 - ワーカーは昇格した常駐プロセス。不要になったら停止する
 - これは検証専用の足場であり、製品には含まれない
+
+## git-filter-repo（履歴書き換え用）
+
+M0-6 の履歴書き換えで使う。出所を記録しておく。
+
+- 取得元: `https://raw.githubusercontent.com/newren/git-filter-repo/main/git-filter-repo`
+- version: `31ebad4c8fb3`
+- sha256: `39d35fb2c35637a9d555353b6a8b53a223a227d3beb61a0ac7e1180bfa5572f1`
+- 配置: `~/.local/bin/git-filter-repo`（実行ビット付き）
+- `head -5`:
+
+```
+#!/usr/bin/env python3
+
+"""
+git-filter-repo filters git repositories, similar to git filter-branch, BFG
+repo cleaner, and others.  The basic idea is that it works by running
+```
+
