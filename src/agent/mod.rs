@@ -67,26 +67,35 @@ unsafe extern "system" fn ctrl(_ctrl_type: u32) -> windows_sys::core::BOOL {
     1
 }
 
-/// 削除対象のパス（サービス自身の exe。M5-1 で転送ファイルを追加）。
-fn cleanup_paths() -> Vec<std::path::PathBuf> {
+/// 削除対象のパス。サービス自身の exe と、`-c` で転送されたアプリ。
+fn cleanup_paths(app: &str) -> Vec<std::path::PathBuf> {
     let mut paths = Vec::new();
     if let Ok(p) = crate::win::module_path() {
         paths.push(p);
     }
-    // TODO(M5-1): 転送ファイルを削除対象に追加する
+    // -c の転送ファイルは ADMIN$ 直下の psexec_rs_<hex>_<basename>
+    let name = std::path::Path::new(app)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if name.starts_with(crate::consts::SERVICE_PREFIX)
+        && !paths.iter().any(|p| p.to_string_lossy() == app)
+    {
+        paths.push(std::path::PathBuf::from(app));
+    }
     paths
 }
 
 /// 再起動時の削除を予約する（ヘルパーが失敗しても残らないための保険）。
-fn register_reboot_delete() {
-    for p in cleanup_paths() {
+fn register_reboot_delete(app: &str) {
+    for p in cleanup_paths(app) {
         spawn::move_file_delay_until_reboot(&p);
     }
 }
 
-/// サービス自身の exe（と M5 以降は転送ファイル）を後始末する。
-fn self_cleanup() {
-    let paths = cleanup_paths();
+/// サービス自身の exe と転送ファイルを後始末する。
+fn self_cleanup(app: &str) {
+    let paths = cleanup_paths(app);
     if !spawn::spawn_self_delete(&paths) {
         for p in &paths {
             spawn::move_file_delay_until_reboot(p);
@@ -113,7 +122,7 @@ fn run_body() {
         session.fail(&e.to_string());
         report(SERVICE_STOPPED, 0, 1);
         session.close();
-        self_cleanup();
+        self_cleanup(&session.settings.app);
         return;
     }
 
@@ -122,21 +131,21 @@ fn run_body() {
     if session.settings.detach {
         // 切り離し: 起動を通知し、子の終了まで待つ。制御パイプ切断では止めない。
         let _ = crate::pipes::write_msg(session.control, &RemMsg::new(MSGID_STARTED, 0));
-        register_reboot_delete();
+        register_reboot_delete(&session.settings.app);
         report(SERVICE_RUNNING, 0, 0);
         let code = session.wait(session.settings.timeout_secs).unwrap_or(0);
         // クライアントは既に去っていることが多い。失敗 (232/109) は無視する。
         let _ = crate::pipes::write_msg(session.control, &session.exit_code_msg(code));
         report(SERVICE_STOP_PENDING, 0, 0);
         session.close();
-        self_cleanup();
+        self_cleanup(&session.settings.app);
         report(SERVICE_STOPPED, 0, 0);
         return;
     }
 
     session.spawn_control_reader(session.job_raw());
 
-    register_reboot_delete();
+    register_reboot_delete(&session.settings.app);
     report(SERVICE_RUNNING, SERVICE_ACCEPT_STOP, 0);
 
     if !session.settings.dont_wait {
@@ -155,7 +164,7 @@ fn run_body() {
     }
     report(SERVICE_STOP_PENDING, 0, 0);
     session.close();
-    self_cleanup();
+    self_cleanup(&session.settings.app);
     report(SERVICE_STOPPED, 0, 0);
 }
 

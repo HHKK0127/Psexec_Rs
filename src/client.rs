@@ -24,6 +24,16 @@ fn rand_suffix() -> String {
     format!("{:08x}", rand::random::<u32>())
 }
 
+/// ローカルパスの安定ハッシュ（`-c` のリモート名に使う。再実行で同名を使い回す）。
+fn fnv8(s: &str) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in s.as_bytes() {
+        h ^= *b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!("{:08x}", h)
+}
+
 /// パスワードを1回だけ解決する（`-p` > `-p@` > 環境変数 > プロンプト）。
 fn resolve_password(opts: &RunOptions) -> Result<Option<String>> {
     if let Some(p) = &opts.password {
@@ -315,11 +325,23 @@ fn run_host(
 
     if !settings.copy_files.is_empty() {
         let src = opts.copy_source.clone().unwrap_or_else(|| settings.app.clone());
-        let file = std::path::Path::new(&src)
+        let local = std::path::Path::new(&src)
+            .canonicalize()
+            .map_err(|e| PsexecRsError::Args(format!("-c {}: {}", src, e)))?;
+        let base = local
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
-            .ok_or_else(|| PsexecRsError::CopyApp("invalid copy source".into()))?;
-        settings.app = session.copy_to_windows_dir(std::path::Path::new(&src), &file)?;
+            .ok_or_else(|| PsexecRsError::Args("-c: invalid copy source".into()))?;
+        let remote_name = format!("{}{}_{}", SERVICE_PREFIX, fnv8(&local.to_string_lossy()), base);
+        let (path, copied) =
+            session.copy_app(&local, &remote_name, opts.copy_force, opts.copy_version)?;
+        settings.app = path;
+        eprintln!(
+            "[+] -c: {} -> {} ({})",
+            src,
+            settings.app,
+            if copied { "copied" } else { "reused" }
+        );
     }
 
     let exe_name = format!("{}.exe", name);

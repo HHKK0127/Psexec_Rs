@@ -136,11 +136,15 @@ pub fn spawn_self_delete(paths: &[PathBuf]) -> bool {
         return false;
     }
     let quoted: Vec<String> = paths.iter().map(|p| format!("\"{}\"", p.display())).collect();
-    let list = quoted.join(" ");
+    // 実行中の exe が先頭でも後続が消えるよう、del は1パスずつ独立に実行する。
+    let dels: String = quoted
+        .iter()
+        .map(|q| format!("del /f /q {} >nul 2>&1 & ", q))
+        .collect();
     let first = &quoted[0];
     let script = format!(
-        "/d /c for /l %i in (1,1,15) do @(ping -n 2 127.0.0.1>nul & del /f /q {} >nul 2>&1 & if not exist {} exit /b)",
-        list, first
+        "/d /c for /l %i in (1,1,15) do @(ping -n 2 127.0.0.1>nul & {}if not exist {} exit /b)",
+        dels, first
     );
     let mut cmdline = Wide::new(&format!("cmd.exe {}", script));
     let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
