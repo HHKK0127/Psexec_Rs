@@ -18,6 +18,8 @@ use crate::win::Wide;
 pub struct Spawned {
     pub process: HANDLE,
     pub pid: u32,
+    /// 起動時に発生した非致命的な警告（クライアントへ中継する）。
+    pub warnings: Vec<String>,
 }
 
 pub struct SpawnArgs<'a> {
@@ -88,18 +90,34 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
         job.assign(pi.hProcess)?;
     }
 
+    // CREATE_SUSPENDED で止めた状態でアフィニティ → 優先度を設定してから実行開始する。
+    // 起動直後に全 CPU で走る窓を作らない。
+    let mut warnings = Vec::new();
     unsafe {
+        if a.affinity_mask != 0 && SetProcessAffinityMask(pi.hProcess, a.affinity_mask) == 0 {
+            warnings.push(format!(
+                "-a: アフィニティの設定に失敗しました (mask {:#x}): {}",
+                a.affinity_mask,
+                std::io::Error::from_raw_os_error(crate::win::last_error() as i32)
+            ));
+        }
         if a.priority_class != 0 {
             SetPriorityClass(pi.hProcess, a.priority_class);
         }
-        if a.affinity_mask != 0 {
-            SetProcessAffinityMask(pi.hProcess, a.affinity_mask);
+        if ResumeThread(pi.hThread) == u32::MAX {
+            let err = crate::win::last_error();
+            TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return Err(PsexecRsError::RemoteSpawn(format!(
+                "ResumeThread: {}",
+                std::io::Error::from_raw_os_error(err as i32)
+            )));
         }
-        ResumeThread(pi.hThread);
         CloseHandle(pi.hThread);
     }
 
-    Ok(Spawned { process: pi.hProcess, pid: pi.dwProcessId })
+    Ok(Spawned { process: pi.hProcess, pid: pi.dwProcessId, warnings })
 }
 
 /// true = 終了した / false = タイムアウト

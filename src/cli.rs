@@ -358,10 +358,7 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                     return Err(format!("{} requires list", arg));
                 }
                 i += 1;
-                let procs: Result<Vec<u16>, _> = args[i].split(',')
-                    .map(|s| s.parse().map_err(|_| format!("Invalid processor: {}", s)))
-                    .collect();
-                cli.processors = Some(procs?);
+                cli.processors = Some(parse_processors(&args[i])?);
             }
 
             // Console options
@@ -490,6 +487,44 @@ fn priority_class(p: &ProcessPriority) -> u32 {
     }
 }
 
+/// `-a` の指定を CPU 番号の一覧に展開する。1始まり。範囲 `a-b` とカンマ併用可。
+/// 降順の範囲（`3-1`）は昇順に正規化する。0 は無効（1始まりのため）。
+fn parse_processors(spec: &str) -> Result<Vec<u16>, String> {
+    let mut out = Vec::new();
+    for part in spec.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            return Err("Invalid processor list".to_string());
+        }
+        let (lo, hi) = match part.split_once('-') {
+            Some((a, b)) => {
+                let a: u16 = a.trim().parse().map_err(|_| format!("Invalid processor: {}", part))?;
+                let b: u16 = b.trim().parse().map_err(|_| format!("Invalid processor: {}", part))?;
+                (a.min(b), a.max(b))
+            }
+            None => {
+                let v: u16 = part.parse().map_err(|_| format!("Invalid processor: {}", part))?;
+                (v, v)
+            }
+        };
+        for c in lo..=hi {
+            if c == 0 {
+                return Err("Processor numbers start at 1".to_string());
+            }
+            out.push(c);
+        }
+    }
+    if out.is_empty() {
+        return Err("Invalid processor list".to_string());
+    }
+    Ok(out)
+}
+
+/// このマシンの論理 CPU 数（`-a` の事前警告用）。
+fn local_cpu_count() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+}
+
 pub fn to_run_options(cli: CliArgs) -> RunOptions {
     let mut w = Vec::new();
 
@@ -517,12 +552,23 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
 
     let mut mask: usize = 0;
     if let Some(cpus) = &cli.processors {
+        let local = local_cpu_count();
+        let mut max_cpu: u16 = 0;
         for &c in cpus {
-            if c == 0 || c > 64 {
+            if c > 64 {
+                // 1 プロセスグループは 64 CPU まで。マスクに載せられないので無視する。
                 w.push(format!("-a: プロセッサ {} を無視（1〜64 のみ対応）", c));
                 continue;
             }
             mask |= 1usize << (c - 1);
+            max_cpu = max_cpu.max(c);
+        }
+        // 異種構成（ターゲットの CPU 数がローカルより少ない等）を許すためエラーにはしない。
+        if max_cpu as usize > local {
+            w.push(format!(
+                "-a: プロセッサ {} はこのマシンの CPU 数（{}）を超えています",
+                max_cpu, local
+            ));
         }
     }
 
@@ -643,7 +689,7 @@ pub fn print_help() {
     println!("  -low / -idle             Run with IDLE priority");
     println!();
     println!("Processor Affinity:");
-    println!("  -a processors            Run on specified processors (e.g., 0,1,2 or 0-3)");
+    println!("  -a processors            Run on specified processors, 1-based (e.g., 1,2 or 1-3)");
     println!();
     println!("Console:");
     println!("  -x                       Run on Winlogon desktop (interactive only)");
@@ -890,5 +936,55 @@ mod tests {
         assert_eq!(cli.app, "cmd");
         assert_eq!(cli.app_args, vec!["/c", "ping", "-n", "10", "127.0.0.1"]);
         assert_eq!(cli.timeout_seconds, None);
+    }
+
+    #[test]
+    fn test_parse_affinity_one_based_and_ranges() {
+        // 1始まり: `-a 1` は bit0、`-a 1-3` は bit0..2。
+        assert_eq!(parse_processors("1").unwrap(), vec![1]);
+        assert_eq!(parse_processors("2,3").unwrap(), vec![2, 3]);
+        assert_eq!(parse_processors("1-3").unwrap(), vec![1, 2, 3]);
+        assert_eq!(parse_processors("1,3-4").unwrap(), vec![1, 3, 4]);
+        // 降順の範囲は昇順に正規化する
+        assert_eq!(parse_processors("3-1").unwrap(), vec![1, 2, 3]);
+        // 重複は許容（マスクに落ちると吸収される）
+        assert_eq!(parse_processors("1,1,2").unwrap(), vec![1, 1, 2]);
+
+        // マスク変換: `-a 1,3-4` -> 0b1101
+        let mask = parse_processors("1,3-4")
+            .unwrap()
+            .iter()
+            .fold(0usize, |m, &c| m | (1usize << (c - 1)));
+        assert_eq!(mask, 0b1101);
+
+        let args = vec![
+            "\\\\server".to_string(),
+            "-a".to_string(),
+            "1,3-4".to_string(),
+            "cmd".to_string(),
+        ];
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.processors, Some(vec![1, 3, 4]));
+    }
+
+    #[test]
+    fn test_parse_affinity_invalid() {
+        // 1始まりなので 0 は無効。空指定・空要素・非数値もエラー。
+        assert!(parse_processors("0").is_err());
+        assert!(parse_processors("").is_err());
+        assert!(parse_processors("1,,2").is_err());
+        assert!(parse_processors("1-0").is_err());
+        assert!(parse_processors("0-2").is_err());
+        assert!(parse_processors("x").is_err());
+        assert!(parse_processors("1-").is_err());
+        assert!(parse_processors("-1").is_err());
+
+        let args = vec![
+            "\\\\server".to_string(),
+            "-a".to_string(),
+            "0".to_string(),
+            "cmd".to_string(),
+        ];
+        assert!(parse_command_line_args(&args).is_err());
     }
 }
