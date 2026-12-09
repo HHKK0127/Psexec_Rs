@@ -14,6 +14,10 @@ Case 'current-user'  0 { & $Exe \\localhost cmd /c whoami }
 Case 'timeout'      -10 { & $Exe \\localhost -t 2 cmd /c "ping -n 10 127.0.0.1" }
 Case 'working-dir'   0 { & $Exe \\localhost -w C:\Windows cmd /c cd }
 Case 'detached'      0 { & $Exe \\localhost -d -s cmd /c whoami }
+$bad = 'C:\Windows\psexec_rs_badapp.exe'
+Set-Content -Path $bad -Value 'not an exe' -NoNewline
+Case 'bad-exe'      -9 { & $Exe \\localhost $bad }
+Remove-Item $bad -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 4
 Write-Host "--- clean" -ForegroundColor Cyan
 & "$PSScriptRoot\verify_clean.ps1"
