@@ -1,16 +1,17 @@
 #![allow(dead_code)]
 
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_MORE_DATA, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_NOT_ACTIVE,
+    CloseHandle, GetLastError, ERROR_MORE_DATA, ERROR_SERVICE_ALREADY_RUNNING,
+    ERROR_SERVICE_NOT_ACTIVE,
 };
 use windows_sys::Win32::Storage::FileSystem::DELETE;
 use windows_sys::Win32::System::Services::{
     CloseServiceHandle, ControlService, CreateServiceW, DeleteService, EnumServicesStatusExW,
-    OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, StartServiceW,
-    ENUM_SERVICE_STATUS_PROCESSW, SC_ENUM_PROCESS_INFO, SC_HANDLE, SC_MANAGER_CONNECT,
-    SC_MANAGER_CREATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_CONTROL_STOP,
-    SERVICE_DEMAND_START, SERVICE_ERROR_IGNORE, SERVICE_QUERY_STATUS, SERVICE_START,
-    SERVICE_STATE_ALL, SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP,
+    OpenSCManagerW, OpenServiceW, QueryServiceConfigW, QueryServiceStatusEx, StartServiceW,
+    ENUM_SERVICE_STATUS_PROCESSW, QUERY_SERVICE_CONFIGW, SC_ENUM_PROCESS_INFO, SC_HANDLE,
+    SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_CONTROL_STOP,
+    SERVICE_DEMAND_START, SERVICE_ERROR_IGNORE, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS,
+    SERVICE_START, SERVICE_STATE_ALL, SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP,
     SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS,
 };
 
@@ -145,6 +146,49 @@ pub fn close(service: SC_HANDLE) {
     unsafe { CloseServiceHandle(service); }
 }
 
+/// サービスの binPath から `-parent <pid>` を読む。
+fn parent_pid(service: SC_HANDLE) -> Option<u32> {
+    let mut needed = 0u32;
+    unsafe { QueryServiceConfigW(service, std::ptr::null_mut(), 0, &mut needed); }
+    if needed == 0 {
+        return None;
+    }
+    // 8 バイト境界を保証するため u64 単位で確保する。
+    let mut buf = vec![0u64; (needed as usize + 7) / 8];
+    if unsafe {
+        QueryServiceConfigW(
+            service, buf.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW, needed, &mut needed,
+        )
+    } == 0
+    {
+        return None;
+    }
+    let cfg = unsafe { &*(buf.as_ptr() as *const QUERY_SERVICE_CONFIGW) };
+    let path = unsafe { from_wide_ptr(cfg.lpBinaryPathName) };
+    let idx = path.find("-parent ")?;
+    path[idx + 8..].split_whitespace().next()?.parse().ok()
+}
+
+/// PID が生存しているか（STILL_ACTIVE）。
+fn pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let h = unsafe {
+        windows_sys::Win32::System::Threading::OpenProcess(
+            windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION,
+            0, pid,
+        )
+    };
+    if h.is_null() {
+        return false;
+    }
+    let mut code = 0u32;
+    let ok = unsafe { windows_sys::Win32::System::Threading::GetExitCodeProcess(h, &mut code) };
+    unsafe { CloseHandle(h); }
+    ok != 0 && code == 259 // STILL_ACTIVE
+}
+
 /// 自ツールが作った残骸サービスを掃除する。resume ループで全件走査する。
 pub fn sweep_orphans(host: Option<&str>) {
     let Ok(scm) = Scm::connect(host) else { return };
@@ -172,14 +216,14 @@ pub fn sweep_orphans(host: Option<&str>) {
                     continue;
                 }
                 let w = Wide::new(&name);
-                let h = unsafe { OpenServiceW(scm.0, w.pcwstr(), DELETE) };
+                let h = unsafe { OpenServiceW(scm.0, w.pcwstr(), DELETE | SERVICE_QUERY_CONFIG) };
                 if !bad(h) {
-                    unsafe {
-                        if DeleteService(h) == 0 {
-                            let _ = GetLastError();
-                        }
-                        CloseServiceHandle(h);
+                    // 親クライアントが生きているサービスは他クライアントのものなので残す
+                    let orphan = parent_pid(h).map(|p| !pid_alive(p)).unwrap_or(false);
+                    if orphan {
+                        unsafe { DeleteService(h); }
                     }
+                    unsafe { CloseServiceHandle(h); }
                 }
             }
         }

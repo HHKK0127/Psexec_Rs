@@ -58,8 +58,10 @@ impl Job {
 }
 
 /// ジョブハンドルを直接指定してツリーを終了する（別スレッド用）。
-pub fn terminate_raw(job: HANDLE) {
-    unsafe { TerminateJobObject(job, 1); }
+pub fn terminate_raw(job: isize) {
+    if job != 0 {
+        unsafe { TerminateJobObject(job as HANDLE, 1); }
+    }
 }
 
 impl Drop for Job {

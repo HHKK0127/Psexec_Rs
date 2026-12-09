@@ -18,12 +18,70 @@ use crate::scm::{self, Scm};
 use crate::share;
 use crate::win::{self, Wide};
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
-
 static CTRL_HANDLE: AtomicIsize = AtomicIsize::new(0);
 
 fn rand_suffix() -> String {
     format!("{:08x}", rand::random::<u32>())
+}
+
+/// パスワードを1回だけ解決する（`-p` > `-p@` > 環境変数 > プロンプト）。
+fn resolve_password(opts: &RunOptions) -> Result<Option<String>> {
+    if let Some(p) = &opts.password {
+        return Ok(Some(p.clone()));
+    }
+    if let Some(path) = &opts.password_file {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| PsexecRsError::Args(format!("-p@ {}: {}", path, e)))?;
+        let first = text
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        if opts.password_file_delete {
+            let _ = std::fs::remove_file(path);
+        }
+        if !first.is_empty() {
+            return Ok(Some(first));
+        }
+    }
+    if let Ok(v) = std::env::var(crate::consts::PSEXEC_RS_PASSWORD) {
+        if !v.is_empty() {
+            return Ok(Some(v));
+        }
+    }
+    if opts.user.is_some() {
+        return Ok(Some(prompt_password()?));
+    }
+    Ok(None)
+}
+
+fn prompt_password() -> Result<String> {
+    use windows_sys::Win32::System::Console::{
+        GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT, STD_INPUT_HANDLE,
+    };
+    let h = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    let mut mode = 0u32;
+    let is_console = !h.is_null() && unsafe { GetConsoleMode(h, &mut mode) } != 0;
+
+    eprint!("Password: ");
+    if is_console {
+        unsafe {
+            SetConsoleMode(h, mode & !ENABLE_ECHO_INPUT);
+        }
+    }
+
+    let mut line = String::new();
+    let r = std::io::stdin().read_line(&mut line);
+
+    if is_console {
+        unsafe {
+            SetConsoleMode(h, mode);
+        }
+        eprintln!();
+    }
+    r.map_err(|e| PsexecRsError::Args(format!("password input: {}", e)))?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
 pub fn run(opts: &RunOptions) -> i32 {
@@ -31,6 +89,15 @@ pub fn run(opts: &RunOptions) -> i32 {
         eprintln!("[!] 管理者権限で実行してください");
         return EXIT_INTERNAL;
     }
+
+    // ホストごとにプロンプトが出ないよう、ここで1回だけ解決する。
+    let password = match resolve_password(opts) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("[!] {}", e);
+            return e.code();
+        }
+    };
 
     let local_exe = match win::module_path() {
         Ok(p) => p,
@@ -48,7 +115,7 @@ pub fn run(opts: &RunOptions) -> i32 {
             continue;
         }
         println!("=== {} ===", host);
-        match run_host(opts, host, &local_exe) {
+        match run_host(opts, host, &local_exe, password.as_deref()) {
             Ok(c) => {
                 if c != 0 {
                     code = c;
@@ -189,7 +256,12 @@ fn relay(control: HANDLE, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE) -> i32 
     code
 }
 
-fn run_host(opts: &RunOptions, host: &str, local_exe: &PathBuf) -> Result<i32> {
+fn run_host(
+    opts: &RunOptions,
+    host: &str,
+    local_exe: &PathBuf,
+    password: Option<&str>,
+) -> Result<i32> {
     let mut settings = opts.settings.clone();
     let suffix = rand_suffix();
     let name = opts
@@ -198,7 +270,7 @@ fn run_host(opts: &RunOptions, host: &str, local_exe: &PathBuf) -> Result<i32> {
         .unwrap_or_else(|| format!("{}{}", SERVICE_PREFIX, suffix));
     let base = format!("{}{}", PIPE_PREFIX, suffix);
 
-    let session = share::open(host, opts.user.as_deref(), opts.password.as_deref())?;
+    let session = share::open(host, opts.user.as_deref(), password)?;
 
     if !settings.copy_files.is_empty() {
         let src = opts.copy_source.clone().unwrap_or_else(|| settings.app.clone());
@@ -221,8 +293,11 @@ fn run_host(opts: &RunOptions, host: &str, local_exe: &PathBuf) -> Result<i32> {
 
     let scm = Scm::connect(Some(host))?;
 
+    // 死んだ親 PID を持つ自ツールの残骸を先に掃除する。
+    scm::sweep_orphans(Some(host));
+
     let account = match (&opts.user, opts.use_system_account) {
-        (Some(u), false) => Some((u.as_str(), opts.password.as_deref().unwrap_or(""))),
+        (Some(u), false) => Some((u.as_str(), password.unwrap_or(""))),
         _ => None,
     };
 
@@ -239,14 +314,15 @@ fn run_host(opts: &RunOptions, host: &str, local_exe: &PathBuf) -> Result<i32> {
     scm::start(service)?;
     scm::mark_delete(service);
 
+    let connect_timeout = Duration::from_secs(opts.connect_timeout_secs as u64);
     let pipe = |s: &str| format!("\\\\{}\\pipe\\{}-{}", host, base, s);
 
-    let control = pipes::connect_client(&pipe("ctl"), Direction::Duplex, CONNECT_TIMEOUT)?;
+    let control = pipes::connect_client(&pipe("ctl"), Direction::Duplex, connect_timeout)?;
     pipes::write_msg(control, &settings.to_msg(std::process::id()))?;
 
-    let stdin = pipes::connect_client(&pipe("in"), Direction::ToService, CONNECT_TIMEOUT)?;
-    let stdout = pipes::connect_client(&pipe("out"), Direction::FromService, CONNECT_TIMEOUT)?;
-    let stderr = pipes::connect_client(&pipe("err"), Direction::FromService, CONNECT_TIMEOUT)?;
+    let stdin = pipes::connect_client(&pipe("in"), Direction::ToService, connect_timeout)?;
+    let stdout = pipes::connect_client(&pipe("out"), Direction::FromService, connect_timeout)?;
+    let stderr = pipes::connect_client(&pipe("err"), Direction::FromService, connect_timeout)?;
 
     let reply = pipes::read_msg(control)?;
     if reply.msg_id != MSGID_OK {

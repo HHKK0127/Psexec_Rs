@@ -16,6 +16,8 @@ pub struct CliArgs {
     // Authentication
     pub user: Option<String>,
     pub password: Option<String>,
+    pub password_file: Option<String>,      // -p@ <path>
+    pub password_file_delete: bool,         // -p@d
     pub use_ntlm: bool,
     pub use_kerberos: bool,
 
@@ -99,6 +101,8 @@ impl CliArgs {
             app_args: Vec::new(),
             user: None,
             password: None,
+            password_file: None,
+            password_file_delete: false,
             use_ntlm: false,
             use_kerberos: false,
             use_system_account: false,
@@ -187,6 +191,23 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                 cli.password = Some(args[i].clone());
             }
 
+            "-p@" => {
+                if i + 1 >= args.len() {
+                    return Err(format!("{} requires a path", arg));
+                }
+                i += 1;
+                cli.password_file = Some(args[i].clone());
+            }
+
+            "-p@d" => {
+                if i + 1 >= args.len() {
+                    return Err(format!("{} requires a path", arg));
+                }
+                i += 1;
+                cli.password_file_delete = true;
+                cli.password_file = Some(args[i].clone());
+            }
+
             "-ntlm" => {
                 cli.use_ntlm = true;
             }
@@ -216,8 +237,8 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                 cli.run_limited = true;
             }
 
-            // No profile loading
-            "-noprofile" | "-np" => {
+            // No profile loading（PsExec の -e はプロファイル非ロード）
+            "-e" | "-noprofile" | "-np" => {
                 cli.no_profile = true;
             }
 
@@ -258,7 +279,7 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
             }
 
             // Environment variables
-            "-e" | "-env" | "-environment" => {
+            "-env" | "-environment" => {
                 if i + 1 >= args.len() {
                     return Err(format!("{} requires a value", arg));
                 }
@@ -433,6 +454,8 @@ pub struct RunOptions {
     pub settings: Settings,
     pub user: Option<String>,
     pub password: Option<String>,
+    pub password_file: Option<String>,
+    pub password_file_delete: bool,
     pub connect_timeout_secs: u32,
     pub copy_source: Option<String>,
     pub service_name_override: Option<String>,
@@ -458,7 +481,7 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
         w.push("-k (Kerberos): 未実装。現在のログオンセッションを使用します".to_string());
     }
     if !cli.environment.is_empty() {
-        w.push("-e <KEY=VAL>: 未実装。プロファイル非ロードは -noprofile を使用してください".to_string());
+        w.push("-env <KEY=VAL>: 未実装".to_string());
     }
     if cli.redirect_stdin.is_some() || cli.redirect_stdout.is_some() || cli.redirect_stderr.is_some() {
         w.push("-stdin/-stdout/-stderr: 未実装".to_string());
@@ -516,6 +539,8 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
         settings,
         user: cli.user,
         password: cli.password,
+        password_file: cli.password_file,
+        password_file_delete: cli.password_file_delete,
         connect_timeout_secs: cli.timeout_seconds.unwrap_or(30),
         copy_source: cli.copy_to,
         service_name_override: cli.service_name,
@@ -777,5 +802,52 @@ mod tests {
         assert_eq!(cli.priority, ProcessPriority::High);
         assert_eq!(cli.app, "app.exe");
         assert_eq!(cli.app_args, vec!["arg1", "arg2"]);
+    }
+
+    #[test]
+    fn test_parse_env_dash_e_is_noprofile() {
+        let args = vec!["\\\\server".to_string(), "-e".to_string(), "cmd".to_string()];
+        let cli = parse_command_line_args(&args).unwrap();
+        assert!(cli.no_profile);
+        assert!(cli.environment.is_empty());
+    }
+
+    #[test]
+    fn test_parse_env_flag() {
+        let args = vec![
+            "\\\\server".to_string(),
+            "-env".to_string(),
+            "A=B".to_string(),
+            "cmd".to_string(),
+        ];
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.environment.get("A"), Some(&"B".to_string()));
+        assert!(!cli.no_profile);
+    }
+
+    #[test]
+    fn test_parse_password_file() {
+        let args = vec![
+            "\\\\server".to_string(),
+            "-p@".to_string(),
+            "C:\\pw.txt".to_string(),
+            "cmd".to_string(),
+        ];
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.password_file, Some("C:\\pw.txt".to_string()));
+        assert!(!cli.password_file_delete);
+    }
+
+    #[test]
+    fn test_parse_password_file_delete() {
+        let args = vec![
+            "\\\\server".to_string(),
+            "-p@d".to_string(),
+            "C:\\pw.txt".to_string(),
+            "cmd".to_string(),
+        ];
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.password_file, Some("C:\\pw.txt".to_string()));
+        assert!(cli.password_file_delete);
     }
 }
