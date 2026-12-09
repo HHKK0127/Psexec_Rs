@@ -18,6 +18,21 @@ $bad = 'C:\Windows\psexec_rs_badapp.exe'
 Set-Content -Path $bad -Value 'not an exe' -NoNewline
 Case 'bad-exe'      -9 { & $Exe \\localhost $bad }
 Remove-Item $bad -Force -ErrorAction SilentlyContinue
+
+# -c: transfer a local exe and run it (transferred file must be gone afterwards)
+$tool = 'C:\Temp\e2e_tool.exe'
+Copy-Item "$env:SystemRoot\System32\cmd.exe" $tool -Force
+Case 'copy-c'        0 { & $Exe \\localhost -c $tool /c whoami }
+Remove-Item $tool -Force -ErrorAction SilentlyContinue
+
+# -i: only where an active session exists (winver is classic Win32 so it shows)
+if ((qwinsta 2>$null | Out-String) -match 'Active') {
+    Case 'interactive' 0 { & $Exe \\localhost -d -i winver.exe }
+    Start-Sleep -Seconds 2
+    Get-Process winver -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+} else {
+    Write-Host "--- interactive (skip: no active session)" -ForegroundColor Yellow
+}
 Start-Sleep -Seconds 4
 Write-Host "--- clean" -ForegroundColor Cyan
 & "$PSScriptRoot\verify_clean.ps1"
