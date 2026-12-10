@@ -126,8 +126,12 @@ pub fn run(opts: &RunOptions) -> i32 {
     let hosts: Vec<String> = if opts.hosts.iter().any(|h| h.trim_start_matches('\\') == "*") {
         match enumerate_hosts() {
             Ok(list) => {
-                eprintln!("[*] {} 台", list.len());
-                if list.len() > 50 {
+                eprintln!("[*] {} 台: {}", list.len(), list.join(" "));
+                if list.len() > 300 {
+                    eprintln!(
+                        "[!] 300 台を超えています。到達不能ホストが多い可能性が高いため -n の指定が必須です"
+                    );
+                } else if list.len() > 50 {
                     eprintln!(
                         "[!] 台数が多いため -n の指定を推奨します（1 台あたり最大 50 秒かかる場合があります）"
                     );
@@ -169,15 +173,17 @@ pub fn run(opts: &RunOptions) -> i32 {
     code
 }
 
-/// `\\*` 用にドメイン内のコンピュータ名を列挙する（昇順・重複排除）。
-/// ドメイン非参加・列挙失敗・0 件は Args エラー（-2）。
+/// `\\*` 用にドメイン内のコンピュータアカウントを列挙する（昇順・重複排除）。
+/// Computer Browser には依存せず、DC の SAM を `NetQueryDisplayInformation` で引く。
+/// ドメイン非参加・DC 不達・0 件は Args エラー（-2）。
 fn enumerate_hosts() -> Result<Vec<String>> {
     use std::ffi::c_void;
     use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
     use windows_sys::Win32::NetworkManagement::NetManagement::{
-        NetApiBufferFree, NetGetJoinInformation, NetServerEnum, NetSetupDomainName,
-        MAX_PREFERRED_LENGTH, NERR_Success, SERVER_INFO_101, SV_TYPE_SERVER, SV_TYPE_WORKSTATION,
+        NetApiBufferFree, NetGetJoinInformation, NetQueryDisplayInformation, NetSetupDomainName,
+        NERR_Success, MAX_PREFERRED_LENGTH, NET_DISPLAY_MACHINE, UF_ACCOUNTDISABLE,
     };
+    use windows_sys::Win32::Networking::ActiveDirectory::{DsGetDcNameW, DOMAIN_CONTROLLER_INFOW};
 
     unsafe {
         // 参加状態を確認する。ワークグループでは列挙しない。
@@ -201,45 +207,83 @@ fn enumerate_hosts() -> Result<Vec<String>> {
             ));
         }
 
+        // DC を DNS 経由で引く（Computer Browser には依存しない）
         let domain_w = Wide::new(&domain);
-        let servertype = SV_TYPE_SERVER | SV_TYPE_WORKSTATION;
+        let mut dci: *mut DOMAIN_CONTROLLER_INFOW = std::ptr::null_mut();
+        if DsGetDcNameW(
+            std::ptr::null(),
+            domain_w.pcwstr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            &mut dci,
+        ) != NERR_Success
+            || dci.is_null()
+        {
+            return Err(PsexecRsError::Args(
+                "DC が見つかりません。\\\\* は使えません".into(),
+            ));
+        }
+        let dc = win::from_wide_ptr((*dci).DomainControllerName);
+        NetApiBufferFree(dci as *const c_void);
+
+        // DC の SAM を引く。level 2 = NET_DISPLAY_MACHINE。1 ページ 200 件、最大 50 ページ。
+        let dc_w = Wide::new(&dc);
         let mut names: Vec<String> = Vec::new();
-        // MAX_PREFERRED_LENGTH は「必要なだけ確保」の意味なので通常は 1 回で返る。
-        // ERROR_MORE_DATA のときだけ倍にして最大 3 回試す。
-        let mut prefmax: u32 = MAX_PREFERRED_LENGTH;
-        for attempt in 0..3 {
-            let mut buf: *mut u8 = std::ptr::null_mut();
+        let mut index: u32 = 0;
+        for _ in 0..50 {
+            let mut buf: *mut c_void = std::ptr::null_mut();
             let mut read: u32 = 0;
-            let mut total: u32 = 0;
-            let rc = NetServerEnum(
-                std::ptr::null(), 101, &mut buf, prefmax, &mut read, &mut total,
-                servertype, domain_w.pcwstr(), std::ptr::null_mut(),
+            let rc = NetQueryDisplayInformation(
+                dc_w.pcwstr(), 2, index, 200, MAX_PREFERRED_LENGTH, &mut read, &mut buf,
             );
-            if rc == NERR_Success {
-                let arr = buf as *const SERVER_INFO_101;
-                for i in 0..read as usize {
-                    let e = &*arr.add(i);
-                    if e.sv101_name.is_null() {
-                        continue;
-                    }
-                    names.push(win::from_wide_ptr(e.sv101_name));
+            if rc != NERR_Success && rc != ERROR_MORE_DATA {
+                // 部分成功で確定して続行する
+                if !buf.is_null() {
+                    NetApiBufferFree(buf as *const c_void);
                 }
-                NetApiBufferFree(buf as *const c_void);
                 break;
             }
-            NetApiBufferFree(buf as *const c_void);
-            if rc == ERROR_MORE_DATA && attempt < 2 {
-                prefmax = prefmax.saturating_mul(2);
-                continue;
+            if read == 0 || buf.is_null() {
+                if !buf.is_null() {
+                    NetApiBufferFree(buf as *const c_void);
+                }
+                break;
             }
-            return Err(PsexecRsError::Args(
-                "コンピュータを列挙できませんでした。\\\\* は使えません".into(),
-            ));
+            let arr = buf as *const NET_DISPLAY_MACHINE;
+            let mut next = index;
+            for i in 0..read as usize {
+                let e = &*arr.add(i);
+                next = e.usri2_next_index;
+                // 無効アカウントは除外
+                if e.usri2_name.is_null() || e.usri2_flags & UF_ACCOUNTDISABLE != 0 {
+                    continue;
+                }
+                // コンピュータアカウントは末尾が `$`
+                let mut name = win::from_wide_ptr(e.usri2_name);
+                if let Some(stripped) = name.strip_suffix('$') {
+                    name = stripped.to_string();
+                }
+                if !name.is_empty() && !name.eq_ignore_ascii_case(&domain) {
+                    names.push(name);
+                }
+            }
+            NetApiBufferFree(buf as *const c_void);
+            if next == index {
+                // NextIndex が進まない → 無限ループ回避
+                break;
+            }
+            index = next;
+            if rc != ERROR_MORE_DATA {
+                break;
+            }
         }
 
         let names = normalize_hosts(names, &domain);
         if names.is_empty() {
-            return Err(PsexecRsError::Args("列挙できませんでした".into()));
+            return Err(PsexecRsError::Args(
+                "列挙できませんでした。\\\\* は使えません".into(),
+            ));
         }
         Ok(names)
     }
