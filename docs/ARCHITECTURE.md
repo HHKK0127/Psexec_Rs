@@ -14,7 +14,7 @@
 
 ## モジュール責務
 
-- `client.rs` — クライアント側の実行手順（配置、SCM、パイプ、中継、後始末）
+- `client.rs` — クライアント側の実行手順（配置、SCM、パイプ、中継、後始末）。`\\*` は DC の SAM（`NetQueryDisplayInformation`）でコンピュータアカウントを列挙する（Computer Browser に依存しない）
 - `scm.rs` — サービスの登録・起動・停止・削除・孤児掃除
 - `share.rs` — ADMIN$ への配置と UNC 変換、バージョン比較
 - `pipes.rs` — 名前付きパイプの作成・接続・読み書き、DACL
