@@ -4,9 +4,11 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 
 `\\host` 形式の構文で対象機にコマンドを送り、SMB 経由でサービスを一時登録して実行し、名前付きパイプで標準入出力を中継します。単一の実行ファイルで、クライアントとサービスを兼ねます。
 
+実機で検証済みの範囲と未検証項目は [`docs/VERIFICATION.md`](docs/VERIFICATION.md) にまとめています。
+
 ![Rust](https://img.shields.io/badge/Rust-1.75%2B-red)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-blue)
-![Status](https://img.shields.io/badge/Status-WIP-orange)
+![Status](https://img.shields.io/badge/Status-beta-blue)
 ![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-green)
 
 ## 実装状況
