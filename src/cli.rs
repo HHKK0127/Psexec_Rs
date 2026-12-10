@@ -10,6 +10,8 @@ use crate::settings::Settings;
 pub struct CliArgs {
     // Target specification
     pub computer_list: Vec<String>,
+    /// `\\*` が指定された（全ホスト列挙）。`@file` より優先する。
+    pub star_hosts: bool,
     pub app: String,
     pub app_args: Vec<String>,
 
@@ -97,6 +99,7 @@ impl CliArgs {
     pub fn new() -> Self {
         Self {
             computer_list: Vec::new(),
+            star_hosts: false,
             app: String::new(),
             app_args: Vec::new(),
             user: None,
@@ -172,6 +175,12 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                 let computers: Vec<String> = arg[2..].split(',')
                     .map(|s| s.to_string())
                     .collect();
+                if computers.len() == 1 && computers[0] == "*" {
+                    if !cli.computer_list.is_empty() {
+                        eprintln!("[!] \\\\* が優先されます（他のホスト指定は無視）");
+                    }
+                    cli.star_hosts = true;
+                }
                 cli.computer_list = computers;
             }
 
@@ -432,8 +441,14 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
 
             // Application and arguments
             _ => {
-                if arg.starts_with('@') && cli.computer_list.is_empty() && cli.app.is_empty() {
-                    cli.computer_list = read_computer_list(&arg[1..])?;
+                if arg.starts_with('@') && cli.app.is_empty()
+                    && (cli.computer_list.is_empty() || cli.star_hosts)
+                {
+                    if cli.star_hosts {
+                        eprintln!("[!] \\\\* が優先されます（@file は無視）");
+                    } else {
+                        cli.computer_list = read_computer_list(&arg[1..])?;
+                    }
                 } else if cli.app.is_empty() {
                     cli.app = arg.clone();
                 } else {
@@ -445,8 +460,11 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
         i += 1;
     }
 
-    if cli.computer_list.len() == 1 && cli.computer_list[0] == "*" {
-        eprintln!("[!] \\\\* は未対応（M5）");
+    if cli.star_hosts {
+        if cli.computer_list.len() != 1 || cli.computer_list[0] != "*" {
+            eprintln!("[!] \\\\* が優先されます（他のホスト指定は無視）");
+        }
+        cli.computer_list = vec!["*".to_string()];
     }
 
     // Validate required arguments
