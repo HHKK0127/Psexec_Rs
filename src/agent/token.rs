@@ -222,6 +222,33 @@ pub fn session_exists(id: u32) -> bool {
     enumerate_sessions().iter().any(|(sid, _)| *sid == id)
 }
 
+/// サービス自身（SYSTEM）のトークンを複製し、セッション ID を差し替えて返す。
+/// `-x` を `-i` と併用するとき、SYSTEM を対象セッションで動かすために使う。
+pub fn system_token_in_session(session_id: u32) -> Result<HANDLE> {
+    unsafe {
+        let mut me: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut me) == 0 {
+            return Err(PsexecRsError::win32("OpenProcessToken"));
+        }
+        let mut dup: HANDLE = std::ptr::null_mut();
+        let ok = DuplicateTokenEx(
+            me, TOKEN_ALL_ACCESS, std::ptr::null(), SecurityImpersonation, TokenPrimary, &mut dup,
+        );
+        CloseHandle(me);
+        if ok == 0 {
+            return Err(PsexecRsError::win32("DuplicateTokenEx"));
+        }
+        if SetTokenInformation(
+            dup, TokenSessionId, &session_id as *const u32 as *const c_void, 4,
+        ) == 0
+        {
+            CloseHandle(dup);
+            return Err(PsexecRsError::win32("SetTokenInformation"));
+        }
+        Ok(dup)
+    }
+}
+
 /// 指定セッションのユーザートークンを複製して返す（primary）。
 pub fn session_user_token(session_id: u32) -> Result<HANDLE> {
     unsafe {

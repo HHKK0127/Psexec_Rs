@@ -33,6 +33,8 @@ pub struct SpawnArgs<'a> {
     pub affinity_mask: usize,
     pub no_profile: bool,
     pub interactive: bool,
+    /// `-x`: Winlogon デスクトップ（`winsta0\winlogon`）に出す。
+    pub show_on_winlogon: bool,
     pub token: Option<HANDLE>,
     /// CreateEnvironmentBlock のブロック（-i 用）。通常は null。
     pub env: *mut c_void,
@@ -42,7 +44,7 @@ pub struct SpawnArgs<'a> {
 pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
     let mut cmdline = Wide::new(&format!("\"{}\" {}", a.app, a.args));
     let cwd = Wide::new(if a.working_dir.is_empty() { "." } else { a.working_dir });
-    let mut desktop = Wide::new("winsta0\\default");
+    let mut desktop = Wide::new(if a.show_on_winlogon { "winsta0\\winlogon" } else { "winsta0\\default" });
 
     let mut si = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
@@ -52,7 +54,7 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
         hStdError: a.stderr,
         ..Default::default()
     };
-    if a.interactive {
+    if a.interactive || a.show_on_winlogon {
         si.lpDesktop = desktop.pwstr();
     }
 
@@ -103,7 +105,7 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
         }
         if a.priority_class != 0 && SetPriorityClass(pi.hProcess, a.priority_class) == 0 {
             warnings.push(format!(
-                "priority: 優先度の設定に失敗しました: {}",
+                "優先度: 設定に失敗しました: {}",
                 std::io::Error::from_raw_os_error(crate::win::last_error() as i32)
             ));
         }
