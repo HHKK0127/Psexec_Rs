@@ -571,6 +571,10 @@ fn run_host(
     }
     let session = share::open(host, opts.user.as_deref(), password)?;
 
+    // 1 時間より古い転送ファイルを掃除する。これから配置する分を巻き込まないよう、
+    // コピーより前に実行する（コピーは元ファイルの mtime を引き継ぐため）。
+    sweep_old_files(host);
+
     if !settings.copy_files.is_empty() {
         let src = opts.copy_source.clone().unwrap_or_else(|| settings.app.clone());
         let local = std::path::Path::new(&src)
@@ -607,9 +611,6 @@ fn run_host(
 
     // 死んだ親 PID を持つ自ツールの残骸を先に掃除する。
     scm::sweep_orphans(Some(host));
-
-    // 1 時間より古い転送ファイルを掃除する（削除失敗は無視）。
-    sweep_old_files(host);
 
     // -i はサービスを LocalSystem で動かす必要がある（WTSQueryUserToken のため）。
     // -u は ADMIN$ 接続にだけ使う。
