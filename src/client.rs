@@ -289,6 +289,63 @@ fn enumerate_hosts() -> Result<Vec<String>> {
     }
 }
 
+/// `\\host\ADMIN$` の古い転送ファイル（`psexec_rs_*_*`、mtime が 1 時間より前）を削除する。
+/// 削除失敗は無視する。1 個以上消したら stderr に 1 行出す。
+///
+/// サービス本体 `psexec_rs_<hex>.exe` は `_` を含まないためパターンに一致せず対象外。
+fn sweep_old_files(host: &str) {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DeleteFileW, FindClose, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW,
+    };
+
+    let pattern = format!("\\\\{}\\ADMIN$\\{}*_*", host, SERVICE_PREFIX);
+    let pattern_w = Wide::new(&pattern);
+    // 1 時間 = 3600 * 10^7 (100ns 単位)
+    let threshold = now_filetime().saturating_sub(3600 * 10_000_000);
+
+    let mut count = 0u32;
+    unsafe {
+        let mut fd: WIN32_FIND_DATAW = std::mem::zeroed();
+        let h = FindFirstFileW(pattern_w.pcwstr(), &mut fd);
+        if h == INVALID_HANDLE_VALUE {
+            return;
+        }
+        loop {
+            if filetime_u64(fd.ftLastWriteTime) < threshold {
+                let name = win::from_wide_ptr(fd.cFileName.as_ptr());
+                let path = format!("\\\\{}\\ADMIN$\\{}", host, name);
+                let path_w = Wide::new(&path);
+                if DeleteFileW(path_w.pcwstr()) != 0 {
+                    count += 1;
+                }
+                // 失敗（使用中・権限なし・読み取り専用）は無視する
+            }
+            if FindNextFileW(h, &mut fd) == 0 {
+                break;
+            }
+        }
+        FindClose(h);
+    }
+
+    if count > 0 {
+        eprintln!("[*] 古い転送ファイルを {} 個削除", count);
+    }
+}
+
+fn filetime_u64(ft: windows_sys::Win32::Foundation::FILETIME) -> u64 {
+    ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
+}
+
+/// 現在時刻を FILETIME（1601-01-01 からの 100ns 単位）で返す。
+fn now_filetime() -> u64 {
+    const EPOCH_DIFF: u64 = 116_444_736_000_000_000; // 1601 -> 1970
+    let d = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    d.as_secs() * 10_000_000 + (d.subsec_nanos() as u64) / 100 + EPOCH_DIFF
+}
+
 /// 列挙結果から空文字とドメイン名自身を除き、昇順・重複排除する。
 fn normalize_hosts(raw: Vec<String>, domain: &str) -> Vec<String> {
     let mut names: Vec<String> = raw
@@ -550,6 +607,9 @@ fn run_host(
 
     // 死んだ親 PID を持つ自ツールの残骸を先に掃除する。
     scm::sweep_orphans(Some(host));
+
+    // 1 時間より古い転送ファイルを掃除する（削除失敗は無視）。
+    sweep_old_files(host);
 
     // -i はサービスを LocalSystem で動かす必要がある（WTSQueryUserToken のため）。
     // -u は ADMIN$ 接続にだけ使う。
