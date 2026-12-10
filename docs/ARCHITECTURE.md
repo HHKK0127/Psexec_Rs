@@ -48,3 +48,4 @@
 - Store アプリ版の notepad / calc は `-i` でも起動しない（AppModel 未対応）
 - x86 の対象機は未対応（x64 のみ）
 - `-n` の timeout 分岐は未実測（実装はあるが検証環境の制約で未確認）
+- `PendingFileRenameOperations` の掃除は read-modify-write のため、同一ホストで 2 サービスが同時に走ると片方の除去が失われ得る（無意味なエントリが残るだけで許容）
