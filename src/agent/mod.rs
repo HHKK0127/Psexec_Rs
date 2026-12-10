@@ -1,4 +1,5 @@
 pub mod job;
+pub mod pending;
 pub mod session;
 pub mod spawn;
 pub mod token;
@@ -128,6 +129,9 @@ fn wait_client_close(h: HANDLE, max_ms: u64) {
 /// サービス本体。SCM 経由でもコンソールからでも同じ処理を通る。
 fn run_body() {
     report(SERVICE_START_PENDING, 0, 0);
+
+    // 無意味になった自ツールの再起動時削除エントリを先に掃除する（失敗は無視）。
+    pending::sweep();
 
     let base = PIPE_BASE.lock().map(|g| g.clone()).unwrap_or_default();
     let mut session = match session::open(&base) {
