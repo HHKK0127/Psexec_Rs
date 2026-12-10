@@ -454,6 +454,11 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
         return Err("No command specified".to_string());
     }
 
+    // -x は SYSTEM 前提で Winlogon デスクトップに出す。-s は自動付与しない。
+    if cli.console && !cli.use_system_account {
+        return Err("-x requires -s".to_string());
+    }
+
     Ok(cli)
 }
 
@@ -546,8 +551,14 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
     if cli.background {
         w.push("-background: 未実装".to_string());
     }
-    if cli.interactive && cli.use_system_account {
+    if cli.interactive && cli.use_system_account && !cli.console {
         w.push("-i と -s: -s は無視されます（-i はセッションユーザーで起動します）".to_string());
+    }
+    if cli.console && !cli.interactive {
+        w.push(
+            "-x: -i を併用しない場合、セッション 0 の Winlogon デスクトップに出るため画面には表示されません"
+                .to_string(),
+        );
     }
 
     let mut mask: usize = 0;
@@ -566,7 +577,7 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
         // 異種構成（ターゲットの CPU 数がローカルより少ない等）を許すためエラーにはしない。
         if max_cpu as usize > local {
             w.push(format!(
-                "-a: プロセッサ {} はこのマシンの CPU 数（{}）を超えています",
+                "-a: プロセッサ {} はこのマシンの CPU 数（{}）を超えています。警告のみで続行します",
                 max_cpu, local
             ));
         }
@@ -692,7 +703,7 @@ pub fn print_help() {
     println!("  -a processors            Run on specified processors, 1-based (e.g., 1,2 or 1-3)");
     println!();
     println!("Console:");
-    println!("  -x                       Run on Winlogon desktop (interactive only)");
+    println!("  -x                       Show UI on the Winlogon desktop (requires -s)");
     println!("  -elevated                Run with elevated privileges");
     println!();
     println!("Service:");

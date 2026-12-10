@@ -84,7 +84,23 @@ impl Session {
         // -i はアクティブセッションのユーザートークンで起動する
         let mut user_token: Option<HANDLE> = None;
         let mut env: *mut c_void = std::ptr::null_mut();
-        let token = if self.settings.interactive {
+        let token = if self.settings.show_on_winlogon {
+            // -x: Winlogon デスクトップは SYSTEM でないとアクセスできない。
+            // -i 併用時はそのセッションで SYSTEM を動かすため、自トークンを複製して
+            // セッション ID を差し替える。 -i 無しはトークン None（サービス権限 = SYSTEM）。
+            if self.settings.interactive {
+                let sid = resolve_session(self.settings.session_id)?;
+                token::enable_privilege(SE_TCB_NAME).map_err(|e| {
+                    PsexecRsError::RemoteSpawn(format!("SeTcbPrivilege を有効化できません: {}", e))
+                })?;
+                let t = token::system_token_in_session(sid)
+                    .map_err(|e| PsexecRsError::RemoteSpawn(format!("session {}: {}", sid, e)))?;
+                user_token = Some(t);
+                Some(t)
+            } else {
+                None
+            }
+        } else if self.settings.interactive {
             let sid = resolve_session(self.settings.session_id)?;
             // SeTcbPrivilege は LocalSystem でも既定で無効。無いと WTSQueryUserToken が
             // ERROR_PRIVILEGE_NOT_HELD になる。
@@ -125,6 +141,7 @@ impl Session {
             affinity_mask: self.settings.affinity_mask,
             no_profile: self.settings.no_profile,
             interactive: self.settings.interactive,
+            show_on_winlogon: self.settings.show_on_winlogon,
             token,
             env,
             job: Some(&job),
