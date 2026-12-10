@@ -242,8 +242,12 @@ pub fn system_token_in_session(session_id: u32) -> Result<HANDLE> {
             dup, TokenSessionId, &session_id as *const u32 as *const c_void, 4,
         ) == 0
         {
+            let err = crate::win::last_error();
             CloseHandle(dup);
-            return Err(PsexecRsError::win32("SetTokenInformation"));
+            return Err(PsexecRsError::RemoteSpawn(format!(
+                "SetTokenInformation(TokenSessionId): {}",
+                std::io::Error::from_raw_os_error(err as i32)
+            )));
         }
         Ok(dup)
     }
