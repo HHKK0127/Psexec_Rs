@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Duration;
 
 use zeroize::Zeroizing;
@@ -19,6 +19,8 @@ use crate::share;
 use crate::win::{self, Wide};
 
 static CTRL_HANDLE: AtomicIsize = AtomicIsize::new(0);
+/// Ctrl-C を受けた。複数ホストの残りを打ち切るために使う。
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 fn rand_suffix() -> String {
     format!("{:08x}", rand::random::<u32>())
@@ -121,13 +123,36 @@ pub fn run(opts: &RunOptions) -> i32 {
         }
     };
 
-    let mut code = 0;
-    for host in &opts.hosts {
-        let host = host.trim_start_matches('\\');
-        if host == "*" {
-            eprintln!("[!] \\\\* は未対応です（M5）");
-            continue;
+    let hosts: Vec<String> = if opts.hosts.iter().any(|h| h.trim_start_matches('\\') == "*") {
+        match enumerate_hosts() {
+            Ok(list) => {
+                eprintln!("[*] {} 台", list.len());
+                if list.len() > 50 {
+                    eprintln!(
+                        "[!] 台数が多いため -n の指定を推奨します（1 台あたり最大 50 秒かかる場合があります）"
+                    );
+                }
+                if opts.probe_timeout.is_none() {
+                    eprintln!("[!] -n 未指定: 到達不能ホストで待たされるため -n の指定を推奨します");
+                }
+                list
+            }
+            Err(e) => {
+                eprintln!("[!] {}", e);
+                return e.code();
+            }
         }
+    } else {
+        opts.hosts.clone()
+    };
+
+    let mut code = 0;
+    for host in &hosts {
+        if INTERRUPTED.load(Ordering::Relaxed) {
+            eprintln!("[!] Ctrl-C: 残りのホストをスキップします");
+            break;
+        }
+        let host = host.trim_start_matches('\\');
         println!("=== {} ===", host);
         match run_host(opts, host, &local_exe, password.as_ref().map(|z| z.as_str())) {
             Ok(c) => {
@@ -142,6 +167,108 @@ pub fn run(opts: &RunOptions) -> i32 {
         }
     }
     code
+}
+
+/// `\\*` 用にドメイン内のコンピュータ名を列挙する（昇順・重複排除）。
+/// ドメイン非参加・列挙失敗・0 件は Args エラー（-2）。
+fn enumerate_hosts() -> Result<Vec<String>> {
+    use std::ffi::c_void;
+    use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
+    use windows_sys::Win32::NetworkManagement::NetManagement::{
+        NetApiBufferFree, NetGetJoinInformation, NetServerEnum, NetSetupDomainName,
+        MAX_PREFERRED_LENGTH, NERR_Success, SERVER_INFO_101, SV_TYPE_SERVER, SV_TYPE_WORKSTATION,
+    };
+
+    unsafe {
+        // 参加状態を確認する。ワークグループでは列挙しない。
+        let mut name_buf: *mut u16 = std::ptr::null_mut();
+        let mut join: i32 = 0;
+        if NetGetJoinInformation(std::ptr::null(), &mut name_buf, &mut join) != NERR_Success {
+            return Err(PsexecRsError::Args(
+                "参加状態を取得できません。\\\\* は使えません".into(),
+            ));
+        }
+        let domain = if name_buf.is_null() {
+            String::new()
+        } else {
+            let s = win::from_wide_ptr(name_buf);
+            NetApiBufferFree(name_buf as *const c_void);
+            s
+        };
+        if join != NetSetupDomainName {
+            return Err(PsexecRsError::Args(
+                "ドメインに参加していません。\\\\* は使えません".into(),
+            ));
+        }
+
+        let domain_w = Wide::new(&domain);
+        let servertype = SV_TYPE_SERVER | SV_TYPE_WORKSTATION;
+        let mut names: Vec<String> = Vec::new();
+        // MAX_PREFERRED_LENGTH は「必要なだけ確保」の意味なので通常は 1 回で返る。
+        // ERROR_MORE_DATA のときだけ倍にして最大 3 回試す。
+        let mut prefmax: u32 = MAX_PREFERRED_LENGTH;
+        for attempt in 0..3 {
+            let mut buf: *mut u8 = std::ptr::null_mut();
+            let mut read: u32 = 0;
+            let mut total: u32 = 0;
+            let rc = NetServerEnum(
+                std::ptr::null(), 101, &mut buf, prefmax, &mut read, &mut total,
+                servertype, domain_w.pcwstr(), std::ptr::null_mut(),
+            );
+            if rc == NERR_Success {
+                let arr = buf as *const SERVER_INFO_101;
+                for i in 0..read as usize {
+                    let e = &*arr.add(i);
+                    if e.sv101_name.is_null() {
+                        continue;
+                    }
+                    names.push(win::from_wide_ptr(e.sv101_name));
+                }
+                NetApiBufferFree(buf as *const c_void);
+                break;
+            }
+            NetApiBufferFree(buf as *const c_void);
+            if rc == ERROR_MORE_DATA && attempt < 2 {
+                prefmax = prefmax.saturating_mul(2);
+                continue;
+            }
+            return Err(PsexecRsError::Args(
+                "コンピュータを列挙できませんでした。\\\\* は使えません".into(),
+            ));
+        }
+
+        let names = normalize_hosts(names, &domain);
+        if names.is_empty() {
+            return Err(PsexecRsError::Args("列挙できませんでした".into()));
+        }
+        Ok(names)
+    }
+}
+
+/// 列挙結果から空文字とドメイン名自身を除き、昇順・重複排除する。
+fn normalize_hosts(raw: Vec<String>, domain: &str) -> Vec<String> {
+    let mut names: Vec<String> = raw
+        .into_iter()
+        .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(domain))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_normalize_hosts_sorts_and_dedupes() {
+        let raw = vec!["B", "a", "DOMAIN", "", "A", "a"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        // 空文字とドメイン名自身（大文字小文字を問わず）を除き、昇順・重複排除
+        assert_eq!(normalize_hosts(raw, "DOMAIN"), vec!["A", "B", "a"]);
+    }
 }
 
 /// サービスとリモート exe の後始末を保証する。
@@ -181,6 +308,7 @@ impl Drop for Guard {
 
 /// Ctrl-C でサービスへ STOP を送る。
 unsafe extern "system" fn on_ctrl(_t: u32) -> windows_sys::core::BOOL {
+    INTERRUPTED.store(true, Ordering::Relaxed);
     let h = CTRL_HANDLE.load(Ordering::Relaxed);
     if h != 0 {
         let _ = pipes::write_msg(h as HANDLE, &RemMsg::new(MSGID_STOP, 0));
