@@ -405,23 +405,46 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
     let so_tr = truncate(&mut so);
     let se_tr = truncate(&mut se);
 
-    let mut body = format!(
-        "exit_code={}\nduration_ms={}\n--- stdout ---\n{}\n--- stderr ---\n{}",
-        code, dur, so, se
+    let body = format_body(
+        host,
+        explicit_timeout.is_some(),
+        code,
+        dur,
+        &so,
+        &se,
+        so_tr || se_tr,
     );
-    if host.contains('*') && explicit_timeout.is_none() {
-        body.push_str(
-            "\n[warn] host に * を指定しています。全ホストに流れるため timeout_sec を明示してください",
-        );
-    }
-    if so_tr || se_tr {
-        body.push_str("\n[note] 出力は 256KB で切り詰めました");
-    }
     let mut res = json!({"content": [{"type": "text", "text": body}]});
     if code < 0 {
         res["isError"] = json!(true);
     }
     ok(id, res)
+}
+
+/// `psexec_run` の返り値本文。`*` かつ timeout 未指定なら警告を先頭に置く。
+fn format_body(
+    host: &str,
+    explicit_timeout: bool,
+    code: i32,
+    dur_ms: u128,
+    stdout: &str,
+    stderr: &str,
+    truncated: bool,
+) -> String {
+    let mut body = String::new();
+    if host.contains('*') && !explicit_timeout {
+        body.push_str(
+            "[warn] host に * を指定しています。全ホスト（数百台規模）に流れるため timeout_sec を指定してください\n",
+        );
+    }
+    body.push_str(&format!(
+        "exit_code={}\nduration_ms={}\n--- stdout ---\n{}\n--- stderr ---\n{}",
+        code, dur_ms, stdout, stderr
+    ));
+    if truncated {
+        body.push_str("\n[note] 出力は 256KB で切り詰めました");
+    }
+    body
 }
 
 /// パイプを最後まで読み、バイト列を返すスレッドを立てる。
@@ -654,6 +677,27 @@ mod tests {
         let a = build_argv(&json!({ "host": "h", "command": "cmd" }), 300, Some("C:\\t\\p.tmp"));
         let i = a.iter().position(|x| x == "-p@d").expect("-p@d");
         assert_eq!(a[i + 1], "C:\\t\\p.tmp");
+    }
+
+
+    #[test]
+    fn star_without_timeout_warns_first() {
+        let b = format_body("*", false, 0, 1, "", "", false);
+        assert!(b.starts_with("[warn]"), "warn must be the first line");
+        assert!(b.lines().next().unwrap().contains("timeout_sec"));
+    }
+
+    #[test]
+    fn star_with_timeout_has_no_warning() {
+        let b = format_body("*", true, 0, 1, "", "", false);
+        assert!(!b.contains("[warn]"));
+    }
+
+    #[test]
+    fn normal_host_has_no_warning() {
+        let b = format_body("srv01", false, 0, 1, "hi", "", false);
+        assert!(b.starts_with("exit_code=0"));
+        assert!(!b.contains("[warn]"));
     }
 
     #[test]
