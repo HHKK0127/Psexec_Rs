@@ -544,12 +544,52 @@ fn wait_started(control: HANDLE, timeout_secs: u64) -> i32 {
     }
 }
 
+/// `PSEXEC_RS_TRACE` が非空なら、区間ごとの経過ミリ秒を stderr に出す。
+/// 形式: `[trace] stage=<name> ms=<delta>`（最終行のみ ` total=<total>` 付き）。
+struct Trace {
+    enabled: bool,
+    prev: std::time::Instant,
+    start: std::time::Instant,
+}
+
+impl Trace {
+    fn new() -> Self {
+        let now = std::time::Instant::now();
+        let enabled = std::env::var_os("PSEXEC_RS_TRACE").is_some_and(|v| !v.is_empty());
+        Self { enabled, prev: now, start: now }
+    }
+
+    fn mark(&mut self, stage: &str) {
+        if !self.enabled {
+            return;
+        }
+        let now = std::time::Instant::now();
+        eprintln!("[trace] stage={} ms={}", stage, now.duration_since(self.prev).as_millis());
+        self.prev = now;
+    }
+
+    fn total(&mut self, stage: &str) {
+        if !self.enabled {
+            return;
+        }
+        let now = std::time::Instant::now();
+        eprintln!(
+            "[trace] stage={} ms={} total={}",
+            stage,
+            now.duration_since(self.prev).as_millis(),
+            now.duration_since(self.start).as_millis()
+        );
+        self.prev = now;
+    }
+}
+
 fn run_host(
     opts: &RunOptions,
     host: &str,
     local_exe: &PathBuf,
     password: Option<&str>,
 ) -> Result<i32> {
+    let mut tr = Trace::new();
     let mut settings = opts.settings.clone();
     let suffix = rand_suffix();
     let detach = settings.detach;
@@ -569,11 +609,14 @@ fn run_host(
     if let Some(n) = opts.probe_timeout {
         share::probe_smb(host, n)?;
     }
+    tr.mark("probe");
     let session = share::open(host, opts.user.as_deref(), password)?;
+    tr.mark("connect");
 
     // 1 時間より古い転送ファイルを掃除する。これから配置する分を巻き込まないよう、
     // コピーより前に実行する（コピーは元ファイルの mtime を引き継ぐため）。
     sweep_old_files(host);
+    tr.mark("sweep");
 
     if !settings.copy_files.is_empty() {
         let src = opts.copy_source.clone().unwrap_or_else(|| settings.app.clone());
@@ -598,6 +641,7 @@ fn run_host(
 
     let exe_name = format!("{}.exe", name);
     let remote_exe = session.copy_to_windows_dir(local_exe, &exe_name)?;
+    tr.mark("copy");
 
     let mut guard = Guard {
         host: host.to_string(),
@@ -608,9 +652,11 @@ fn run_host(
     };
 
     let scm = Scm::connect(Some(host))?;
+    tr.mark("scm");
 
     // 死んだ親 PID を持つ自ツールの残骸を先に掃除する。
     scm::sweep_orphans(Some(host));
+    tr.mark("orphans");
 
     // -i はサービスを LocalSystem で動かす必要がある（WTSQueryUserToken のため）。
     // -u は ADMIN$ 接続にだけ使う。
@@ -633,21 +679,26 @@ fn run_host(
     );
 
     let service = scm::create(&scm, &name, &bin_path, account)?;
+    tr.mark("svc-create");
     guard.service = service;
     scm::start(service)?;
+    tr.mark("svc-start");
     scm::mark_delete(service);
 
     let connect_timeout = Duration::from_secs(opts.connect_timeout_secs as u64);
     let pipe = |s: &str| format!("\\\\{}\\pipe\\{}-{}", host, base, s);
 
     let control = pipes::connect_client(&pipe("ctl"), Direction::Duplex, connect_timeout)?;
+    tr.mark("pipe-ctl");
     pipes::write_msg(control, &settings.to_msg(std::process::id()))?;
 
     let stdin = pipes::connect_client(&pipe("in"), Direction::ToService, connect_timeout)?;
     let stdout = pipes::connect_client(&pipe("out"), Direction::FromService, connect_timeout)?;
     let stderr = pipes::connect_client(&pipe("err"), Direction::FromService, connect_timeout)?;
+    tr.mark("pipe-stdio");
 
     let reply = pipes::read_msg(control)?;
+    tr.mark("settings-ok");
     if reply.msg_id != MSGID_OK {
         let text = reply
             .reader()
@@ -666,6 +717,7 @@ fn run_host(
 
     // 起動確認（通常・切り離し共通）。STARTED / FAILED / 切断 のいずれかを待つ。
     let started = wait_started(control, 20);
+    tr.mark("started");
     if started != 0 {
         for h in [control, stdin, stdout, stderr] {
             pipes::disconnect(h);
@@ -691,6 +743,7 @@ fn run_host(
     }
 
     let code = relay(control, stdin, stdout, stderr);
+    tr.total("relay");
 
     for h in [control, stdin, stdout, stderr] {
         pipes::disconnect(h);
