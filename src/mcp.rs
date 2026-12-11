@@ -7,9 +7,27 @@ use std::io::{BufRead, Write};
 
 use serde_json::{json, Value};
 
+/// 非昇格時のメッセージ（stderr と tools/call の両方で使う）。
+const ELEVATION_MSG: &str =
+    "昇格されていません。MCP クライアントを管理者として起動してください（ADMIN$ 書き込みと SCM 接続に必要）";
+
+const BASE_INSTRUCTIONS: &str = "資格情報は `cred set <name>` で登録し、ツール引数の `profile` で参照します（`user` も指定）。パスワードを引数に直接書かないでください。";
+
+/// 1 リクエストの処理に必要な文脈。
+struct Ctx {
+    allow: Option<Vec<String>>,
+    elevated: bool,
+}
+
 /// `psexec_rs mcp [--allow-host <glob>...]`。
 pub fn main(args: &[String]) -> i32 {
-    let allow = parse_allow_hosts(args);
+    let ctx = Ctx {
+        allow: parse_allow_hosts(args),
+        elevated: crate::win::is_admin(),
+    };
+    if !ctx.elevated {
+        eprintln!("{}", ELEVATION_MSG);
+    }
     eprintln!("[mcp] ready");
 
     let stdin = std::io::stdin();
@@ -19,7 +37,7 @@ pub fn main(args: &[String]) -> i32 {
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(resp) = handle(&line, &allow) {
+        if let Some(resp) = handle(&line, &ctx) {
             let _ = writeln!(out, "{}", resp);
             let _ = out.flush();
         }
@@ -45,7 +63,7 @@ fn parse_allow_hosts(args: &[String]) -> Option<Vec<String>> {
     }
 }
 
-fn handle(line: &str, allow: &Option<Vec<String>>) -> Option<Value> {
+fn handle(line: &str, ctx: &Ctx) -> Option<Value> {
     let v: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(_) => {
@@ -64,13 +82,18 @@ fn handle(line: &str, allow: &Option<Vec<String>>) -> Option<Value> {
                 .and_then(|p| p.get("protocolVersion"))
                 .cloned()
                 .unwrap_or_else(|| json!("2024-11-05"));
+            let instructions = if ctx.elevated {
+                BASE_INSTRUCTIONS.to_string()
+            } else {
+                format!("【昇格が必要】{}\n{}", ELEVATION_MSG, BASE_INSTRUCTIONS)
+            };
             Some(ok(
                 id,
                 json!({
                     "protocolVersion": pv,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "psexec_rs", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "資格情報は `cred set <name>` で登録し、ツール引数の `profile` で参照します（`user` も指定）。パスワードを引数に直接書かないでください。"
+                    "instructions": instructions
                 }),
             ))
         }
@@ -78,7 +101,7 @@ fn handle(line: &str, allow: &Option<Vec<String>>) -> Option<Value> {
         "notifications/initialized" => None,
         "ping" => Some(ok(id, json!({}))),
         "tools/list" => Some(ok(id, json!({"tools": tool_defs()}))),
-        "tools/call" => Some(tools_call(id, &v, allow)),
+        "tools/call" => Some(tools_call(id, &v, ctx)),
         _ => Some(err(id, -32601, "Method not found")),
     }
 }
@@ -139,7 +162,7 @@ fn tool_defs() -> Value {
 /// 出力の上限（256KB）。
 const MAX_OUTPUT: usize = 256 * 1024;
 
-fn tools_call(id: Value, v: &Value, allow: &Option<Vec<String>>) -> Value {
+fn tools_call(id: Value, v: &Value, ctx: &Ctx) -> Value {
     let params = v.get("params");
     let name = params
         .and_then(|p| p.get("name"))
@@ -150,7 +173,7 @@ fn tools_call(id: Value, v: &Value, allow: &Option<Vec<String>>) -> Value {
         .cloned()
         .unwrap_or_else(|| json!({}));
     match name {
-        "psexec_run" => tool_run(id, &args, allow),
+        "psexec_run" => tool_run(id, &args, ctx),
         "psexec_list_hosts" => tool_list_hosts(id),
         _ => ok(id, tool_err_text(&format!("unknown tool: {}", name))),
     }
@@ -168,13 +191,17 @@ fn tool_err_text(text: &str) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": true})
 }
 
-fn tool_run(id: Value, args: &Value, allow: &Option<Vec<String>>) -> Value {
+fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
     let host = args.get("host").and_then(|v| v.as_str()).unwrap_or("");
     let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
     if host.is_empty() || command.is_empty() {
         return ok(id, tool_err_text("host と command は必須です"));
     }
-    if !host_allowed(host, allow) {
+    // 非昇格なら子を起動しない（ADMIN$ 書き込みと SCM 接続ができない）
+    if !ctx.elevated {
+        return ok(id, tool_err_text(ELEVATION_MSG));
+    }
+    if !host_allowed(host, &ctx.allow) {
         return ok(
             id,
             tool_err_text(&format!("host '{}' は許可されていません（--allow-host）", host)),
