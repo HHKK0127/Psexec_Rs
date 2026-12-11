@@ -45,7 +45,7 @@ fn parse_allow_hosts(args: &[String]) -> Option<Vec<String>> {
     }
 }
 
-fn handle(line: &str, _allow: &Option<Vec<String>>) -> Option<Value> {
+fn handle(line: &str, allow: &Option<Vec<String>>) -> Option<Value> {
     let v: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(_) => {
@@ -77,6 +77,7 @@ fn handle(line: &str, _allow: &Option<Vec<String>>) -> Option<Value> {
         "notifications/initialized" => None,
         "ping" => Some(ok(id, json!({}))),
         "tools/list" => Some(ok(id, json!({"tools": tool_defs()}))),
+        "tools/call" => Some(tools_call(id, &v, allow)),
         _ => Some(err(id, -32601, "Method not found")),
     }
 }
@@ -132,4 +133,238 @@ fn tool_defs() -> Value {
             "inputSchema": {"type": "object", "properties": {}}
         }
     ])
+}
+
+/// 出力の上限（256KB）。
+const MAX_OUTPUT: usize = 256 * 1024;
+
+fn tools_call(id: Value, v: &Value, allow: &Option<Vec<String>>) -> Value {
+    let params = v.get("params");
+    let name = params
+        .and_then(|p| p.get("name"))
+        .and_then(|n| n.as_str())
+        .unwrap_or("");
+    let args = params
+        .and_then(|p| p.get("arguments"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    match name {
+        "psexec_run" => tool_run(id, &args, allow),
+        _ => ok(id, tool_err_text(&format!("unknown tool: {}", name))),
+    }
+}
+
+fn tool_err_text(text: &str) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": true})
+}
+
+fn tool_run(id: Value, args: &Value, allow: &Option<Vec<String>>) -> Value {
+    let host = args.get("host").and_then(|v| v.as_str()).unwrap_or("");
+    let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+    if host.is_empty() || command.is_empty() {
+        return ok(id, tool_err_text("host と command は必須です"));
+    }
+    if !host_allowed(host, allow) {
+        return ok(
+            id,
+            tool_err_text(&format!("host '{}' は許可されていません（--allow-host）", host)),
+        );
+    }
+
+    // タイムアウト（既定 300、上限 3600）
+    let explicit_timeout = args.get("timeout_sec").and_then(|v| v.as_u64());
+    let mut timeout = explicit_timeout.unwrap_or(300);
+    if timeout == 0 {
+        timeout = 300;
+    }
+    if timeout > 3600 {
+        eprintln!("[mcp] timeout_sec {} を 3600 にクランプしました", timeout);
+        timeout = 3600;
+    }
+
+    let mut argv: Vec<String> = vec![format!("\\\\{}", host)];
+    if args.get("system").and_then(|v| v.as_bool()).unwrap_or(false) {
+        argv.push("-s".into());
+    }
+    match args.get("interactive") {
+        Some(Value::Bool(true)) => argv.push("-i".into()),
+        Some(Value::Number(n)) => {
+            argv.push("-i".into());
+            argv.push(n.to_string());
+        }
+        _ => {}
+    }
+    if args.get("detached").and_then(|v| v.as_bool()).unwrap_or(false) {
+        argv.push("-d".into());
+    }
+    argv.push("-t".into());
+    argv.push(timeout.to_string());
+    if let Some(w) = args.get("working_dir").and_then(|v| v.as_str()) {
+        argv.push("-w".into());
+        argv.push(w.into());
+    }
+    if let Some(a) = args.get("affinity").and_then(|v| v.as_str()) {
+        argv.push("-a".into());
+        argv.push(a.into());
+    }
+    if let Some(p) = args.get("priority").and_then(|v| v.as_str()) {
+        argv.push(format!("-{}", p));
+    }
+    if args.get("no_profile").and_then(|v| v.as_bool()).unwrap_or(false) {
+        argv.push("-e".into());
+    }
+    if let Some(env) = args.get("env").and_then(|v| v.as_object()) {
+        for (k, val) in env {
+            if let Some(s) = val.as_str() {
+                argv.push("-env".into());
+                argv.push(format!("{}={}", k, s));
+            }
+        }
+    }
+    if let Some(n) = args.get("connect_timeout_sec").and_then(|v| v.as_u64()) {
+        argv.push("-n".into());
+        argv.push(n.to_string());
+    }
+    if let Some(prof) = args.get("profile").and_then(|v| v.as_str()) {
+        argv.push("--profile".into());
+        argv.push(prof.into());
+    }
+    if let Some(u) = args.get("user").and_then(|v| v.as_str()) {
+        argv.push("-u".into());
+        argv.push(u.into());
+    }
+    // password 直指定時のみ一時ファイルへ書き、-p@d で渡す（argv に載せない）
+    if let Some(pw) = args.get("password").and_then(|v| v.as_str()) {
+        match write_temp_password(pw) {
+            Ok(path) => {
+                argv.push("-p@d".into());
+                argv.push(path);
+            }
+            Err(e) => {
+                return ok(id, tool_err_text(&format!("一時ファイルを作成できません: {}", e)))
+            }
+        }
+    }
+    if let Some(c) = args.get("copy") {
+        if let Some(path) = c.get("path").and_then(|v| v.as_str()) {
+            argv.push("-c".into());
+            if c.get("force").and_then(|v| v.as_bool()).unwrap_or(false) {
+                argv.push("-f".into());
+            } else if c.get("if_newer").and_then(|v| v.as_bool()).unwrap_or(false) {
+                argv.push("-v".into());
+            }
+            argv.push("-csrc".into());
+            argv.push(path.into());
+        }
+    }
+    argv.push(command.to_string());
+    if let Some(a) = args.get("args").and_then(|v| v.as_array()) {
+        for x in a {
+            if let Some(s) = x.as_str() {
+                argv.push(s.to_string());
+            }
+        }
+    }
+
+    let exe = std::env::current_exe().unwrap_or_else(|_| "psexec_rs".into());
+    let start = std::time::Instant::now();
+    let out = std::process::Command::new(&exe)
+        .args(&argv)
+        .stdin(std::process::Stdio::null())
+        .output();
+    let dur = start.elapsed().as_millis();
+    let out = match out {
+        Ok(o) => o,
+        Err(e) => return ok(id, tool_err_text(&format!("実行できません: {}", e))),
+    };
+    let code = out.status.code().unwrap_or(-1);
+    let mut so = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut se = String::from_utf8_lossy(&out.stderr).into_owned();
+    let so_tr = truncate(&mut so);
+    let se_tr = truncate(&mut se);
+
+    let mut body = format!(
+        "exit_code={}\nduration_ms={}\n--- stdout ---\n{}\n--- stderr ---\n{}",
+        code, dur, so, se
+    );
+    if host.contains('*') && explicit_timeout.is_none() {
+        body.push_str(
+            "\n[warn] host に * を指定しています。全ホストに流れるため timeout_sec を明示してください",
+        );
+    }
+    if so_tr || se_tr {
+        body.push_str("\n[note] 出力は 256KB で切り詰めました");
+    }
+    let mut res = json!({"content": [{"type": "text", "text": body}]});
+    if code < 0 {
+        res["isError"] = json!(true);
+    }
+    ok(id, res)
+}
+
+/// 256KB を超えていたら切って印を付ける。切ったら true。
+fn truncate(s: &mut String) -> bool {
+    if s.len() <= MAX_OUTPUT {
+        return false;
+    }
+    let cut = s.len() - MAX_OUTPUT;
+    let mut end = MAX_OUTPUT;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    s.push_str(&format!("\n[... truncated {} bytes]", cut));
+    true
+}
+
+/// パスワードを一時ファイルに書き、そのパスを返す（`-p@d` で読ませて消す）。
+fn write_temp_password(pw: &str) -> std::io::Result<String> {
+    let dir = std::env::temp_dir();
+    let name = format!("psexec_rs_pw_{}.tmp", rand::random::<u64>());
+    let path = dir.join(name);
+    std::fs::write(&path, pw)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// `--allow-host` の検査。未指定なら全許可、`*` は許可。
+fn host_allowed(host: &str, allow: &Option<Vec<String>>) -> bool {
+    let Some(pats) = allow else { return true };
+    for h in host.split(',') {
+        let h = h.trim().trim_start_matches('\\');
+        if h == "*" {
+            continue;
+        }
+        if !pats.iter().any(|p| glob_match(p, h)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// 単純な glob（`*` と `?`）。大文字小文字は無視する。
+fn glob_match(pat: &str, s: &str) -> bool {
+    let p: Vec<char> = pat.to_lowercase().chars().collect();
+    let t: Vec<char> = s.to_lowercase().chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut mark) = (None::<usize>, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(sp) = star {
+            pi = sp + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
