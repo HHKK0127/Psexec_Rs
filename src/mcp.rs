@@ -150,7 +150,16 @@ fn tools_call(id: Value, v: &Value, allow: &Option<Vec<String>>) -> Value {
         .unwrap_or_else(|| json!({}));
     match name {
         "psexec_run" => tool_run(id, &args, allow),
+        "psexec_list_hosts" => tool_list_hosts(id),
         _ => ok(id, tool_err_text(&format!("unknown tool: {}", name))),
+    }
+}
+
+/// `psexec_list_hosts`: `\\*` の列挙だけを行い、改行区切りで返す。実行はしない。
+fn tool_list_hosts(id: Value) -> Value {
+    match crate::client::enumerate_hosts() {
+        Ok(list) => ok(id, json!({"content": [{"type": "text", "text": list.join("\n")}]})),
+        Err(e) => ok(id, tool_err_text(&format!("列挙できませんでした: {}", e))),
     }
 }
 

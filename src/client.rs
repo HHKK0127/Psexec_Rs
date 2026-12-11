@@ -186,7 +186,7 @@ pub fn run(opts: &RunOptions) -> i32 {
 /// `\\*` 用にドメイン内のコンピュータアカウントを列挙する（昇順・重複排除）。
 /// Computer Browser には依存せず、DC の SAM を `NetQueryDisplayInformation` で引く。
 /// ドメイン非参加・DC 不達・0 件は Args エラー（-2）。
-fn enumerate_hosts() -> Result<Vec<String>> {
+pub(crate) fn enumerate_hosts() -> Result<Vec<String>> {
     use std::ffi::c_void;
     use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
     use windows_sys::Win32::NetworkManagement::NetManagement::{
