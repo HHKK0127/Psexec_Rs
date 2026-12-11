@@ -42,6 +42,9 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 | `-x`（Winlogon デスクトップへの表示） | 実装済み |
 | `@file` / `\\a,b,c`（複数ホスト, 直列） | 実装済み |
 | `\\*`（全ホスト列挙） | 実装済み |
+| `cred` サブコマンド（Credential Manager の set / del / list） | 実装済み |
+| `--profile`（Credential Manager のパスワード） | 実装済み |
+| `mcp`（MCP サーバ、JSON-RPC over stdio） | 実装済み |
 
 旧版にあった GUI の PE アナライザと管理サブコマンドは削除しました。削除したソースは `docs/removed/` に退避してあります。
 
@@ -49,7 +52,6 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 
 - GUI ツールではない（CLI 専用）
 - Impacket の代替ではない（WMI / atexec / dcomexec / Pass-the-Hash は未対応）
-- MCP サーバではない（対応は後日）
 
 ## 使い方
 
@@ -108,6 +110,19 @@ psexec_rs \\srv01 -t 60 cmd /c ping -n 100 127.0.0.1
 | -11 | Ctrl-C による中断 |
 | -12 | 認証失敗（資格情報が違う / サービスログオン失敗） |
 
+## MCP サーバ
+
+`psexec_rs mcp` で MCP サーバとして起動します。LLM クライアントから `psexec_run`（リモート実行）と `psexec_list_hosts`（`\\*` の列挙）を呼べます。パスワードは argv に載せず、Credential Manager に登録して `--profile` で渡すのが安全です。
+
+```powershell
+psexec_rs cred set srv01           # パスワードを登録（プロンプト入力）
+psexec_rs mcp --allow-host "srv*"  # サーバ起動（stdio で JSON-RPC）
+```
+
+クライアント設定の例、ツールの引数、制限は [docs/MCP.md](docs/MCP.md) を参照してください。
+
+`mcp` と `cred` は予約語です。同名のローカルプログラムを実行する場合は `.\mcp` のようにパスで指定してください。
+
 ## 動作要件
 
 **クライアント**
@@ -163,6 +178,8 @@ src/
 ├── scm.rs         サービスの登録・起動・削除・孤児掃除
 ├── pipes.rs       名前付きパイプ
 ├── client.rs      クライアント側の実行手順
+├── cred.rs        Credential Manager の set / del / list
+├── mcp.rs         MCP サーバ（JSON-RPC over stdio）
 └── agent/         サービス側
     ├── mod.rs     ディスパッチャと本体
     ├── spawn.rs   プロセス生成・stdio 中継・自己削除
@@ -236,6 +253,9 @@ powershell -File scripts\verify_clean.ps1
 
 # 実機 E2E
 powershell -File scripts\test_e2e.ps1
+
+# MCP プロトコル（-NoExec は SMB 非依存。付けない場合は管理者権限で psexec_run も検証）
+powershell -File tests\mcp.ps1 -NoExec
 ```
 
 `test_e2e.ps1` は `-s` で `NT AUTHORITY\SYSTEM`、`-t` の強制終了、`-d` の継続、`-c` の後始末、`-i` の起動、非 exe の起動失敗、残留ゼロを確認します。
@@ -263,4 +283,4 @@ CLI の構文と終了コードの慣習は、Sysinternals PsExec と PowerAdmin
 
 Psexec_rs is a Rust reimplementation of the PsExec CLI for Windows x64. It runs a command on a remote host over SMB by registering a temporary service and relaying stdio through named pipes. The command-line syntax and exit-code conventions follow Sysinternals PsExec and PowerAdmin PAExec; the implementation is independent.
 
-The main documentation above is in Japanese. Key files: `docs/ARCHITECTURE.md`, `docs/TROUBLESHOOTING.md`. Licensed under MIT OR Apache-2.0.
+It also ships an MCP server (`psexec_rs mcp`, JSON-RPC 2.0 over stdio) exposing `psexec_run` and `psexec_list_hosts`; see `docs/MCP.md`. The main documentation above is in Japanese. Key files: `docs/ARCHITECTURE.md`, `docs/MCP.md`, `docs/TROUBLESHOOTING.md`. Licensed under MIT OR Apache-2.0.
