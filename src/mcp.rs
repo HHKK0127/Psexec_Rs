@@ -69,7 +69,8 @@ fn handle(line: &str, allow: &Option<Vec<String>>) -> Option<Value> {
                 json!({
                     "protocolVersion": pv,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "psexec_rs", "version": env!("CARGO_PKG_VERSION")}
+                    "serverInfo": {"name": "psexec_rs", "version": env!("CARGO_PKG_VERSION")},
+                    "instructions": "資格情報は `cred set <name>` で登録し、ツール引数の `profile` で参照します（`user` も指定）。パスワードを引数に直接書かないでください。"
                 }),
             ))
         }
