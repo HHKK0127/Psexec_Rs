@@ -15,6 +15,9 @@ fn main() {
     if args.first().map(|a| a.as_str()) == Some("cred") {
         exit(psexec_rs::cred::main(&args[1..]));
     }
+    if args.first().map(|a| a.as_str()) == Some("mcp") {
+        exit(psexec_rs::mcp::main(&args[1..]));
+    }
 
     if args.len() == 1 && args[0] == "--version" {
         println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
