@@ -738,6 +738,11 @@ pub fn print_help() {
     println!("  -accepteula              Accept EULA");
     println!("  -background / -bg        Run in background mode");
     println!();
+    println!("Exit codes (tool errors are negative; child exit codes pass through):");
+    println!("  -1 internal   -2 args      -3 local spawn  -4 ADMIN$ copy  -5 timeout");
+    println!("  -6 service    -7 pipe      -8 app copy     -9 remote spawn -10 timeout exceeded");
+    println!("  -11 interrupted           -12 authentication failed");
+    println!();
     println!("Examples:");
     println!("  psexec_rs \\\\server cmd");
     println!("  psexec_rs \\\\server1,server2 -u admin -p pass -s cmd");
