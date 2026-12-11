@@ -20,6 +20,7 @@ pub struct CliArgs {
     pub password: Option<String>,
     pub password_file: Option<String>,      // -p@ <path>
     pub password_file_delete: bool,         // -p@d
+    pub profile: Option<String>,            // --profile <name>（Credential Manager）
     pub use_ntlm: bool,
     pub use_kerberos: bool,
 
@@ -106,6 +107,7 @@ impl CliArgs {
             password: None,
             password_file: None,
             password_file_delete: false,
+            profile: None,
             use_ntlm: false,
             use_kerberos: false,
             use_system_account: false,
@@ -192,6 +194,14 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
             }
 
             // Authentication
+            "--profile" | "-profile" => {
+                if i + 1 >= args.len() {
+                    return Err(format!("{} requires a value", arg));
+                }
+                i += 1;
+                cli.profile = Some(args[i].clone());
+            }
+
             "-u" | "-user" => {
                 if i + 1 >= args.len() {
                     return Err(format!("{} requires a value", arg));
@@ -477,6 +487,11 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
         return Err("-x requires -s".to_string());
     }
 
+    // --profile は -u と併用必須（Credential Manager のパスワードを誰に使うか決める）
+    if cli.profile.is_some() && cli.user.is_none() {
+        return Err("--profile requires -u".to_string());
+    }
+
     Ok(cli)
 }
 
@@ -486,6 +501,7 @@ pub struct RunOptions {
     pub settings: Settings,
     pub user: Option<String>,
     pub password: Option<String>,
+    pub profile: Option<String>,
     pub password_file: Option<String>,
     pub password_file_delete: bool,
     pub connect_timeout_secs: u32,
@@ -634,6 +650,7 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
         settings,
         user: cli.user,
         password: cli.password,
+        profile: cli.profile,
         password_file: cli.password_file,
         password_file_delete: cli.password_file_delete,
         connect_timeout_secs: cli.timeout_seconds.unwrap_or(30),
@@ -685,6 +702,7 @@ pub fn print_help() {
     println!("  -? /? -h --help          Show this help");
     println!("  -u user                  Username for authentication");
     println!("  -p password              Password for authentication");
+    println!("  --profile name           Password from Credential Manager (psexec_rs/<name>, requires -u)");
     println!("  -ntlm                    Use NTLM authentication");
     println!("  -k / -kerberos           Use Kerberos authentication");
     println!();
