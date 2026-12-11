@@ -217,34 +217,14 @@ fn tool_err_text(text: &str) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": true})
 }
 
-fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
+/// `psexec_run` の引数から CLI の argv を組み立てる。
+///
+/// すべて「1 要素 = 1 argv」で渡す（文字列連結・シェル経由はしない）。
+/// `command` と `args` はアプリ引数として末尾に置くので、`args` に `-s` などの
+/// PsExec オプション名が来てもオプションにはならない。
+fn build_argv(args: &Value, timeout: u64, password_path: Option<&str>) -> Vec<String> {
     let host = args.get("host").and_then(|v| v.as_str()).unwrap_or("");
     let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
-    if host.is_empty() || command.is_empty() {
-        return ok(id, tool_err_text("host と command は必須です"));
-    }
-    // 非昇格なら子を起動しない（ADMIN$ 書き込みと SCM 接続ができない）
-    if !ctx.elevated {
-        return ok(id, tool_err_text(ELEVATION_MSG));
-    }
-    if !host_allowed(host, &ctx.allow) {
-        return ok(
-            id,
-            tool_err_text(&format!("host '{}' は許可されていません（--allow-host）", host)),
-        );
-    }
-
-    // タイムアウト（既定 300、上限 3600）
-    let explicit_timeout = args.get("timeout_sec").and_then(|v| v.as_u64());
-    let mut timeout = explicit_timeout.unwrap_or(300);
-    if timeout == 0 {
-        timeout = 300;
-    }
-    if timeout > 3600 {
-        eprintln!("[mcp] timeout_sec {} を 3600 にクランプしました", timeout);
-        timeout = 3600;
-    }
-
     let mut argv: Vec<String> = vec![format!("\\\\{}", host)];
     if args.get("system").and_then(|v| v.as_bool()).unwrap_or(false) {
         argv.push("-s".into());
@@ -296,17 +276,9 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
         argv.push("-u".into());
         argv.push(u.into());
     }
-    // password 直指定時のみ一時ファイルへ書き、-p@d で渡す（argv に載せない）
-    if let Some(pw) = args.get("password").and_then(|v| v.as_str()) {
-        match write_temp_password(pw) {
-            Ok(path) => {
-                argv.push("-p@d".into());
-                argv.push(path);
-            }
-            Err(e) => {
-                return ok(id, tool_err_text(&format!("一時ファイルを作成できません: {}", e)))
-            }
-        }
+    if let Some(path) = password_path {
+        argv.push("-p@d".into());
+        argv.push(path.to_string());
     }
     if let Some(c) = args.get("copy") {
         if let Some(path) = c.get("path").and_then(|v| v.as_str()) {
@@ -328,6 +300,48 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
             }
         }
     }
+    argv
+}
+
+fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
+    let host = args.get("host").and_then(|v| v.as_str()).unwrap_or("");
+    let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+    if host.is_empty() || command.is_empty() {
+        return ok(id, tool_err_text("host と command は必須です"));
+    }
+    // 非昇格なら子を起動しない（ADMIN$ 書き込みと SCM 接続ができない）
+    if !ctx.elevated {
+        return ok(id, tool_err_text(ELEVATION_MSG));
+    }
+    if !host_allowed(host, &ctx.allow) {
+        return ok(
+            id,
+            tool_err_text(&format!("host '{}' は許可されていません（--allow-host）", host)),
+        );
+    }
+
+    // タイムアウト（既定 300、上限 3600）
+    let explicit_timeout = args.get("timeout_sec").and_then(|v| v.as_u64());
+    let mut timeout = explicit_timeout.unwrap_or(300);
+    if timeout == 0 {
+        timeout = 300;
+    }
+    if timeout > 3600 {
+        eprintln!("[mcp] timeout_sec {} を 3600 にクランプしました", timeout);
+        timeout = 3600;
+    }
+
+    // password 直指定時のみ一時ファイルへ書き、-p@d で渡す（argv に載せない）
+    let tmp_path = match args.get("password").and_then(|v| v.as_str()) {
+        Some(pw) => match write_temp_password(pw) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                return ok(id, tool_err_text(&format!("一時ファイルを作成できません: {}", e)))
+            }
+        },
+        None => None,
+    };
+    let argv = build_argv(args, timeout, tmp_path.as_deref());
 
     let exe = std::env::current_exe().unwrap_or_else(|_| "psexec_rs".into());
     let start = std::time::Instant::now();
@@ -483,4 +497,85 @@ fn glob_match(pat: &str, s: &str) -> bool {
         pi += 1;
     }
     pi == p.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(v: Value) -> Vec<String> {
+        build_argv(&v, 300, None)
+    }
+
+    #[test]
+    fn app_args_are_not_options() {
+        // args の "-s" は PsExec オプションではなく cmd の引数として末尾に残る。
+        let a = argv(json!({
+            "host": "127.0.0.1",
+            "command": "cmd",
+            "args": ["-s", "/c", "whoami"]
+        }));
+        assert_eq!(a, vec!["\\\\127.0.0.1", "-t", "300", "cmd", "-s", "/c", "whoami"]);
+        assert_eq!(a.iter().filter(|x| x.as_str() == "-s").count(), 1);
+    }
+
+    #[test]
+    fn host_stays_one_argv() {
+        // 空白を含む host も 1 要素のまま。オプションに分割されない。
+        let a = argv(json!({ "host": "127.0.0.1 -s", "command": "cmd" }));
+        assert_eq!(a[0], "\\\\127.0.0.1 -s");
+        assert_eq!(a.len(), 4);
+        assert!(!a.iter().any(|x| x == "-s"));
+    }
+
+    #[test]
+    fn command_with_spaces_is_one_argv() {
+        let a = argv(json!({
+            "host": "h",
+            "command": "C:\\Program Files\\tool.exe",
+            "args": ["a b", "c"]
+        }));
+        assert!(a.contains(&"C:\\Program Files\\tool.exe".to_string()));
+        assert!(a.contains(&"a b".to_string()));
+        assert!(!a.contains(&"a".to_string()));
+    }
+
+    #[test]
+    fn env_is_one_element_per_var() {
+        let a = argv(json!({
+            "host": "h",
+            "command": "cmd",
+            "env": {"A": "1 2", "B": "x=y"}
+        }));
+        assert!(a.contains(&"-env".to_string()));
+        assert!(a.contains(&"A=1 2".to_string()));
+        assert!(a.contains(&"B=x=y".to_string()));
+        assert!(!a.contains(&"A=1".to_string()));
+    }
+
+    #[test]
+    fn password_path_is_separate_argv() {
+        let a = build_argv(&json!({ "host": "h", "command": "cmd" }), 300, Some("C:\\t\\p.tmp"));
+        let i = a.iter().position(|x| x == "-p@d").expect("-p@d");
+        assert_eq!(a[i + 1], "C:\\t\\p.tmp");
+    }
+
+    #[test]
+    fn options_precede_command() {
+        let a = argv(json!({
+            "host": "h",
+            "command": "cmd",
+            "system": true,
+            "detached": true,
+            "working_dir": "C:\\Windows",
+            "priority": "high",
+            "connect_timeout_sec": 3
+        }));
+        let cmd_at = a.iter().position(|x| x == "cmd").unwrap();
+        for opt in ["-s", "-d", "-w", "-high", "-n"] {
+            let at = a.iter().position(|x| x == opt).unwrap();
+            assert!(at < cmd_at, "{} should precede command", opt);
+        }
+        assert_eq!(a.last().unwrap(), "cmd");
+    }
 }
