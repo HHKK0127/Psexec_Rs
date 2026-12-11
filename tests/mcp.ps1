@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     MCP server (psexec_rs mcp) JSON-RPC over stdio checks. No MCP client needed.
