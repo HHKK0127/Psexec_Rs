@@ -135,6 +135,21 @@ if ($NoExec) {
     if ($run -and $run.result.content[0].text -match 'exit_code=0') { Ok 'psexec_run exit_code=0' }
     else { Bad 'psexec_run exit_code=0' }
 }
+
+# Non-elevated: psexec_run must be rejected before spawning a child.
+# NOTE: match ASCII parts of the message. Windows PowerShell 5.1 reads a
+# BOM-less .ps1 as ANSI, so a Japanese literal here would be mojibake.
+if (-not $isAdmin) {
+    $elev = Exchange 'elevation-guard' `
+        '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"psexec_run","arguments":{"host":"127.0.0.1","command":"cmd"}}}' 6 10000
+    if ($elev -and $elev.result.isError -eq $true -and $elev.result.content[0].text -match 'ADMIN\$' -and $elev.result.content[0].text -match 'MCP') {
+        Ok 'non-elevated psexec_run message'
+    } else {
+        Bad 'non-elevated psexec_run message'
+    }
+} else {
+    Skip 'non-elevated psexec_run message (elevated)'
+}
 Stop-Mcp $script:Proc
 
 # --allow-host guard: a disallowed host is rejected before any SMB work (safe in -NoExec)
