@@ -68,7 +68,7 @@ impl fmt::Display for PsexecRsError {
             Self::RemoteSpawn(m) => write!(f, "failed to spawn remotely: {m}"),
             Self::Timeout(m) => write!(f, "terminated after timeout: {m}"),
             Self::Interrupted => write!(f, "interrupted by Ctrl-C"),
-            Self::Auth(m) => write!(f, "authentication failed: {m}"),
+            Self::Auth(m) => write!(f, "認証に失敗しました（資格情報またはアクセス権を確認してください）: {m}"),
             Self::Win32 { context, code } => write!(
                 f,
                 "{}: {}",

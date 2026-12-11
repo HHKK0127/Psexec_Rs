@@ -129,6 +129,12 @@ fn connect_one(
 
     if rc == 0 || rc == ERROR_SESSION_CREDENTIAL_CONFLICT {
         Ok(format!("\\\\{}\\{}", host, share))
+    } else if rc == ERROR_LOGON_FAILURE || rc == ERROR_ACCESS_DENIED {
+        // 認証失敗（資格情報が違う / アクセス権不足）。5 も返るため断定はしない。
+        Err(PsexecRsError::Auth(format!(
+            "WNetAddConnection2({}) failed (os error {})",
+            share, rc
+        )))
     } else {
         let msg = format!(
             "WNetAddConnection2({}) failed: {}",
@@ -136,8 +142,6 @@ fn connect_one(
             std::io::Error::from_raw_os_error(rc as i32)
         );
         Err(match rc {
-            // 認証失敗（資格情報が違う / アクセス拒否）
-            ERROR_LOGON_FAILURE | ERROR_ACCESS_DENIED => PsexecRsError::Auth(msg),
             // 到達不能
             ERROR_NETWORK_UNREACHABLE => PsexecRsError::ConnectTimeout(msg),
             // 共有が見つからない（53）はコピー失敗、その他も既定でコピー失敗扱い

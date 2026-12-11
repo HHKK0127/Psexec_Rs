@@ -78,13 +78,9 @@ pub fn create(
     };
     if bad(h) {
         let code = crate::win::last_error();
-        let msg = format!(
-            "CreateServiceW: {}",
-            std::io::Error::from_raw_os_error(code as i32)
-        );
         // 1069 = サービスログオン失敗（資格情報が違う / 権限不足）
         return Err(if code == windows_sys::Win32::Foundation::ERROR_SERVICE_LOGON_FAILED {
-            PsexecRsError::Auth(msg)
+            PsexecRsError::Auth(format!("CreateServiceW failed (os error {})", code))
         } else {
             PsexecRsError::Win32 { context: "CreateServiceW", code }
         });

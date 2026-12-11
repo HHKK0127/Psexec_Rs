@@ -3,7 +3,9 @@ use std::mem::size_of;
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFileAttributesW, MoveFileExW, INVALID_FILE_ATTRIBUTES, MOVEFILE_DELAY_UNTIL_REBOOT,
+};
 use windows_sys::Win32::System::Threading::{
     CreateProcessAsUserW, CreateProcessW, ResumeThread, SetPriorityClass,
     SetProcessAffinityMask, TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE,
@@ -42,6 +44,18 @@ pub struct SpawnArgs<'a> {
 }
 
 pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
+    // -w が指定されていれば、子を起動する前に存在確認する（無ければ -9）。
+    // クライアントからはリモートパスなので届かず、サービス側でしか判定できない。
+    if !a.working_dir.is_empty() {
+        let wd = Wide::new(a.working_dir);
+        if unsafe { GetFileAttributesW(wd.pcwstr()) } == INVALID_FILE_ATTRIBUTES {
+            return Err(PsexecRsError::RemoteSpawn(format!(
+                "-w: 作業ディレクトリが存在しません: {}",
+                a.working_dir
+            )));
+        }
+    }
+
     let mut cmdline = Wide::new(&format!("\"{}\" {}", a.app, a.args));
     let cwd = Wide::new(if a.working_dir.is_empty() { "." } else { a.working_dir });
     let mut desktop = Wide::new(if a.show_on_winlogon { "winsta0\\winlogon" } else { "winsta0\\default" });
