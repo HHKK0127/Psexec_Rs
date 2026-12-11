@@ -72,7 +72,7 @@ fn resolve_password(opts: &RunOptions) -> Result<Option<Zeroizing<String>>> {
     Ok(None)
 }
 
-fn prompt_password() -> Result<String> {
+pub(crate) fn prompt_password() -> Result<String> {
     use windows_sys::Win32::System::Console::{
         GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT, STD_INPUT_HANDLE,
     };

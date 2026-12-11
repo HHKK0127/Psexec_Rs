@@ -11,6 +11,11 @@ fn main() {
         exit(psexec_rs::agent::service_main());
     }
 
+    // 予約語（PsExec パースの前に処理する）
+    if args.first().map(|a| a.as_str()) == Some("cred") {
+        exit(psexec_rs::cred::main(&args[1..]));
+    }
+
     if args.len() == 1 && args[0] == "--version" {
         println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
         exit(0);
