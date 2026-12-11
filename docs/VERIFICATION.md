@@ -12,6 +12,49 @@
 
 ## 検証済み
 
+### MCP（`tests/mcp.ps1`、2026-12-11）
+
+昇格実行: `ALL OK (pass 9)`（`psexec_run` を含む）。非昇格実行: `ALL OK (pass 9)`（`psexec_run` と昇格メッセージ以外のケースは skip）。`-NoExec` も `ALL OK (pass 9)`。
+
+| ケース | 期待 | 結果 |
+|--------|------|------|
+| `initialize` | `protocolVersion` を返す | ok |
+| `tools/list` | 2 ツール | ok |
+| 通知（`notifications/initialized`） | 応答しない | ok |
+| 未知ツール | `isError` | ok |
+| 未知メソッド | `-32601` | ok |
+| 壊れた JSON | `-32700`、`id: null` | ok |
+| `--allow-host` 不一致 | `isError`（実行しない） | ok |
+| `psexec_run`（`\\127.0.0.1`） | `exit_code=0` | ok |
+| 非昇格の `psexec_run` | 子を起動せず `isError`＋昇格メッセージ | ok |
+| stdout | 全行 JSON（汚染なし） | ok |
+
+追加で実測した項目:
+
+| 項目 | 期待 | 結果 |
+|------|------|------|
+| 非昇格の起動 | stderr 1 行、`instructions` 先頭に `【昇格が必要】`、`psexec_run` は `isError` | ok |
+| stdin EOF（実行中に切断） | 5 秒以内に `psexec_rs` が消える | ok（0.25 秒、残 0） |
+| `args: ["-s"]` | アプリ引数（`echo` で `-s` が出る） | ok |
+| `host: "127.0.0.1 -s"` | 1 要素のまま（オプションに分割されない） | 単体テストで確認 |
+| `password` 経路 | `%LOCALAPPDATA%\Temp` に作成、所有者のみ ACL、残骸なし | ok（単体テスト＋実行後 0 件） |
+| 出力上限 | 256KB で切り詰め | 未実測（手動 1 回の範囲） |
+
+### Ctrl-C（`-11`、2026-12-11）
+
+`CTRL_BREAK_EVENT` を新しいプロセスグループに送出して実測（コンソールの Ctrl-C と同じハンドラに入る）。
+
+- `\\127.0.0.1 -n 3 cmd /c ping -n 60 127.0.0.1` を起動し、5 秒後に送出
+- 終了コード: `raw=4294967285`（= `-11`）
+- 残留: `service: none / remote exe: none / pipe: none`
+
+### 認証失敗（`-12`、2026-12-11 再確認）
+
+| 経路 | 結果 |
+|------|------|
+| `-u` + 不正パスワード（`WNetAddConnection2` 1326） | `-12` |
+| `--profile` が存在しない | `-12` |
+
 ### 基本（`scripts/test_e2e.ps1`）
 
 `\\localhost` に対して実行し、すべて `ok`（`ALL OK` / `E2E_EXIT=0`）。残留チェック `scripts/verify_clean.ps1` も `service: none / remote exe: none / pipe: none`。
@@ -127,7 +170,6 @@
 
 | 項目 | 理由 |
 |------|------|
-| `\\*` 実行中の Ctrl-C | コンソールから手で押す必要があり、ヘッドレス検証では送出できない |
 | Store アプリ版 `notepad` / `calc` の `-i` 起動 | AppModel 経由の起動は未対応（仕様） |
 | ワークグループ環境での `\\*` | 検証機がドメイン参加のため |
 | `-x` + `-i` の実ウィンドウ表示 | DESKTOP=Winlogon は確認したが、画面の目視は未実施 |

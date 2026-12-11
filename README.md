@@ -112,7 +112,7 @@ psexec_rs \\srv01 -t 60 cmd /c ping -n 100 127.0.0.1
 
 ## MCP サーバ
 
-`psexec_rs mcp` で MCP サーバとして起動します。LLM クライアントから `psexec_run`（リモート実行）と `psexec_list_hosts`（`\\*` の列挙）を呼べます。パスワードは argv に載せず、Credential Manager に登録して `--profile` で渡すのが安全です。
+`psexec_rs mcp` で MCP サーバとして起動します。LLM クライアントから `psexec_run`（リモート実行）と `psexec_list_hosts`（`\\*` の列挙）を呼べます。パスワードは argv に載せず、Credential Manager に登録して `--profile` で渡すのが安全です。**MCP クライアントは管理者として起動してください**（非昇格では `psexec_run` は子を起動せず `isError` を返します）。
 
 ```powershell
 psexec_rs cred set srv01           # パスワードを登録（プロンプト入力）
