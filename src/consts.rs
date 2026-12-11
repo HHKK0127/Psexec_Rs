@@ -10,3 +10,6 @@ pub const PIPE_PREFIX: &str = "Psexec_rs";
 
 /// `-p` 省略時に参照するパスワード用環境変数名。
 pub const PSEXEC_RS_PASSWORD: &str = "PSEXEC_RS_PASSWORD";
+
+/// Credential Manager のターゲット名プレフィックス（`psexec_rs/<profile>`）。
+pub const CRED_PREFIX: &str = "psexec_rs/";
