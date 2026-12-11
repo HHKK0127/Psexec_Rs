@@ -4,6 +4,9 @@
 //! stdout には JSON-RPC 以外を一切書かない（診断は stderr）。
 
 use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
@@ -17,23 +20,46 @@ const BASE_INSTRUCTIONS: &str = "資格情報は `cred set <name>` で登録し�
 struct Ctx {
     allow: Option<Vec<String>>,
     elevated: bool,
+    /// stdin が閉じられた（クライアント切断）。実行中の子を止めるために見る。
+    eof: Arc<AtomicBool>,
 }
 
 /// `psexec_rs mcp [--allow-host <glob>...]`。
 pub fn main(args: &[String]) -> i32 {
+    // stdin は読み取りスレッドだけが触る。行はキューへ、EOF はフラグへ。
+    // メインループが実行中でも切断を検出できるようにするため。
+    let (tx, rx) = mpsc::channel::<String>();
+    let eof = Arc::new(AtomicBool::new(false));
+    {
+        let eof = Arc::clone(&eof);
+        std::thread::spawn(move || {
+            let stdin = std::io::stdin();
+            for line in stdin.lock().lines() {
+                match line {
+                    Ok(l) => {
+                        if tx.send(l).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            eof.store(true, Ordering::SeqCst);
+        });
+    }
+
     let ctx = Ctx {
         allow: parse_allow_hosts(args),
         elevated: crate::win::is_admin(),
+        eof,
     };
     if !ctx.elevated {
         eprintln!("{}", ELEVATION_MSG);
     }
     eprintln!("[mcp] ready");
 
-    let stdin = std::io::stdin();
     let mut out = std::io::stdout();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
+    while let Ok(line) = rx.recv() {
         if line.trim().is_empty() {
             continue;
         }
@@ -305,18 +331,62 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
 
     let exe = std::env::current_exe().unwrap_or_else(|_| "psexec_rs".into());
     let start = std::time::Instant::now();
-    let out = std::process::Command::new(&exe)
+    let mut child = match std::process::Command::new(&exe)
         .args(&argv)
         .stdin(std::process::Stdio::null())
-        .output();
-    let dur = start.elapsed().as_millis();
-    let out = match out {
-        Ok(o) => o,
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
         Err(e) => return ok(id, tool_err_text(&format!("実行できません: {}", e))),
     };
-    let code = out.status.code().unwrap_or(-1);
-    let mut so = String::from_utf8_lossy(&out.stdout).into_owned();
-    let mut se = String::from_utf8_lossy(&out.stderr).into_owned();
+
+    // stdout/stderr はパイプが詰まらないよう別スレッドで読み切る。
+    let so_thread = child.stdout.take().map(read_all_thread);
+    let se_thread = child.stderr.take().map(read_all_thread);
+
+    // stdin が閉じられたら（クライアント切断）子を終了させる。
+    // 放置すると -t までサービスと子が残る。
+    let mut aborted = false;
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code().unwrap_or(-1),
+            Ok(None) => {
+                if ctx.eof.load(Ordering::SeqCst) {
+                    aborted = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break -1;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => {
+                eprintln!("[mcp] 子プロセスの状態を取得できません: {}", e);
+                let _ = child.kill();
+                let _ = child.wait();
+                aborted = true;
+                break -1;
+            }
+        }
+    };
+    let dur = start.elapsed().as_millis();
+
+    let so_b = so_thread
+        .map(|t| t.join().unwrap_or_default())
+        .unwrap_or_default();
+    let se_b = se_thread
+        .map(|t| t.join().unwrap_or_default())
+        .unwrap_or_default();
+    let mut so = String::from_utf8_lossy(&so_b).into_owned();
+    let mut se = String::from_utf8_lossy(&se_b).into_owned();
+    if aborted {
+        eprintln!("[mcp] stdin が閉じられたため子プロセスを停止しました");
+        if !se.is_empty() && !se.ends_with('\n') {
+            se.push('\n');
+        }
+        se.push_str("[mcp] クライアントの stdin が閉じられたため子プロセスを停止しました");
+    }
     let so_tr = truncate(&mut so);
     let se_tr = truncate(&mut se);
 
@@ -337,6 +407,15 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
         res["isError"] = json!(true);
     }
     ok(id, res)
+}
+
+/// パイプを最後まで読み、バイト列を返すスレッドを立てる。
+fn read_all_thread<R: std::io::Read + Send + 'static>(mut r: R) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = r.read_to_end(&mut buf);
+        buf
+    })
 }
 
 /// 256KB を超えていたら切って印を付ける。切ったら true。
