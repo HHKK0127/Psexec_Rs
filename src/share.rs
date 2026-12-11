@@ -2,7 +2,10 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::Path;
 
-use windows_sys::Win32::Foundation::ERROR_SESSION_CREDENTIAL_CONFLICT;
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_BAD_NETPATH, ERROR_LOGON_FAILURE, ERROR_NETWORK_UNREACHABLE,
+    ERROR_SESSION_CREDENTIAL_CONFLICT,
+};
 use windows_sys::Win32::NetworkManagement::NetManagement::NetApiBufferFree;
 use windows_sys::Win32::NetworkManagement::WNet::{
     WNetAddConnection2W, WNetCancelConnection2W, NETRESOURCEW, RESOURCETYPE_ANY, RESOURCETYPE_DISK,
@@ -127,11 +130,20 @@ fn connect_one(
     if rc == 0 || rc == ERROR_SESSION_CREDENTIAL_CONFLICT {
         Ok(format!("\\\\{}\\{}", host, share))
     } else {
-        Err(PsexecRsError::CopySelf(format!(
+        let msg = format!(
             "WNetAddConnection2({}) failed: {}",
             share,
             std::io::Error::from_raw_os_error(rc as i32)
-        )))
+        );
+        Err(match rc {
+            // 認証失敗（資格情報が違う / アクセス拒否）
+            ERROR_LOGON_FAILURE | ERROR_ACCESS_DENIED => PsexecRsError::Auth(msg),
+            // 到達不能
+            ERROR_NETWORK_UNREACHABLE => PsexecRsError::ConnectTimeout(msg),
+            // 共有が見つからない（53）はコピー失敗、その他も既定でコピー失敗扱い
+            ERROR_BAD_NETPATH => PsexecRsError::CopySelf(msg),
+            _ => PsexecRsError::CopySelf(msg),
+        })
     }
 }
 

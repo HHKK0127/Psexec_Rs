@@ -11,6 +11,7 @@ pub const EXIT_COPY_APP: i32 = -8;
 pub const EXIT_REMOTE_SPAWN: i32 = -9;
 pub const EXIT_TIMEOUT: i32 = -10;
 pub const EXIT_INTERRUPTED: i32 = -11;
+pub const EXIT_AUTH: i32 = -12;
 
 #[derive(Debug)]
 pub enum PsexecRsError {
@@ -25,6 +26,7 @@ pub enum PsexecRsError {
     RemoteSpawn(String),
     Timeout(String),
     Interrupted,
+    Auth(String),
     Win32 { context: &'static str, code: u32 },
 }
 
@@ -42,6 +44,7 @@ impl PsexecRsError {
             Self::RemoteSpawn(_) => EXIT_REMOTE_SPAWN,
             Self::Timeout(_) => EXIT_TIMEOUT,
             Self::Interrupted => EXIT_INTERRUPTED,
+            Self::Auth(_) => EXIT_AUTH,
             Self::Win32 { .. } => EXIT_INTERNAL,
         }
     }
@@ -65,6 +68,7 @@ impl fmt::Display for PsexecRsError {
             Self::RemoteSpawn(m) => write!(f, "failed to spawn remotely: {m}"),
             Self::Timeout(m) => write!(f, "terminated after timeout: {m}"),
             Self::Interrupted => write!(f, "interrupted by Ctrl-C"),
+            Self::Auth(m) => write!(f, "authentication failed: {m}"),
             Self::Win32 { context, code } => write!(
                 f,
                 "{}: {}",
