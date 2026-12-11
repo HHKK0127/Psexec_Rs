@@ -36,9 +36,19 @@ fn fnv8(s: &str) -> String {
     format!("{:08x}", h)
 }
 
-/// パスワードを1回だけ解決する（`-p` > `-p@` > 環境変数 > プロンプト）。
+/// パスワードを1回だけ解決する（`--profile` > `-p` > `-p@` > 環境変数 > プロンプト）。
 /// 返り値は `Zeroizing` で、drop 時にゼロ化される。
 fn resolve_password(opts: &RunOptions) -> Result<Option<Zeroizing<String>>> {
+    // --profile が最優先（Credential Manager から読む）
+    if let Some(profile) = &opts.profile {
+        return match crate::cred::read(profile) {
+            Some(p) => Ok(Some(p)),
+            None => Err(PsexecRsError::Auth(format!(
+                "--profile {}: Credential Manager に見つかりません",
+                profile
+            ))),
+        };
+    }
     if let Some(p) = &opts.password {
         return Ok(Some(Zeroizing::new(p.clone())));
     }
