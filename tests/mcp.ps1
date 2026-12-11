@@ -1,0 +1,167 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    MCP server (psexec_rs mcp) JSON-RPC over stdio checks. No MCP client needed.
+
+.DESCRIPTION
+    Drives the server as a child process (System.Diagnostics.Process) with
+    redirected stdin/stdout/stderr, sends newline-delimited JSON-RPC requests
+    one round-trip at a time, and validates every stdout line as JSON.
+
+    Reads are bounded by ReadLineAsync() + Wait(ms), so a hung server cannot
+    block the script. A non-JSON stdout line fails as "stdout pollution".
+
+.PARAMETER Exe
+    Path to psexec_rs.exe. Defaults to ..\target\release\psexec_rs.exe.
+
+.PARAMETER NoExec
+    Protocol-only run: skips the SMB-executing psexec_run case (for CI).
+    initialize / tools/list / unknown method / broken JSON / disallowed host
+    are still checked (none of them touch SMB).
+
+.NOTES
+    The psexec_run case needs an elevated console. Windows processes started
+    from WSL or Git Bash are NOT elevated, so run this from an elevated
+    PowerShell (or pass -NoExec). When not elevated the case is skipped, not
+    failed.
+#>
+param(
+    [string]$Exe = "$PSScriptRoot\..\target\release\psexec_rs.exe",
+    [switch]$NoExec
+)
+
+$ErrorActionPreference = 'Stop'
+$fail = 0
+$pass = 0
+function Ok($m)   { Write-Host "ok   - $m" -ForegroundColor Green;  $script:pass++ }
+function Bad($m)  { Write-Host "FAIL - $m" -ForegroundColor Red;    $script:fail++ }
+function Skip($m) { Write-Host "skip - $m" -ForegroundColor Yellow }
+
+if (-not (Test-Path $Exe)) {
+    Write-Host "psexec_rs not found: $Exe" -ForegroundColor Red
+    exit 2
+}
+$Exe = (Resolve-Path $Exe).Path
+
+$isAdmin = ([Security.Principal.WindowsPrincipal] `
+    [Security.Principal.WindowsIdentity]::GetCurrent()
+).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+
+$script:Proc = $null
+
+function Start-Mcp {
+    param([string[]]$ExtraArgs = @())
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $argList = @('mcp') + $ExtraArgs
+    $psi.Arguments = ($argList | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
+    [void]$p.Start()
+    return $p
+}
+
+function Stop-Mcp {
+    param($p)
+    if ($null -eq $p) { return }
+    try { $p.StandardInput.Close() } catch {}
+    try { if (-not $p.HasExited) { $p.Kill() } } catch {}
+    try { [void]$p.WaitForExit(5000) } catch {}
+    try { $p.Dispose() } catch {}
+}
+
+# Send one request and read exactly one response line, bounded by $Timeout ms.
+# Every stdout line goes through ConvertFrom-Json: a non-JSON line is pollution.
+function Exchange {
+    param([string]$Label, [string]$Line, $ExpectId, [int]$Timeout = 3000)
+    $script:Proc.StandardInput.WriteLine($Line)
+    $script:Proc.StandardInput.Flush()
+    $t = $script:Proc.StandardOutput.ReadLineAsync()
+    if (-not $t.Wait($Timeout)) { Bad "$Label : no response within ${Timeout}ms"; return $null }
+    $raw = $t.Result
+    if ($null -eq $raw) { Bad "$Label : stdout closed (EOF)"; return $null }
+    try { $o = $raw | ConvertFrom-Json } catch { Bad "$Label : stdout pollution (not JSON): $raw"; return $null }
+    if ($o.jsonrpc -ne '2.0') { Bad "$Label : jsonrpc != 2.0" }
+    if ($o.id -ne $ExpectId) { Bad "$Label : id mismatch (expect $ExpectId, got $($o.id))" }
+    return $o
+}
+
+Write-Host "=== MCP protocol ===" -ForegroundColor Cyan
+$script:Proc = Start-Mcp
+
+# initialize
+$init = Exchange 'initialize' `
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}' 1
+if ($init -and $init.result.protocolVersion -eq '2024-11-05') { Ok 'initialize protocolVersion' }
+else { Bad 'initialize protocolVersion' }
+
+# notification: must stay silent. The next read (tools/list) must be id=2;
+# a stray reply to the notification would surface as an id mismatch here.
+$script:Proc.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+$script:Proc.StandardInput.Flush()
+
+$tl = Exchange 'tools/list' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' 2
+if ($tl -and @($tl.result.tools).Count -eq 2) { Ok 'tools/list = 2' } else { Bad 'tools/list = 2' }
+if ($tl -and $tl.id -eq 2) { Ok 'notification is silent' }
+
+# unknown tool -> isError (protocol-level; does not spawn anything)
+$ut = Exchange 'unknown-tool' `
+    '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nope","arguments":{}}}' 4
+if ($ut -and $ut.result.isError -eq $true) { Ok 'unknown tool isError' } else { Bad 'unknown tool isError' }
+
+# unknown method -> -32601
+$bm = Exchange 'bogus-method' '{"jsonrpc":"2.0","id":5,"method":"bogus"}' 5
+if ($bm -and $bm.error.code -eq -32601) { Ok 'unknown method -32601' } else { Bad 'unknown method -32601' }
+
+# broken JSON -> -32700 with id null
+$bj = Exchange 'broken-json' '{bad' $null
+if ($bj -and $bj.error.code -eq -32700 -and $null -eq $bj.id) { Ok 'parse error -32700' }
+else { Bad 'parse error -32700' }
+
+# psexec_run against 127.0.0.1 only (never '*' - that would hit the whole domain)
+if ($NoExec) {
+    Skip 'psexec_run exit_code=0 (-NoExec)'
+} elseif (-not $isAdmin) {
+    Skip 'psexec_run exit_code=0 (not elevated)'
+} else {
+    $run = Exchange 'psexec_run' `
+        '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"psexec_run","arguments":{"host":"127.0.0.1","command":"cmd","args":["/c","whoami"]}}}' 3 60000
+    if ($run -and $run.result.content[0].text -match 'exit_code=0') { Ok 'psexec_run exit_code=0' }
+    else { Bad 'psexec_run exit_code=0' }
+}
+Stop-Mcp $script:Proc
+
+# --allow-host guard: a disallowed host is rejected before any SMB work (safe in -NoExec)
+Write-Host "=== MCP allow-host guard ===" -ForegroundColor Cyan
+$script:Proc = Start-Mcp -ExtraArgs @('--allow-host', 'other*')
+$ah = Exchange 'allow-host' `
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"psexec_run","arguments":{"host":"127.0.0.1","command":"cmd"}}}' 3
+if ($ah -and $ah.result.isError -eq $true) { Ok 'allow-host mismatch isError' }
+else { Bad 'allow-host mismatch isError' }
+Stop-Mcp $script:Proc
+
+# Cleanup: any temp password file the server may have written.
+Get-ChildItem $env:TEMP -Filter 'psexec_rs_pw_*.tmp' -ErrorAction SilentlyContinue |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+
+# Residue check (service / remote exe / named pipe).
+$vc = Join-Path $PSScriptRoot '..\scripts\verify_clean.ps1'
+if (Test-Path $vc) {
+    Write-Host "=== residue check ===" -ForegroundColor Cyan
+    & $vc
+    if ($LASTEXITCODE -ne 0) { Bad 'verify_clean.ps1 (residue left)' } else { Ok 'verify_clean.ps1' }
+}
+
+Write-Host '----'
+if ($fail -gt 0) {
+    Write-Host "FAILURES: $fail (pass $pass)" -ForegroundColor Red
+    exit 1
+}
+Write-Host "ALL OK (pass $pass)" -ForegroundColor Green
+exit 0
