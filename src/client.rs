@@ -761,5 +761,9 @@ fn run_host(
     }
     drop(guard);
     drop(session);
+    // Ctrl-C で止めた場合は子の終了コードではなく -11 を返す。
+    if INTERRUPTED.load(Ordering::Relaxed) {
+        return Ok(crate::error::EXIT_INTERRUPTED);
+    }
     Ok(code)
 }
