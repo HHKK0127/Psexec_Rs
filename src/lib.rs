@@ -4,6 +4,7 @@ pub mod client;
 pub mod consts;
 pub mod cred;
 pub mod error;
+pub mod mcp;
 pub mod pipes;
 pub mod proto;
 pub mod scm;
