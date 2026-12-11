@@ -332,15 +332,16 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
     }
 
     // password 直指定時のみ一時ファイルへ書き、-p@d で渡す（argv に載せない）
-    let tmp_path = match args.get("password").and_then(|v| v.as_str()) {
+    let tmp_password = match args.get("password").and_then(|v| v.as_str()) {
         Some(pw) => match write_temp_password(pw) {
-            Ok(p) => Some(p),
+            Ok(t) => Some(t),
             Err(e) => {
                 return ok(id, tool_err_text(&format!("一時ファイルを作成できません: {}", e)))
             }
         },
         None => None,
     };
+    let tmp_path = tmp_password.as_ref().map(|t| t.path_str());
     let argv = build_argv(args, timeout, tmp_path.as_deref());
 
     let exe = std::env::current_exe().unwrap_or_else(|_| "psexec_rs".into());
@@ -447,13 +448,108 @@ fn truncate(s: &mut String) -> bool {
     true
 }
 
-/// パスワードを一時ファイルに書き、そのパスを返す（`-p@d` で読ませて消す）。
-fn write_temp_password(pw: &str) -> std::io::Result<String> {
-    let dir = std::env::temp_dir();
-    let name = format!("psexec_rs_pw_{}.tmp", rand::random::<u64>());
-    let path = dir.join(name);
-    std::fs::write(&path, pw)?;
-    Ok(path.to_string_lossy().into_owned())
+/// パスワードを一時ファイルに書き、`-p@d` で読ませる。
+///
+/// 置き場所は `%LOCALAPPDATA%\Temp`。作成直後に「現在ユーザーのみ」の
+/// 保護 DACL（`D:P(A;;FA;;;OW)`）を付ける。返るガードは drop 時に
+/// 残っていれば削除する（`-p@d` が消せなかった場合の保険）。
+fn write_temp_password(pw: &str) -> std::io::Result<TempPassword> {
+    let dir = temp_dir();
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("psexec_rs_pw_{}.tmp", rand::random::<u64>()));
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        f.write_all(pw.as_bytes())?;
+    }
+    if let Err(e) = restrict_to_current_user(&path) {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(TempPassword { path })
+}
+
+/// 一時パスワードファイルのガード。drop で残骸を消す。
+struct TempPassword {
+    path: std::path::PathBuf,
+}
+
+impl TempPassword {
+    fn path_str(&self) -> String {
+        self.path.to_string_lossy().into_owned()
+    }
+}
+
+impl Drop for TempPassword {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// 一時ファイルの置き場所。`%TEMP%` ではなく `%LOCALAPPDATA%\Temp` を使う。
+fn temp_dir() -> std::path::PathBuf {
+    match std::env::var_os("LOCALAPPDATA") {
+        Some(base) => std::path::PathBuf::from(base).join("Temp"),
+        None => std::env::temp_dir(),
+    }
+}
+
+/// ファイルの DACL を「所有者のみフルアクセス」に置き換える（継承は切る）。
+///
+/// SDDL `D:P(A;;FA;;;OW)`: P = 保護（継承なし）、A = 許可 ACE、
+/// FA = フルアクセス、OW = Owner Rights（= 作成した現在ユーザー）。
+fn restrict_to_current_user(path: &std::path::Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SDDL_REVISION_1,
+        SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    };
+
+    let sddl: Vec<u16> = "D:P(A;;FA;;;OW)\0".encode_utf16().collect();
+    unsafe {
+        let mut sd: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        let mut present = 0;
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut defaulted = 0;
+        if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) == 0
+            || present == 0
+        {
+            let e = std::io::Error::last_os_error();
+            LocalFree(sd);
+            return Err(e);
+        }
+
+        let wide = crate::win::Wide::new(&path.to_string_lossy());
+        let rc = SetNamedSecurityInfoW(
+            wide.pcwstr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            dacl,
+            std::ptr::null(),
+        );
+        LocalFree(sd);
+        if rc != ERROR_SUCCESS {
+            return Err(std::io::Error::from_raw_os_error(rc as i32));
+        }
+    }
+    Ok(())
 }
 
 /// `--allow-host` の検査。未指定なら全許可、`*` は許可。
@@ -577,5 +673,68 @@ mod tests {
             assert!(at < cmd_at, "{} should precede command", opt);
         }
         assert_eq!(a.last().unwrap(), "cmd");
+    }
+}
+
+#[cfg(test)]
+mod temp_password_tests {
+    use super::*;
+
+    /// ファイルの DACL の ACE 数と先頭 ACE のマスクを返す。
+    fn ace_count_and_mask(path: &std::path::Path) -> (u32, u32) {
+        use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
+        use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+        use windows_sys::Win32::Security::{
+            GetAce, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION,
+        };
+        unsafe {
+            let mut dacl: *mut ACL = std::ptr::null_mut();
+            let mut sd = std::ptr::null_mut();
+            let wide = crate::win::Wide::new(&path.to_string_lossy());
+            let rc = GetNamedSecurityInfoW(
+                wide.pcwstr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut sd,
+            );
+            assert_eq!(rc, ERROR_SUCCESS, "GetNamedSecurityInfoW rc={}", rc);
+            let mut count = 0u32;
+            let mut mask = 0u32;
+            loop {
+                let mut ace: *mut std::ffi::c_void = std::ptr::null_mut();
+                if GetAce(dacl, count, &mut ace) == 0 {
+                    break;
+                }
+                if count == 0 {
+                    mask = (*(ace as *const ACCESS_ALLOWED_ACE)).Mask;
+                }
+                count += 1;
+            }
+            LocalFree(sd);
+            (count, mask)
+        }
+    }
+
+    #[test]
+    fn temp_password_is_owner_only_in_localappdata() {
+        let t = write_temp_password("secret").unwrap();
+        let path = t.path.clone();
+        assert!(path.exists());
+        // `%LOCALAPPDATA%\Temp` に作られる
+        if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+            let expected = std::path::PathBuf::from(base).join("Temp");
+            assert_eq!(path.parent().unwrap(), expected.as_path());
+        }
+        // DACL は 1 ACE のみ、フルアクセス（= 所有者だけ）
+        let (count, mask) = ace_count_and_mask(&path);
+        assert_eq!(count, 1, "DACL should have exactly one ACE");
+        assert_eq!(mask, 0x1F01_FF, "ACE should be FILE_ALL_ACCESS");
+        // drop で残骸を消す
+        drop(t);
+        assert!(!path.exists(), "temp file must be removed on drop");
     }
 }
