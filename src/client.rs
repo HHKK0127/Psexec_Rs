@@ -22,6 +22,13 @@ static CTRL_HANDLE: AtomicIsize = AtomicIsize::new(0);
 /// Ctrl-C を受けた。複数ホストの残りを打ち切るために使う。
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
+/// 並列実行でホストごとの出力を溜める（混在を防ぐため完了時に一括で出す）。
+#[derive(Default)]
+struct Capture {
+    out: Vec<u8>,
+    err: Vec<u8>,
+}
+
 fn rand_suffix() -> String {
     format!("{:08x}", rand::random::<u32>())
 }
@@ -164,26 +171,96 @@ pub fn run(opts: &RunOptions) -> i32 {
     };
 
     let mut code = 0;
-    for host in &hosts {
-        if INTERRUPTED.load(Ordering::Relaxed) {
-            eprintln!("[!] Ctrl-C: 残りのホストをスキップします");
-            break;
-        }
-        let host = host.trim_start_matches('\\');
-        println!("=== {} ===", host);
-        match run_host(opts, host, &local_exe, password.as_ref().map(|z| z.as_str())) {
-            Ok(c) => {
-                if c != 0 {
-                    code = c;
-                }
+    if opts.parallel > 1 && hosts.len() > 1 {
+        code = run_parallel(opts, &hosts, &local_exe, password.as_ref().map(|z| z.as_str()), opts.parallel);
+    } else {
+        for host in &hosts {
+            if INTERRUPTED.load(Ordering::Relaxed) {
+                eprintln!("[!] Ctrl-C: 残りのホストをスキップします");
+                break;
             }
-            Err(e) => {
-                eprintln!("[!] {}: {}", host, e);
-                code = e.code();
+            let host = host.trim_start_matches('\\');
+            println!("=== {} ===", host);
+            match run_host(opts, host, &local_exe, password.as_ref().map(|z| z.as_str()), false) {
+                Ok((c, _cap)) => {
+                    if c != 0 {
+                        code = c;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[!] {}: {}", host, e);
+                    code = e.code();
+                }
             }
         }
     }
     code
+}
+
+/// 完了したホストのブロックを一括で書く（行単位で混ぜない）。
+fn print_block(host: &str, cap: &Capture) {
+    use std::io::Write;
+    let mut so = std::io::stdout();
+    let _ = writeln!(so, "=== {} ===", host);
+    let _ = so.write_all(&cap.out);
+    let _ = so.flush();
+    let mut se = std::io::stderr();
+    let _ = se.write_all(&cap.err);
+    let _ = se.flush();
+}
+
+/// `--parallel N`: ホストごとに独立スレッドで実行し、完了順にブロックを出す。
+/// 終了コードはホスト順で最初の非 0。Ctrl-C で新規投入を止める。
+fn run_parallel(
+    opts: &RunOptions,
+    hosts: &[String],
+    local_exe: &PathBuf,
+    password: Option<&str>,
+    n: u32,
+) -> i32 {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Mutex;
+
+    let next = AtomicUsize::new(0);
+    let print_lock = Mutex::new(());
+    let codes: Mutex<Vec<Option<i32>>> = Mutex::new(vec![None; hosts.len()]);
+    let n = (n as usize).max(1);
+
+    std::thread::scope(|scope| {
+        for _ in 0..n {
+            scope.spawn(|| loop {
+                if INTERRUPTED.load(Ordering::Relaxed) {
+                    break;
+                }
+                let i = next.fetch_add(1, Ordering::SeqCst);
+                if i >= hosts.len() {
+                    break;
+                }
+                let host = hosts[i].trim_start_matches('\\').to_string();
+                let (c, cap) = match run_host(opts, &host, local_exe, password, true) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let mut cap = Capture::default();
+                        cap.err = format!("[!] {}: {}\n", host, e).into_bytes();
+                        (e.code(), cap)
+                    }
+                };
+                {
+                    let _g = print_lock.lock().unwrap();
+                    print_block(&host, &cap);
+                }
+                codes.lock().unwrap()[i] = Some(c);
+            });
+        }
+    });
+
+    let codes = codes.into_inner().unwrap();
+    for c in codes.into_iter().flatten() {
+        if c != 0 {
+            return c;
+        }
+    }
+    0
 }
 
 /// `--dry-run`: 接続・サービス作成・コピーを行わず、解決結果だけを stdout に出す。
@@ -554,7 +631,8 @@ fn relay(
     stderr: HANDLE,
     mode: crate::encoding::EncMode,
     oem_cp: u32,
-) -> i32 {
+    capture: bool,
+) -> (i32, Capture) {
     // HANDLE は Send でないため isize に落としてスレッドへ渡す。
     let in_h = win::std_handle(STD_INPUT_HANDLE) as isize;
     let out_h = win::std_handle(STD_OUTPUT_HANDLE) as isize;
@@ -578,12 +656,14 @@ fn relay(
             }
         }
     });
-    let t_out = std::thread::spawn(move || {
+    // capture 中はコンソールへ書かず、変換結果を溜めて返す（ホスト間で混ぜない）。
+    let t_out = std::thread::spawn(move || -> Vec<u8> {
         let stdout = stdout_v as HANDLE;
         let out_h = out_h as HANDLE;
         let mut buf = [0u8; 8192];
         let mut dec = crate::encoding::Decoder::new(mode, oem_cp);
         let mut conv = Vec::new();
+        let mut captured = Vec::new();
         loop {
             match pipes::read_raw(stdout, &mut buf) {
                 Ok(0) | Err(_) => break,
@@ -591,7 +671,11 @@ fn relay(
                     conv.clear();
                     dec.push(&buf[..n], &mut conv);
                     if !conv.is_empty() {
-                        let _ = pipes::write_raw(out_h, &conv);
+                        if capture {
+                            captured.extend_from_slice(&conv);
+                        } else {
+                            let _ = pipes::write_raw(out_h, &conv);
+                        }
                     }
                 }
             }
@@ -599,15 +683,21 @@ fn relay(
         conv.clear();
         dec.finish(&mut conv);
         if !conv.is_empty() {
-            let _ = pipes::write_raw(out_h, &conv);
+            if capture {
+                captured.extend_from_slice(&conv);
+            } else {
+                let _ = pipes::write_raw(out_h, &conv);
+            }
         }
+        captured
     });
-    let t_err = std::thread::spawn(move || {
+    let t_err = std::thread::spawn(move || -> Vec<u8> {
         let stderr = stderr_v as HANDLE;
         let err_h = err_h as HANDLE;
         let mut buf = [0u8; 8192];
         let mut dec = crate::encoding::Decoder::new(mode, oem_cp);
         let mut conv = Vec::new();
+        let mut captured = Vec::new();
         loop {
             match pipes::read_raw(stderr, &mut buf) {
                 Ok(0) | Err(_) => break,
@@ -615,7 +705,11 @@ fn relay(
                     conv.clear();
                     dec.push(&buf[..n], &mut conv);
                     if !conv.is_empty() {
-                        let _ = pipes::write_raw(err_h, &conv);
+                        if capture {
+                            captured.extend_from_slice(&conv);
+                        } else {
+                            let _ = pipes::write_raw(err_h, &conv);
+                        }
                     }
                 }
             }
@@ -623,11 +717,23 @@ fn relay(
         conv.clear();
         dec.finish(&mut conv);
         if !conv.is_empty() {
-            let _ = pipes::write_raw(err_h, &conv);
+            if capture {
+                captured.extend_from_slice(&conv);
+            } else {
+                let _ = pipes::write_raw(err_h, &conv);
+            }
         }
+        captured
     });
 
+    let mut ctrl_err: Vec<u8> = Vec::new();
+    let mut sent_stop = false;
     let code = loop {
+        // Ctrl-C が来たら、この中継の子にも STOP を送る（並列でも各ホストが止まる）。
+        if INTERRUPTED.load(Ordering::Relaxed) && !sent_stop {
+            let _ = pipes::write_msg(control, &RemMsg::new(MSGID_STOP, 0));
+            sent_stop = true;
+        }
         // ブロッキング ReadFile を保留すると on_ctrl の WriteFile が失敗するため、
         // 可用バイトを確認してから読む。
         match pipes::peek_available(control) {
@@ -646,11 +752,21 @@ fn relay(
             Ok(m) if m.msg_id == MSGID_FAILED => {
                 let mut r = m.reader();
                 let code = r.u32().unwrap_or(0) as i32;
-                eprintln!("[!] {}", r.str().unwrap_or_default());
+                let text = r.str().unwrap_or_default();
+                if capture {
+                    ctrl_err.extend_from_slice(format!("[!] {}\n", text).as_bytes());
+                } else {
+                    eprintln!("[!] {}", text);
+                }
                 break code;
             }
             Ok(m) if m.msg_id == MSGID_WARNING => {
-                eprintln!("[!] {}", m.reader().str().unwrap_or_default());
+                let text = m.reader().str().unwrap_or_default();
+                if capture {
+                    ctrl_err.extend_from_slice(format!("[!] {}\n", text).as_bytes());
+                } else {
+                    eprintln!("[!] {}", text);
+                }
                 continue;
             }
             Ok(_) => continue,
@@ -662,9 +778,14 @@ fn relay(
     }
     // stdin 中継はコンソール入力待ちでブロックし得るため join しない（プロセス終了で消える）。
     drop(t_in);
-    let _ = t_out.join();
-    let _ = t_err.join();
-    code
+    let out_buf = t_out.join().unwrap_or_default();
+    let err_buf = t_err.join().unwrap_or_default();
+    let mut cap = Capture { out: out_buf, err: err_buf };
+    if !ctrl_err.is_empty() {
+        ctrl_err.extend_from_slice(&cap.err);
+        cap.err = ctrl_err;
+    }
+    (code, cap)
 }
 
 /// 切り離し起動の STARTED を待つ。戻り値は `(終了コード, OEM コードページ)`。
@@ -750,7 +871,20 @@ fn run_host(
     host: &str,
     local_exe: &PathBuf,
     password: Option<&str>,
-) -> Result<i32> {
+    capture: bool,
+) -> Result<(i32, Capture)> {
+    // capture 中は run_host 自身のメッセージも溜める（ホスト間で混ぜない）。
+    let mut log: Vec<u8> = Vec::new();
+    macro_rules! hlog {
+        ($($arg:tt)*) => {
+            if capture {
+                log.extend_from_slice(format!($($arg)*).as_bytes());
+                log.push(b'\n');
+            } else {
+                eprintln!($($arg)*);
+            }
+        };
+    }
     let mut tr = Trace::new();
     let mut settings = opts.settings.clone();
     let suffix = rand_suffix();
@@ -794,7 +928,7 @@ fn run_host(
             session.copy_app(&local, &remote_name, opts.copy_force, opts.copy_version)?;
         tr.mark(if copied { "copy-app-hash" } else { "copy-app-size" });
         settings.app = path;
-        eprintln!(
+        hlog!(
             "[+] -c: {} -> {} ({})",
             src,
             settings.app,
@@ -887,11 +1021,13 @@ fn run_host(
             pipes::close(h);
         }
         // 起動を確認できなかったので、クライアントが後始末する
-        eprintln!("[!] 起動を確認できませんでした（exit={}）", started);
+        hlog!("[!] 起動を確認できませんでした（exit={}）", started);
         guard.detach = false;
         drop(guard);
         drop(session);
-        return Ok(started);
+        let mut cap = Capture::default();
+        cap.err = log;
+        return Ok((started, cap));
     }
 
     if detach {
@@ -902,11 +1038,13 @@ fn run_host(
         }
         drop(guard);
         drop(session);
-        return Ok(0);
+        let mut cap = Capture::default();
+        cap.err = log;
+        return Ok((0, cap));
     }
 
     // stdout / stderr は別々に符号化を判定する（サービスの OEM CP は補助）。
-    let code = relay(control, stdin, stdout, stderr, opts.encoding, oem_cp);
+    let (code, mut cap) = relay(control, stdin, stdout, stderr, opts.encoding, oem_cp, capture);
     tr.total("relay");
 
     for h in [control, stdin, stdout, stderr] {
@@ -915,9 +1053,15 @@ fn run_host(
     }
     drop(guard);
     drop(session);
+    // run_host 自身のメッセージを子の stderr の前に置く。
+    if !log.is_empty() {
+        let mut merged = log;
+        merged.extend_from_slice(&cap.err);
+        cap.err = merged;
+    }
     // Ctrl-C で止めた場合は子の終了コードではなく -11 を返す。
     if INTERRUPTED.load(Ordering::Relaxed) {
-        return Ok(crate::error::EXIT_INTERRUPTED);
+        return Ok((crate::error::EXIT_INTERRUPTED, cap));
     }
-    Ok(code)
+    Ok((code, cap))
 }

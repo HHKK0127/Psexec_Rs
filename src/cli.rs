@@ -61,6 +61,7 @@ pub struct CliArgs {
     // Output encoding (client-side)
     pub encoding: EncMode,                  // --encoding auto|utf8|cp932|raw
     pub dry_run: bool,                      // --dry-run
+    pub parallel: u32,                      // --parallel N
 
     // EULA acceptance
     pub accept_eula: bool,                  // -accepteula
@@ -136,6 +137,7 @@ impl CliArgs {
             elevate: false,
             encoding: EncMode::Auto,
             dry_run: false,
+            parallel: 1,
             accept_eula: false,
             remote_paexec_path: None,
             service_name: None,
@@ -211,6 +213,22 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
 
             "--dry-run" | "-dry-run" | "-whatif" => {
                 cli.dry_run = true;
+            }
+
+            "--parallel" | "-parallel" => {
+                if i + 1 >= args.len() {
+                    return Err(format!("{} requires a value", arg));
+                }
+                i += 1;
+                match args[i].parse::<u32>() {
+                    Ok(n) if n >= 1 => cli.parallel = n,
+                    _ => {
+                        return Err(format!(
+                            "--parallel: invalid value '{}' (1..=16)",
+                            args[i]
+                        ))
+                    }
+                }
             }
 
             "--encoding" | "-encoding" => {
@@ -543,6 +561,8 @@ pub struct RunOptions {
     pub encoding: EncMode,
     /// `--dry-run`: 接続せず解決結果だけ出す。
     pub dry_run: bool,
+    /// `--parallel N`: 同時実行するホスト数（1〜16）。
+    pub parallel: u32,
     pub warnings: Vec<String>,
 }
 
@@ -615,6 +635,13 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
     }
     if cli.background {
         w.push("-background: 未実装".to_string());
+    }
+
+    // --parallel は 16 でクランプする。
+    let mut parallel = cli.parallel;
+    if parallel > 16 {
+        w.push(format!("--parallel: {} は上限の 16 にクランプします", parallel));
+        parallel = 16;
     }
     if cli.console && !cli.interactive {
         w.push(
@@ -690,6 +717,7 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
         use_system_account: cli.use_system_account,
         encoding: cli.encoding,
         dry_run: cli.dry_run,
+        parallel,
         warnings: w,
     }
 }
@@ -735,6 +763,7 @@ pub fn print_help() {
     println!("  --profile name           Password from Credential Manager (psexec_rs/<name>, requires -u)");
     println!("  --encoding mode          Output encoding: auto|utf8|cp932|sjis|raw (default auto)");
     println!("  --dry-run                Resolve and print the plan without connecting");
+    println!("  --parallel N             Run up to N hosts concurrently (1..=16, default 1)");
     println!("  -ntlm                    Use NTLM authentication");
     println!("  -k / -kerberos           Use Kerberos authentication");
     println!();

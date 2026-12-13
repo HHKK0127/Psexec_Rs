@@ -176,7 +176,8 @@ fn tool_defs() -> Value {
                     "user": {"type": "string"},
                     "password": {"type": "string"},
                     "encoding": {"type": "string", "enum": ["auto", "utf8", "cp932", "sjis", "raw"]},
-                    "dry_run": {"type": "boolean", "description": "Resolve and print the plan without connecting"}
+                    "dry_run": {"type": "boolean", "description": "Resolve and print the plan without connecting"},
+                    "parallel": {"type": "number", "description": "Run up to N hosts concurrently (1..=16)"}
                 },
                 "required": ["host", "command"]
             }
@@ -290,6 +291,10 @@ fn build_argv(args: &Value, timeout: u64, password_path: Option<&str>) -> Vec<St
     }
     if args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false) {
         argv.push("--dry-run".into());
+    }
+    if let Some(n) = args.get("parallel").and_then(|v| v.as_u64()) {
+        argv.push("--parallel".into());
+        argv.push(n.to_string());
     }
     if let Some(c) = args.get("copy") {
         if let Some(path) = c.get("path").and_then(|v| v.as_str()) {
