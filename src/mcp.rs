@@ -237,11 +237,11 @@ fn tool_list_hosts(id: Value) -> Value {
 
 /// `execute`: サンドボックスで JavaScript を実行する（Code Mode）。
 ///
-/// v0.4.0-1 は骨格。エンジンへスクリプトを渡し、最後の式とログを返すだけ。
-/// `psexec.*` の公開は v0.4.0-2 以降で足す。
+/// スクリプトから見えるのは `psexec.run` と `console.log` だけ。`psexec.run` は
+/// 子プロセスを起動せず `run_host` を直接呼ぶ（二重プロセスを作らない）。
 fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
     let script = args.get("script").and_then(|v| v.as_str()).unwrap_or("");
-    // 非昇格なら子を起動できないので、`psexec_run` と同じくここで止める。
+    // 昇格チェックは入口で 1 回だけ。非昇格なら `psexec_run` と同じくここで止める。
     if !ctx.elevated {
         return ok(id, tool_err_text(ELEVATION_MSG));
     }
@@ -259,13 +259,18 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
         ..crate::jsengine::Limits::default()
     };
 
+    let api = std::rc::Rc::new(McpApi {
+        allow: ctx.allow.clone(),
+        results: std::cell::RefCell::new(Vec::new()),
+    });
     let start = std::time::Instant::now();
-    match crate::jsengine::run(script, &limits) {
+    match crate::jsengine::run(script, &limits, api.clone()) {
         Ok(o) => {
+            let results = api.results.borrow().clone();
             let body = json!({
                 "return": o.value,
                 "logs": o.logs,
-                "results": [],
+                "results": results,
                 "elapsedMs": start.elapsed().as_millis() as u64,
                 "truncated": false
             });
@@ -273,6 +278,78 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
             ok(id, json!({"content": [{"type": "text", "text": text}]}))
         }
         Err(e) => ok(id, tool_err_text(&format!("{}", e))),
+    }
+}
+
+/// `execute` の中の `psexec.*` の実体。`psexec.run` の結果を `results` に溜める。
+struct McpApi {
+    allow: Option<Vec<String>>,
+    results: std::cell::RefCell<Vec<Value>>,
+}
+
+impl crate::jsengine::PsexecApi for McpApi {
+    fn run(&self, opts: &Value) -> Value {
+        let r = run_json(opts, &self.allow);
+        self.results.borrow_mut().push(r.clone());
+        r
+    }
+}
+
+/// `psexec.run` の実体。`{ok, exitCode, stdout, stderr, durationMs, host}` を返す。
+/// 失敗も例外にせず `{ok:false, error}` で返す（`mustRun` だけが throw する）。
+fn run_json(opts: &Value, allow: &Option<Vec<String>>) -> Value {
+    let host = opts.get("host").and_then(|v| v.as_str()).unwrap_or("");
+    if host.is_empty() {
+        return json!({"ok": false, "error": "host is required"});
+    }
+    if !host_allowed(host, allow) {
+        return json!({
+            "ok": false, "host": host,
+            "error": format!("host '{}' is not allowed (--allow-host)", host)
+        });
+    }
+
+    let mut timeout = opts.get("timeout_sec").and_then(|v| v.as_u64()).unwrap_or(300);
+    if timeout == 0 {
+        timeout = 300;
+    }
+    if timeout > 3600 {
+        timeout = 3600;
+    }
+
+    // password 直指定時のみ一時ファイルへ書き `-p@d` で渡す（argv に載せない）。
+    let tmp_password = match opts.get("password").and_then(|v| v.as_str()) {
+        Some(pw) => match write_temp_password(pw) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                return json!({"ok": false, "host": host, "error": format!("一時ファイルを作成できません: {}", e)})
+            }
+        },
+        None => None,
+    };
+    let tmp_path = tmp_password.as_ref().map(|t| t.path_str());
+
+    // MCP の引数を CLI の argv に落とし、既存のパーサで RunOptions にする
+    // （`build_argv` を再利用するので `-c` の SHA-256 使い回しや sweep がそのまま効く）。
+    let argv = build_argv(opts, timeout, tmp_path.as_deref());
+    let cli = match crate::cli::parse_command_line_args(&argv) {
+        Ok(c) => c,
+        Err(e) => return json!({"ok": false, "host": host, "error": e}),
+    };
+    let run_opts = crate::cli::to_run_options(cli);
+    match crate::client::run_host_captured(&run_opts, host) {
+        Ok(r) => json!({
+            "host": host,
+            "exitCode": r.exit_code,
+            "stdout": r.stdout,
+            "stderr": r.stderr,
+            "durationMs": r.duration_ms,
+            "ok": r.exit_code == 0
+        }),
+        Err(e) => json!({
+            "ok": false, "host": host,
+            "error": e.to_string(), "exitCode": e.code()
+        }),
     }
 }
 

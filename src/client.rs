@@ -243,6 +243,7 @@ pub fn run(opts: &RunOptions) -> i32 {
                 password.as_ref().map(|z| z.as_str()),
                 copy_hash,
                 false,
+                true,
             ) {
                 Ok((c, _cap)) => {
                     if c != 0 {
@@ -257,6 +258,63 @@ pub fn run(opts: &RunOptions) -> i32 {
         }
     }
     code
+}
+
+/// Code Mode（`execute` の `psexec.run`）用: 1 ホストを実行し、出力を捕捉して返す。
+///
+/// `run()` と違い子プロセスを起動せず `run_host` を直接呼ぶ（二重プロセスを作らない）。
+/// 出力は `Capture`（MCP の stdout を汚さない）。パスワードは**プロンプトしない**。
+pub(crate) struct HostRun {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub duration_ms: u128,
+}
+
+pub(crate) fn run_host_captured(opts: &RunOptions, host: &str) -> Result<HostRun> {
+    // プロンプトを出さない。`-u` があるのにパスワード源が無ければエラーにする。
+    if opts.user.is_some()
+        && opts.profile.is_none()
+        && opts.password.is_none()
+        && opts.password_file.is_none()
+        && std::env::var_os(crate::consts::PSEXEC_RS_PASSWORD).is_none()
+    {
+        return Err(PsexecRsError::Args(
+            "password required: pass `password` or `profile`".into(),
+        ));
+    }
+    let password = resolve_password(opts)?;
+    let local_exe = win::module_path()?;
+    // `-c` のローカル SHA-256 は 1 回だけ計算して使い回す（`run()` と同じ）。
+    let copy_hash: Option<[u8; 32]> = if opts.settings.copy_files.is_empty() {
+        None
+    } else {
+        let src = opts
+            .copy_source
+            .clone()
+            .unwrap_or_else(|| opts.settings.app.clone());
+        std::path::Path::new(&src)
+            .canonicalize()
+            .ok()
+            .and_then(|p| crate::share::sha256_file(&p).ok())
+    };
+    let start = std::time::Instant::now();
+    let (exit_code, cap) = run_host(
+        opts,
+        host.trim_start_matches('\\'),
+        &local_exe,
+        password.as_ref().map(|z| z.as_str()),
+        copy_hash,
+        true,
+        // in-process: MCP の STDIN は JSON-RPC なので中継しない。
+        false,
+    )?;
+    Ok(HostRun {
+        exit_code,
+        stdout: String::from_utf8_lossy(&cap.out).into_owned(),
+        stderr: String::from_utf8_lossy(&cap.err).into_owned(),
+        duration_ms: start.elapsed().as_millis(),
+    })
 }
 
 /// 完了したホストのブロックを一括で書く（行単位で混ぜない）。
@@ -300,7 +358,7 @@ fn run_parallel(
                     break;
                 }
                 let host = hosts[i].trim_start_matches('\\').to_string();
-                let (c, cap) = match run_host(opts, &host, local_exe, password, copy_hash, true) {
+                let (c, cap) = match run_host(opts, &host, local_exe, password, copy_hash, true, true) {
                     Ok(v) => v,
                     Err(e) => {
                         let mut cap = Capture::default();
@@ -707,6 +765,7 @@ fn relay(
     mode: crate::encoding::EncMode,
     oem_cp: u32,
     capture: bool,
+    forward_stdin: bool,
 ) -> (i32, Capture) {
     // HANDLE は Send でないため isize に落としてスレッドへ渡す。
     let in_h = win::std_handle(STD_INPUT_HANDLE) as isize;
@@ -716,21 +775,27 @@ fn relay(
     let stdout_v = stdout as isize;
     let stderr_v = stderr as isize;
 
-    let t_in = std::thread::spawn(move || {
-        let in_h = in_h as HANDLE;
-        let stdin = stdin_v as HANDLE;
-        let mut buf = [0u8; 4096];
-        loop {
-            match pipes::read_raw(in_h, &mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if pipes::write_raw(stdin, &buf[..n]).is_err() {
-                        break;
+    // MCP の in-process 実行では STDIN が JSON-RPC チャネルなので中継しない
+    // （読むとプロトコルを奪う）。CLI 実行のときだけ中継する。
+    let t_in = if forward_stdin {
+        Some(std::thread::spawn(move || {
+            let in_h = in_h as HANDLE;
+            let stdin = stdin_v as HANDLE;
+            let mut buf = [0u8; 4096];
+            loop {
+                match pipes::read_raw(in_h, &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if pipes::write_raw(stdin, &buf[..n]).is_err() {
+                            break;
+                        }
                     }
                 }
             }
-        }
-    });
+        }))
+    } else {
+        None
+    };
     // capture 中はコンソールへ書かず、変換結果を溜めて返す（ホスト間で混ぜない）。
     let t_out = std::thread::spawn(move || -> Vec<u8> {
         let stdout = stdout_v as HANDLE;
@@ -958,6 +1023,7 @@ fn run_host(
     password: Option<&str>,
     copy_hash: Option<[u8; 32]>,
     capture: bool,
+    forward_stdin: bool,
 ) -> Result<(i32, Capture)> {
     // capture 中は run_host 自身のメッセージも溜める（ホスト間で混ぜない）。
     let mut log: Vec<u8> = Vec::new();
@@ -1133,7 +1199,7 @@ fn run_host(
     }
 
     // stdout / stderr は別々に符号化を判定する（サービスの OEM CP は補助）。
-    let (code, mut cap) = relay(control, stdin, stdout, stderr, opts.encoding, oem_cp, capture);
+    let (code, mut cap) = relay(control, stdin, stdout, stderr, opts.encoding, oem_cp, capture, forward_stdin);
     tr.total("relay");
 
     // 0xC0000142 = STATUS_DLL_INIT_FAILED。deny-only トークンがデスクトップに
