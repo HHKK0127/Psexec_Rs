@@ -189,6 +189,53 @@ if (-not $isAdmin) {
 }
 Stop-Mcp $script:Proc
 
+# execute limits: a server with small limits. Every case must keep the process alive.
+Write-Host "=== MCP execute limits ===" -ForegroundColor Cyan
+$script:Proc = Start-Mcp -ExtraArgs @(
+    '--mcp-time-limit', '500', '--mcp-mem-limit', '8388608', '--mcp-stack-size', '262144',
+    '--mcp-max-code', '4096', '--mcp-max-body', '64', '--mcp-max-logs', '5', '--mcp-max-log-bytes', '100'
+)
+function Exec-Call([string]$label, [string]$script, [int]$id) {
+    $a = @{ script = $script } | ConvertTo-Json -Compress -Depth 6
+    Exchange $label ('{"jsonrpc":"2.0","id":' + $id + ',"method":"tools/call","params":{"name":"execute","arguments":' + $a + '}}') $id 30000
+}
+function Exec-ErrCode([string]$label, [string]$script, [int]$id) {
+    $r = Exec-Call $label $script $id
+    if ($null -eq $r -or $r.result.isError -ne $true) { return $null }
+    return ($r.result.content[0].text | ConvertFrom-Json).code
+}
+$c = Exec-ErrCode 'limit-timeout' 'while(true){}' 20
+if ($c -eq 'timeout') { Ok 'execute timeout -> code=timeout' } else { Bad "execute timeout -> code=$c" }
+$c = Exec-ErrCode 'limit-stack' 'function f(){f()} f()' 21
+if ($c -eq 'stack') { Ok 'execute stack -> code=stack' } else { Bad "execute stack -> code=$c" }
+$c = Exec-ErrCode 'limit-oom' 'let a=[]; while(true) a.push(new Array(100000))' 22
+if ($c -eq 'oom') { Ok 'execute oom -> code=oom' } else { Bad "execute oom -> code=$c" }
+$big = ('1+' * 5000) + '1'
+$c = Exec-ErrCode 'limit-too-large' $big 23
+if ($c -eq 'too_large') { Ok 'execute too_large -> code=too_large' } else { Bad "execute too_large -> code=$c" }
+# logs truncation
+$r = Exec-Call 'limit-logs' 'for(let i=0;i<20;i++) console.log("x"+i); 1' 24
+if ($null -ne $r -and $r.result.isError -ne $true) {
+    $b = $r.result.content[0].text | ConvertFrom-Json
+    if ($b.logs_truncated -eq $true -and $b.logs_dropped -gt 0 -and $b.logs.Count -le 5) {
+        Ok "execute logs_truncated (kept=$($b.logs.Count) dropped=$($b.logs_dropped))"
+    } else { Bad "execute logs: truncated=$($b.logs_truncated) dropped=$($b.logs_dropped)" }
+} else { Bad 'execute logs: unexpected response' }
+# result truncation
+$r = Exec-Call 'limit-result' '"a".repeat(1000)' 25
+if ($null -ne $r -and $r.result.isError -ne $true) {
+    $b = $r.result.content[0].text | ConvertFrom-Json
+    if ($b.result_truncated -eq $true) { Ok 'execute result_truncated' }
+    else { Bad "execute result_truncated=$($b.result_truncated)" }
+} else { Bad 'execute result: unexpected response' }
+# after all the errors, a normal script still works and the process is alive
+$r = Exec-Call 'limit-recover' '1 + 1' 26
+if ($null -ne $r -and $r.result.isError -ne $true -and (($r.result.content[0].text | ConvertFrom-Json).return -eq 2)) {
+    Ok 'execute recovers after errors'
+} else { Bad 'execute recovers after errors' }
+if (-not $script:Proc.HasExited) { Ok 'execute limits: process alive' } else { Bad 'execute limits: process died' }
+Stop-Mcp $script:Proc
+
 # --allow-host guard: a disallowed host is rejected before any SMB work (safe in -NoExec)
 Write-Host "=== MCP allow-host guard ===" -ForegroundColor Cyan
 $script:Proc = Start-Mcp -ExtraArgs @('--allow-host', 'other*')

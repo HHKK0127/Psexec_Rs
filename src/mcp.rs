@@ -21,6 +21,8 @@ struct Ctx {
     elevated: bool,
     /// stdin が閉じられた（クライアント切断）。実行中の子を止めるために見る。
     eof: Arc<AtomicBool>,
+    /// Code Mode（`execute`）の実行上限。`--mcp-*` で上書きする。
+    limits: crate::jsengine::Limits,
 }
 
 /// `psexec_rs mcp [--allow-host <glob>...]`。
@@ -47,10 +49,18 @@ pub fn main(args: &[String]) -> i32 {
         });
     }
 
+    let limits = match parse_limits(args) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("[mcp] {}", e);
+            return 2;
+        }
+    };
     let ctx = Ctx {
         allow: parse_allow_hosts(args),
         elevated: crate::win::is_admin(),
         eof,
+        limits,
     };
     if !ctx.elevated {
         eprintln!("{}", ELEVATION_MSG);
@@ -86,6 +96,38 @@ fn parse_allow_hosts(args: &[String]) -> Option<Vec<String>> {
     } else {
         Some(out)
     }
+}
+
+/// `--mcp-*` を読む。型不正は起動失敗にする（`0` は「無制限」の意味で許可）。
+fn parse_limits(args: &[String]) -> Result<crate::jsengine::Limits, String> {
+    let mut l = crate::jsengine::Limits::default();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a.starts_with("--mcp-") {
+            let v = args
+                .get(i + 1)
+                .ok_or_else(|| format!("{} requires a value", a))?;
+            let n: u64 = v
+                .parse()
+                .map_err(|_| format!("{}: invalid number: {}", a, v))?;
+            match a {
+                "--mcp-time-limit" => l.time_ms = n,
+                "--mcp-mem-limit" => l.memory_bytes = n as usize,
+                "--mcp-stack-size" => l.stack_bytes = n as usize,
+                "--mcp-max-logs" => l.max_logs = n as usize,
+                "--mcp-max-log-bytes" => l.max_log_bytes = n as usize,
+                "--mcp-max-logs-total" => l.max_logs_total = n as usize,
+                "--mcp-max-body" => l.max_body = n as usize,
+                "--mcp-max-code" => l.max_code = n as usize,
+                other => return Err(format!("unknown option: {}", other)),
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(l)
 }
 
 fn handle(line: &str, ctx: &Ctx) -> Option<Value> {
@@ -246,18 +288,11 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
         return ok(id, tool_err_text(ELEVATION_MSG));
     }
 
-    // スクリプト全体の上限（既定 600、上限 3600）。
-    let mut time_sec = args.get("timeout_sec").and_then(|v| v.as_u64()).unwrap_or(600);
-    if time_sec == 0 {
-        time_sec = 600;
+    // 時間上限: `execute.timeout_sec` があればそれ（1〜3600 秒）、無ければ `--mcp-time-limit`。
+    let mut limits = ctx.limits;
+    if let Some(sec) = args.get("timeout_sec").and_then(|v| v.as_u64()) {
+        limits.time_ms = sec.clamp(1, 3600) * 1000;
     }
-    if time_sec > 3600 {
-        time_sec = 3600;
-    }
-    let limits = crate::jsengine::Limits {
-        time_ms: time_sec * 1000,
-        ..crate::jsengine::Limits::default()
-    };
 
     let api = std::rc::Rc::new(McpApi {
         allow: ctx.allow.clone(),
@@ -272,14 +307,28 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
             let body = json!({
                 "return": o.value,
                 "logs": o.logs,
+                "logs_truncated": o.logs_truncated,
+                "logs_dropped": o.logs_dropped,
                 "results": results,
                 "elapsedMs": start.elapsed().as_millis() as u64,
-                "truncated": false
+                "truncated": false,
+                "result_truncated": o.result_truncated
             });
             let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
             ok(id, json!({"content": [{"type": "text", "text": text}]}))
         }
-        Err(e) => ok(id, tool_err_text(&format!("{}", e))),
+        Err(e) => {
+            // 失敗は `{code, message}` の JSON で返す（`timeout` / `oom` / `stack` /
+            // `too_large` / `syntax` / `exception`）。プロセスは生き残る。
+            let body = json!({"code": e.code, "message": e.message});
+            ok(
+                id,
+                json!({
+                    "content": [{"type": "text", "text": body.to_string()}],
+                    "isError": true
+                }),
+            )
+        }
     }
 }
 
@@ -1171,6 +1220,7 @@ mod tests {
             allow: None,
             elevated: true,
             eof: Arc::new(AtomicBool::new(false)),
+            limits: crate::jsengine::Limits::default(),
         };
         let line = "\u{feff}{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}";
         let v = handle(line, &ctx).expect("response");

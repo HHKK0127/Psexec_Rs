@@ -118,6 +118,33 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
   許可外ホストはその要素だけ `{ok:false, error}` になります。
 - 同じ `execute` 内では列挙結果をキャッシュします（1 回だけ列挙）。
 
+#### 実行の上限
+
+`--mcp-*` で上書きできます（既定は「普通のスクリプトが通る」側）。起動時に検証し、型不正は起動失敗です。
+
+| フラグ | 既定 | 意味 |
+|---|---|---|
+| `--mcp-time-limit` | 30000 | JS の実行時間（ms）。JS 実行開始から測る |
+| `--mcp-mem-limit` | 67108864 | JS ヒープ（バイト）。`0` で無制限 |
+| `--mcp-stack-size` | 2097152 | スタック（バイト） |
+| `--mcp-max-logs` | 1000 | `console.*` の件数上限 |
+| `--mcp-max-log-bytes` | 4096 | 1 件の上限（超えたら `…`） |
+| `--mcp-max-logs-total` | 262144 | ログ合計バイト |
+| `--mcp-max-body` | 1048576 | 戻り値の上限 |
+| `--mcp-max-code` | 262144 | 入力スクリプトの上限 |
+
+暴走は**プロセスを殺さず** `isError` で返します。`content[0].text` は `{ "code", "message" }`:
+
+- `timeout` … 時間切れ
+- `oom` … メモリ上限
+- `stack` … 再帰の深さ
+- `too_large` … 入力が `--mcp-max-code` 超え
+- `syntax` / `exception` … 構文エラー / その他の例外
+
+成功時の本文には `logs`、`logs_truncated`、`logs_dropped`、`result_truncated` が入ります。
+`psexec.limits` に実効値（`Object.freeze`）を出すので、スクリプト側で分割できます。
+Runtime/Context は**リクエストごとに作り直す**ので、OOM 後も次の実行に影響しません。
+
 ## 結果の形式
 
 `psexec_run` は次のようなテキストを返します。
