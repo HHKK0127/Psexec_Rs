@@ -14,8 +14,8 @@ use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_OK, MSGID_SETTIN
 use crate::settings::Settings;
 use crate::win::Wide;
 
-/// `-i` のセッション ID を決める。明示指定が無ければアクティブセッション。
-/// 明示指定が存在しなければ -2、アクティブが無ければ -9。
+/// `-i` のセッション ID を決める。明示指定が無ければコンソールセッション。
+/// 明示指定が存在しなければ -2、コンソールセッションが無ければ -9。
 fn resolve_session(session_id: u32) -> Result<u32> {
     if session_id != u32::MAX {
         if !token::session_exists(session_id) {
@@ -26,8 +26,14 @@ fn resolve_session(session_id: u32) -> Result<u32> {
         }
         return Ok(session_id);
     }
-    token::active_session()
-        .ok_or_else(|| PsexecRsError::RemoteSpawn("ログオン中のユーザーがいない".into()))
+    // 既定はコンソールセッション（PsExec 互換）。RDP 接続中でもコンソールへ出す。
+    let console = token::active_console_session();
+    if console == u32::MAX {
+        return Err(PsexecRsError::RemoteSpawn(
+            "コンソールセッションがありません。-i <n> で指定してください".into(),
+        ));
+    }
+    Ok(console)
 }
 
 pub struct Session {

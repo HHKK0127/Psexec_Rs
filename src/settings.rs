@@ -9,7 +9,7 @@ pub struct Settings {
     pub priority_class: u32,
     pub affinity_mask: usize,
     /// 対話セッション ID。`u32::MAX` は「コンソールセッション」の番兵で、
-    /// M5 で `WTSGetActiveConsoleSessionId()` に読み替える。
+    /// `agent::token::active_console_session()` に読み替える。
     pub session_id: u32,
     pub interactive: bool,
     pub dont_wait: bool,

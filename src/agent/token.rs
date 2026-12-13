@@ -11,7 +11,8 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
 use windows_sys::Win32::System::RemoteDesktop::{
-    WTSEnumerateSessionsW, WTSFreeMemory, WTSQueryUserToken, WTS_SESSION_INFOW, WTSActive,
+    WTSEnumerateSessionsW, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQueryUserToken,
+    WTS_SESSION_INFOW,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
@@ -209,12 +210,10 @@ fn enumerate_sessions() -> Vec<(u32, i32)> {
     out
 }
 
-/// 最初のアクティブセッション ID。
-pub fn active_session() -> Option<u32> {
-    enumerate_sessions()
-        .into_iter()
-        .find(|(_, st)| *st == WTSActive)
-        .map(|(id, _)| id)
+/// 物理コンソールのセッション ID（`-i` の既定）。コンソールセッションが
+/// 無ければ `u32::MAX` を返す。
+pub fn active_console_session() -> u32 {
+    unsafe { WTSGetActiveConsoleSessionId() }
 }
 
 /// セッション ID が存在するか。
