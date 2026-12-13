@@ -1200,4 +1200,21 @@ mod tests {
             assert!(parse_command_line_args(&args).is_err(), "should reject {p}");
         }
     }
+
+    #[test]
+    fn test_parse_accepteula_ignored() {
+        // -accepteula は解析して無視する（app として扱わない）。2 回でも壊れない。
+        let args = vec![
+            "\\\\server".to_string(),
+            "-accepteula".to_string(),
+            "-accepteula".to_string(),
+            "cmd".to_string(),
+            "/c".to_string(),
+            "whoami".to_string(),
+        ];
+        let cli = parse_command_line_args(&args).unwrap();
+        assert!(cli.accept_eula);
+        assert_eq!(cli.app, "cmd");
+        assert_eq!(cli.app_args, vec!["/c", "whoami"]);
+    }
 }
