@@ -244,6 +244,7 @@ pub fn run(opts: &RunOptions) -> i32 {
                 copy_hash,
                 false,
                 true,
+                true,
             ) {
                 Ok((c, _cap)) => {
                     if c != 0 {
@@ -271,7 +272,7 @@ pub(crate) struct HostRun {
     pub duration_ms: u128,
 }
 
-pub(crate) fn run_host_captured(opts: &RunOptions, host: &str) -> Result<HostRun> {
+pub(crate) fn run_host_captured(opts: &RunOptions, host: &str, sweep: bool) -> Result<HostRun> {
     // プロンプトを出さない。`-u` があるのにパスワード源が無ければエラーにする。
     if opts.user.is_some()
         && opts.profile.is_none()
@@ -308,6 +309,7 @@ pub(crate) fn run_host_captured(opts: &RunOptions, host: &str) -> Result<HostRun
         true,
         // in-process: MCP の STDIN は JSON-RPC なので中継しない。
         false,
+        sweep,
     )?;
     Ok(HostRun {
         exit_code,
@@ -358,7 +360,7 @@ fn run_parallel(
                     break;
                 }
                 let host = hosts[i].trim_start_matches('\\').to_string();
-                let (c, cap) = match run_host(opts, &host, local_exe, password, copy_hash, true, true) {
+                let (c, cap) = match run_host(opts, &host, local_exe, password, copy_hash, true, true, true) {
                     Ok(v) => v,
                     Err(e) => {
                         let mut cap = Capture::default();
@@ -1024,6 +1026,9 @@ fn run_host(
     copy_hash: Option<[u8; 32]>,
     capture: bool,
     forward_stdin: bool,
+    // 残骸の掃除（古い転送ファイルと孤児サービス）をこのホストで行うか。
+    // `execute` から同じホストを複数回叩くときは 1 回にまとめる。
+    sweep: bool,
 ) -> Result<(i32, Capture)> {
     // capture 中は run_host 自身のメッセージも溜める（ホスト間で混ぜない）。
     let mut log: Vec<u8> = Vec::new();
@@ -1064,7 +1069,9 @@ fn run_host(
 
     // 1 時間より古い転送ファイルを掃除する。これから配置する分を巻き込まないよう、
     // コピーより前に実行する（コピーは元ファイルの mtime を引き継ぐため）。
-    sweep_old_files(host);
+    if sweep {
+        sweep_old_files(host);
+    }
     tr.mark("sweep");
 
     if !settings.copy_files.is_empty() {
@@ -1110,7 +1117,9 @@ fn run_host(
     tr.mark("scm");
 
     // 死んだ親 PID を持つ自ツールの残骸を先に掃除する。
-    scm::sweep_orphans(Some(host));
+    if sweep {
+        scm::sweep_orphans(Some(host));
+    }
     tr.mark("orphans");
 
     // -i はサービスを LocalSystem で動かす必要がある（WTSQueryUserToken のため）。

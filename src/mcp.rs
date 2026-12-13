@@ -262,6 +262,7 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
     let api = std::rc::Rc::new(McpApi {
         allow: ctx.allow.clone(),
         results: std::cell::RefCell::new(Vec::new()),
+        swept: std::cell::RefCell::new(std::collections::HashSet::new()),
     });
     let start = std::time::Instant::now();
     match crate::jsengine::run(script, &limits, api.clone()) {
@@ -285,19 +286,93 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
 struct McpApi {
     allow: Option<Vec<String>>,
     results: std::cell::RefCell<Vec<Value>>,
+    /// 残骸の掃除を済ませたホスト（1 スクリプトで 1 ホスト 1 回にまとめる）。
+    swept: std::cell::RefCell<std::collections::HashSet<String>>,
+}
+
+impl McpApi {
+    /// このホストで掃除を行うべきか（初回だけ true）。
+    fn need_sweep(&self, host: &str) -> bool {
+        self.swept.borrow_mut().insert(host.to_string())
+    }
 }
 
 impl crate::jsengine::PsexecApi for McpApi {
     fn run(&self, opts: &Value) -> Value {
-        let r = run_json(opts, &self.allow);
+        let host = opts.get("host").and_then(|v| v.as_str()).unwrap_or("");
+        let sweep = self.need_sweep(host);
+        let r = run_json(opts, &self.allow, sweep);
         self.results.borrow_mut().push(r.clone());
         r
     }
+
+    fn run_all(&self, hosts: &[String], opts: &Value) -> Vec<Value> {
+        let parallel = opts
+            .get("parallel")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1)
+            .clamp(1, 16) as usize;
+        // 掃除の有無は逐次で決める（1 ホスト 1 回）。
+        let jobs: Vec<(String, bool)> =
+            hosts.iter().map(|h| (h.clone(), self.need_sweep(h))).collect();
+        let results = if parallel > 1 && jobs.len() > 1 {
+            run_jobs_parallel(&self.allow, &jobs, opts, parallel)
+        } else {
+            jobs.iter()
+                .map(|(h, sweep)| run_json(&with_host(opts, h), &self.allow, *sweep))
+                .collect()
+        };
+        for r in &results {
+            self.results.borrow_mut().push(r.clone());
+        }
+        results
+    }
+}
+
+/// `opts` の `host` を差し替えたコピーを作る。
+fn with_host(opts: &Value, host: &str) -> Value {
+    let mut o = opts.clone();
+    if let Some(obj) = o.as_object_mut() {
+        obj.insert("host".to_string(), Value::String(host.to_string()));
+    }
+    o
+}
+
+/// `runAll` の並列実行。結果は**入力順**。
+fn run_jobs_parallel(
+    allow: &Option<Vec<String>>,
+    jobs: &[(String, bool)],
+    opts: &Value,
+    n: usize,
+) -> Vec<Value> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    let next = AtomicUsize::new(0);
+    let out: Mutex<Vec<Option<Value>>> = Mutex::new((0..jobs.len()).map(|_| None).collect());
+    std::thread::scope(|scope| {
+        for _ in 0..n.max(1) {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::SeqCst);
+                if i >= jobs.len() {
+                    break;
+                }
+                let (host, sweep) = &jobs[i];
+                let r = run_json(&with_host(opts, host), allow, *sweep);
+                out.lock().unwrap()[i] = Some(r);
+            });
+        }
+    });
+    out.into_inner()
+        .unwrap()
+        .into_iter()
+        .map(|v| v.unwrap_or(Value::Null))
+        .collect()
 }
 
 /// `psexec.run` の実体。`{ok, exitCode, stdout, stderr, durationMs, host}` を返す。
 /// 失敗も例外にせず `{ok:false, error}` で返す（`mustRun` だけが throw する）。
-fn run_json(opts: &Value, allow: &Option<Vec<String>>) -> Value {
+fn run_json(opts: &Value, allow: &Option<Vec<String>>, sweep: bool) -> Value {
     let host = opts.get("host").and_then(|v| v.as_str()).unwrap_or("");
     if host.is_empty() {
         return json!({"ok": false, "error": "host is required"});
@@ -337,7 +412,7 @@ fn run_json(opts: &Value, allow: &Option<Vec<String>>) -> Value {
         Err(e) => return json!({"ok": false, "host": host, "error": e}),
     };
     let run_opts = crate::cli::to_run_options(cli);
-    match crate::client::run_host_captured(&run_opts, host) {
+    match crate::client::run_host_captured(&run_opts, host, sweep) {
         Ok(r) => json!({
             "host": host,
             "exitCode": r.exit_code,

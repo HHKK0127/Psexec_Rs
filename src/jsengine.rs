@@ -20,6 +20,21 @@ pub trait PsexecApi {
     /// 戻り値はそのまま JS の値になる（`ok` / `exitCode` / `stdout` / `stderr` など）。
     fn run(&self, opts: &Value) -> Value;
 
+    /// `psexec.runAll(hosts, opts)`。結果は**入力順**。
+    /// 既定は逐次。並列にしたい実装は上書きする（`opts.parallel`）。
+    fn run_all(&self, hosts: &[String], opts: &Value) -> Vec<Value> {
+        hosts
+            .iter()
+            .map(|h| {
+                let mut o = opts.clone();
+                if let Some(obj) = o.as_object_mut() {
+                    obj.insert("host".to_string(), Value::String(h.clone()));
+                }
+                self.run(&o)
+            })
+            .collect()
+    }
+
     /// `psexec.hosts()`。既定は空（`v0.4.0-4` で実装）。
     fn hosts(&self) -> Vec<String> {
         Vec::new()
@@ -160,24 +175,53 @@ fn install_console<'js>(
     Ok(())
 }
 
-/// `psexec.run(opts)` / `psexec.hosts()` を生やす。
+/// `psexec.run(opts)` / `psexec.runAll(hosts, opts)` / `psexec.hosts()` を生やす。
 fn install_psexec<'js>(
     ctx: &rquickjs::Ctx<'js>,
     api: Rc<dyn PsexecApi>,
 ) -> Result<(), JsError> {
     let psexec = rquickjs::Object::new(ctx.clone()).map_err(js_err)?;
+
+    let api_run = api.clone();
     let run = rquickjs::Function::new(
         ctx.clone(),
         move |ctx: rquickjs::Ctx<'js>,
               opts: rquickjs::Value<'js>|
               -> Result<rquickjs::Value<'js>, rquickjs::Error> {
             let json = js_to_json(&ctx, opts)?;
-            let result = api.run(&json);
+            let result = api_run.run(&json);
             json_to_js(&ctx, &result)
         },
     )
     .map_err(js_err)?;
     psexec.set("run", run).map_err(js_err)?;
+
+    let run_all = rquickjs::Function::new(
+        ctx.clone(),
+        move |ctx: rquickjs::Ctx<'js>,
+              hosts: rquickjs::Value<'js>,
+              opts: rquickjs::Value<'js>|
+              -> Result<rquickjs::Value<'js>, rquickjs::Error> {
+            let hosts_json = js_to_json(&ctx, hosts)?;
+            let host_list: Vec<String> = hosts_json
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut opts_json = js_to_json(&ctx, opts)?;
+            if !opts_json.is_object() {
+                opts_json = Value::Object(serde_json::Map::new());
+            }
+            let results = api.run_all(&host_list, &opts_json);
+            json_to_js(&ctx, &Value::Array(results))
+        },
+    )
+    .map_err(js_err)?;
+    psexec.set("runAll", run_all).map_err(js_err)?;
+
     ctx.globals().set("psexec", psexec).map_err(js_err)?;
     Ok(())
 }
@@ -272,6 +316,18 @@ mod tests {
     fn psexec_run_calls_the_api() {
         let o = run_js("psexec.run({host: 'h', command: 'cmd'})").expect("run");
         assert_eq!(o.value, serde_json::json!({"ok": false, "error": "no api"}));
+    }
+
+    #[test]
+    fn psexec_run_all_calls_the_api_in_order() {
+        let o = run_js("psexec.runAll(['a', 'b'], {command: 'cmd'})").expect("run");
+        assert_eq!(
+            o.value,
+            serde_json::json!([
+                {"ok": false, "error": "no api"},
+                {"ok": false, "error": "no api"}
+            ])
+        );
     }
 
     #[test]
