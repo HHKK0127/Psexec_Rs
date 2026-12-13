@@ -153,6 +153,13 @@ pub fn run(opts: &RunOptions) -> i32 {
         return crate::error::EXIT_NOT_ELEVATED;
     }
 
+    // Ctrl-C ハンドラはここで 1 回だけ登録する（ホストごとに登録しない）。
+    // 送信先の制御パイプは各中継が `CTRL_HANDLE` を更新し、並列でも `INTERRUPTED`
+    // 経由で全ホストに効く。
+    unsafe {
+        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_ctrl), 1);
+    }
+
     // ホストごとにプロンプトが出ないよう、ここで1回だけ解決する。
     let password = match resolve_password(opts) {
         Ok(p) => p,
@@ -1093,9 +1100,6 @@ fn run_host(
     }
 
     CTRL_HANDLE.store(control as isize, Ordering::Relaxed);
-    unsafe {
-        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_ctrl), 1);
-    }
 
     // 起動確認（通常・切り離し共通）。STARTED / FAILED / 切断 のいずれかを待つ。
     let (started, oem_cp) = wait_started(control, 20);
