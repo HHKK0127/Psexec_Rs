@@ -361,18 +361,27 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
     let so_thread = child.stdout.take().map(read_all_thread);
     let se_thread = child.stderr.take().map(read_all_thread);
 
-    // stdin が閉じられたら（クライアント切断）子を終了させる。
-    // 放置すると -t までサービスと子が残る。
-    let mut aborted = false;
+    // 子の終了を待つ。次のいずれかで打ち切る。
+    //   - クライアント切断（stdin EOF）
+    //   - MCP 側の wall-clock 上限（timeout_sec。`*` のように子が長引く場合の安全網）
+    // 打ち切った場合も、それまでの出力（部分出力）は返す。
+    let deadline = start + std::time::Duration::from_secs(timeout);
+    let mut stopped: Option<&str> = None;
     let code = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.code().unwrap_or(-1),
             Ok(None) => {
                 if ctx.eof.load(Ordering::SeqCst) {
-                    aborted = true;
+                    stopped = Some("stdin");
                     let _ = child.kill();
                     let _ = child.wait();
                     break -1;
+                }
+                if std::time::Instant::now() >= deadline {
+                    stopped = Some("timeout");
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break -10;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
@@ -380,7 +389,7 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
                 eprintln!("[mcp] 子プロセスの状態を取得できません: {}", e);
                 let _ = child.kill();
                 let _ = child.wait();
-                aborted = true;
+                stopped = Some("error");
                 break -1;
             }
         }
@@ -395,12 +404,25 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
         .unwrap_or_default();
     let mut so = String::from_utf8_lossy(&so_b).into_owned();
     let mut se = String::from_utf8_lossy(&se_b).into_owned();
-    if aborted {
-        eprintln!("[mcp] stdin が閉じられたため子プロセスを停止しました");
-        if !se.is_empty() && !se.ends_with('\n') {
-            se.push('\n');
+    match stopped {
+        Some("stdin") => {
+            eprintln!("[mcp] stdin が閉じられたため子プロセスを停止しました");
+            if !se.is_empty() && !se.ends_with('\n') {
+                se.push('\n');
+            }
+            se.push_str("[mcp] クライアントの stdin が閉じられたため子プロセスを停止しました");
         }
-        se.push_str("[mcp] クライアントの stdin が閉じられたため子プロセスを停止しました");
+        Some("timeout") => {
+            eprintln!("[mcp] timeout_sec={} を超えたため子プロセスを停止しました", timeout);
+            if !se.is_empty() && !se.ends_with('\n') {
+                se.push('\n');
+            }
+            se.push_str(&format!(
+                "[mcp] timeout_sec={} を超えたため子プロセスを停止しました（部分出力）",
+                timeout
+            ));
+        }
+        _ => {}
     }
     let so_tr = truncate(&mut so);
     let se_tr = truncate(&mut se);
