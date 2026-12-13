@@ -561,17 +561,18 @@ fn write_temp_password(pw: &str) -> std::io::Result<TempPassword> {
     let dir = temp_dir();
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("psexec_rs_pw_{}.tmp", rand::random::<u64>()));
+    // 作成（空）→ DACL 適用 → 書き込み、の順にする（既定 DACL の短い窓を作らない）。
     {
-        let mut f = std::fs::OpenOptions::new()
+        std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)?;
-        f.write_all(pw.as_bytes())?;
     }
     if let Err(e) = restrict_to_current_user(&path) {
         let _ = std::fs::remove_file(&path);
         return Err(e);
     }
+    std::fs::write(&path, pw.as_bytes())?;
     Ok(TempPassword { path })
 }
 
@@ -588,6 +589,21 @@ impl TempPassword {
 
 impl Drop for TempPassword {
     fn drop(&mut self) {
+        // 削除前にゼロで上書きする。
+        if let Ok(len) = std::fs::metadata(&self.path).map(|m| m.len()) {
+            if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&self.path) {
+                let zeros = vec![0u8; 64 * 1024];
+                let mut left = len;
+                while left > 0 {
+                    let n = left.min(zeros.len() as u64) as usize;
+                    if f.write_all(&zeros[..n]).is_err() {
+                        break;
+                    }
+                    left -= n as u64;
+                }
+                let _ = f.flush();
+            }
+        }
         let _ = std::fs::remove_file(&self.path);
     }
 }
