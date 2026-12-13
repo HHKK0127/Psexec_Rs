@@ -2,6 +2,18 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.2.2] - 2026-12-13
+
+片付けと検証の記録。機能の追加・変更はなし。
+
+### 変更
+
+- README の古い記述を更新（`-n` は検証済み、Releases は公開済み、`docs/removed/` の内容）
+- `docs/ARCHITECTURE.md` から未実測の注記を削除
+- `docs/MCP.md` に `--allow-host` の試用推奨を追記
+- `docs/VERIFICATION.md` に `-x` + `-i` のデスクトップ判定を追加（Winlogon 側 / Default 側）
+- GitHub Release にビルド済みバイナリと `SHA256SUMS.txt` を添付
+
 ## [0.2.1] - 2026-12-11
 
 MCP の昇格前提を明示し、切断時の後始末と資格情報の扱いを強化。
