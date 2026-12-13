@@ -1131,6 +1131,12 @@ fn run_host(
     let (code, mut cap) = relay(control, stdin, stdout, stderr, opts.encoding, oem_cp, capture);
     tr.total("relay");
 
+    // 0xC0000142 = STATUS_DLL_INIT_FAILED。deny-only トークンがデスクトップに
+    // 接続できないときなどに出る。生の NTSTATUS だけでは分からないので助言を足す。
+    if code == (0xC000_0142u32 as i32) {
+        hlog!("[!] 子が DLL 初期化に失敗しました（0xC0000142）。-l を使う場合は -i を併用してください");
+    }
+
     for h in [control, stdin, stdout, stderr] {
         pipes::disconnect(h);
         pipes::close(h);
