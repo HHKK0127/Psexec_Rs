@@ -2,6 +2,21 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.3.3] - 2026-12-13
+
+### 追加
+
+- `-background` にメモリ優先度 Low（`SetProcessInformation(ProcessMemoryPriority)`）と I/O 優先度 Very Low（`NtSetInformationProcess` の `ProcessIoPriority`、ntdll 直呼び、失敗は無視）を追加。CPU は IDLE。`-low` との差はメモリと I/O だけ
+
+### 変更
+
+- サービス起動時に `SeIncreaseBasePriorityPrivilege` を有効化する（`-high` 以上の優先度設定のため。付与されていなければ無視して続行）
+- `-l` は `DISABLE_MAX_PRIVILEGE` + Low 整合性のまま。Administrators の deny-only は非対話の呼び出し元（ネットワークログオン）トークンで子が `0xC0000142` になるため見送り（`docs/TROUBLESHOOTING.md`）
+
+### 修正
+
+- 検証記録の訂正: `-high` / `-realtime` / `-abovenormal` は子プロセスに正しく設定される。v0.3.2 の「子が Normal のまま」は `cmd` の孫 powershell を測った計測ミスだった（回帰ではない）
+
 ## [0.3.2] - 2026-12-13
 
 ### 追加

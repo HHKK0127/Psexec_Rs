@@ -40,6 +40,15 @@ I/O 優先度は ntdll 直呼び（`NtSetInformationProcess` の `ProcessIoPrior
 
 `CreateRestrictedToken` を `DISABLE_MAX_PRIVILEGE | LUA_TOKEN` にし、`GetProcessWindowStation` / `GetThreadDesktop` の DACL に呼び出し元のログオン SID を `WINSTA_ALL_ACCESS` / `DESKTOP_ALL_ACCESS` で足し、非対話ではセッション 0 に固定して試したが、**非対話の呼び出し元（ネットワークログオン）トークンでは子が `0xC0000142`** のままだった。`-s -l`（SYSTEM）と `-i -l`（セッションユーザー）は deny-only で動作する。v0.3.2 と同じく `DISABLE_MAX_PRIVILEGE` のみに戻した（`docs/TROUBLESHOOTING.md`）。
 
+#### sweep の回帰と親 PID 再利用（v0.3.3-4 / -5）
+
+`test_e2e.ps1` + `verify_clean.ps1` を現行ビルドで再実行し、**ALL OK**（`E2E_EXIT=0`、service/exe/pipe なし）。sweep 復活後も回帰なし。
+
+| 条件 | 結果 |
+|------|------|
+| 親 PID が生存（PID 再利用で別プロセスに割当済みを模擬） | サービスを温存（誤削除しない） |
+| 親 PID が死亡（3999999） | 孤児を削除 |
+
 ### v0.3.2（2026-12-13）
 
 | 条件 | 結果 |
