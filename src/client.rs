@@ -670,6 +670,7 @@ fn run_host(
         let remote_name = format!("{}{}_{}", SERVICE_PREFIX, fnv8(&local.to_string_lossy()), base);
         let (path, copied) =
             session.copy_app(&local, &remote_name, opts.copy_force, opts.copy_version)?;
+        tr.mark(if copied { "copy-app-hash" } else { "copy-app-size" });
         settings.app = path;
         eprintln!(
             "[+] -c: {} -> {} ({})",

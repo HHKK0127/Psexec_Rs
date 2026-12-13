@@ -1,6 +1,9 @@
 use std::ffi::c_void;
+use std::io::Read;
 use std::mem::size_of;
 use std::path::Path;
+
+use sha2::{Digest, Sha256};
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BAD_NETPATH, ERROR_LOGON_FAILURE, ERROR_NETWORK_UNREACHABLE,
@@ -245,6 +248,58 @@ pub fn open(host: &str, user: Option<&str>, pass: Option<&str>) -> Result<Sessio
     Ok(s)
 }
 
+/// ファイルの SHA-256。UNC パス（ADMIN$ 経由）も読める。
+fn sha256_file(path: &Path) -> std::io::Result<[u8; 32]> {
+    let mut f = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let out = hasher.finalize();
+    let mut h = [0u8; 32];
+    h.copy_from_slice(&out);
+    Ok(h)
+}
+
+/// 16 進表記（trace 用）。
+fn hex32(h: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(64);
+    for b in h {
+        s.push_str(&format!("{:02x}", b));
+    }
+    s
+}
+
+/// リモート（UNC）のファイルサイズ。無ければ None。
+fn remote_size(unc: &str) -> Option<u64> {
+    let w = Wide::new(unc);
+    let mut data = WIN32_FILE_ATTRIBUTE_DATA::default();
+    if unsafe {
+        GetFileAttributesExW(
+            w.pcwstr(),
+            GetFileExInfoStandard,
+            &mut data as *mut WIN32_FILE_ATTRIBUTE_DATA as *mut c_void,
+        )
+    } == 0
+    {
+        return None;
+    }
+    Some(((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64)
+}
+
+/// リモート（UNC）のファイルを削除する（照合失敗時の後始末）。
+fn delete_remote_path(unc: &str) {
+    let w = Wide::new(unc);
+    unsafe {
+        DeleteFileW(w.pcwstr());
+    }
+}
+
 impl Session {
     /// ADMIN$ が指す実パス（通常 C:\Windows）。
     pub fn admin_dir(&self) -> Result<String> {
@@ -268,35 +323,48 @@ impl Session {
     Ok(path)
 }
 
-/// ローカルファイルを ADMIN$ 直下へコピーし、サイズを検証する。
-fn copy_file(&self, local: &Path, file_name: &str) -> Result<()> {
+/// ローカルファイルを ADMIN$ 直下へコピーし、サイズと SHA-256 を検証する。
+/// `as_app` が真（`-c` のアプリ転送）なら失敗を `-8`、偽（自分自身）なら `-4` にする。
+fn copy_file(&self, local: &Path, file_name: &str, as_app: bool) -> Result<()> {
+    let mk = |m: String| {
+        if as_app {
+            PsexecRsError::CopyApp(m)
+        } else {
+            PsexecRsError::CopySelf(m)
+        }
+    };
     let unc = format!("\\\\{}\\ADMIN$\\{}", self.host, file_name);
+
+    // コピー前にローカルのサイズと SHA-256 を計算する。
+    let expect_size = std::fs::metadata(local)
+        .map_err(|e| mk(e.to_string()))?
+        .len();
+    let expect_hash = sha256_file(local).map_err(|e| mk(e.to_string()))?;
+
     let local_w = Wide::from_path(local);
     let unc_w = Wide::new(&unc);
-
     if unsafe { CopyFileW(local_w.pcwstr(), unc_w.pcwstr(), 0) } == 0 {
-        return Err(PsexecRsError::win32("CopyFileW"));
+        return Err(mk(format!("CopyFileW: {}", PsexecRsError::win32("CopyFileW"))));
     }
 
-    let expect = std::fs::metadata(local)
-        .map_err(|e| PsexecRsError::CopySelf(e.to_string()))?
-        .len();
-    let mut data = WIN32_FILE_ATTRIBUTE_DATA::default();
-    if unsafe {
-        GetFileAttributesExW(
-            unc_w.pcwstr(),
-            GetFileExInfoStandard,
-            &mut data as *mut WIN32_FILE_ATTRIBUTE_DATA as *mut c_void,
-        )
-    } == 0
-    {
-        return Err(PsexecRsError::win32("GetFileAttributesExW"));
-    }
-    let got = ((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64;
-    if got != expect {
-        return Err(PsexecRsError::CopySelf(format!(
+    // サイズ照合（部分コピーを弾く）。
+    let got_size = remote_size(&unc).ok_or_else(|| mk("copy 後のリモートファイルが見つかりません".into()))?;
+    if got_size != expect_size {
+        delete_remote_path(&unc);
+        return Err(mk(format!(
             "size mismatch after copy: {} != {}",
-            got, expect
+            got_size, expect_size
+        )));
+    }
+
+    // SHA-256 照合（内容の完全性）。不一致ならリモートを消して -8/-4。
+    let got_hash = sha256_file(Path::new(&unc)).map_err(|e| mk(e.to_string()))?;
+    if got_hash != expect_hash {
+        delete_remote_path(&unc);
+        return Err(mk(format!(
+            "hash mismatch after copy: remote={} local={}",
+            hex32(&got_hash),
+            hex32(&expect_hash)
         )));
     }
     Ok(())
@@ -305,7 +373,7 @@ fn copy_file(&self, local: &Path, file_name: &str) -> Result<()> {
 /// リモートの Windows ディレクトリへコピーし、リモート側のフルパスを返す。
 pub fn copy_to_windows_dir(&self, local: &Path, file_name: &str) -> Result<String> {
     let dir = self.admin_dir()?;
-    self.copy_file(local, file_name)?;
+    self.copy_file(local, file_name, false)?;
     Ok(format!("{}\\{}", dir.trim_end_matches('\\'), file_name))
 }
 
@@ -335,7 +403,20 @@ pub fn copy_app(
     };
 
     if need_copy {
-        self.copy_file(local, remote_name)?;
+        self.copy_file(local, remote_name, true)?;
+    } else {
+        // 再利用: 転送しないのでサイズのみ照合する（ハッシュは読まない）。
+        let expect = std::fs::metadata(local)
+            .map_err(|e| PsexecRsError::CopyApp(e.to_string()))?
+            .len();
+        let got = remote_size(&unc)
+            .ok_or_else(|| PsexecRsError::CopyApp(format!("再利用対象が見つかりません: {}", unc)))?;
+        if got != expect {
+            return Err(PsexecRsError::CopyApp(format!(
+                "size mismatch (reuse): {} != {}",
+                got, expect
+            )));
+        }
     }
     let dir = self.admin_dir()?;
     Ok((format!("{}\\{}", dir.trim_end_matches('\\'), remote_name), need_copy))
@@ -347,4 +428,22 @@ pub fn delete_remote(&self, file_name: &str) {
         DeleteFileW(unc.pcwstr());
     }
 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_of_known_bytes() {
+        let p = std::env::temp_dir().join(format!("psexec_sha_test_{}.bin", rand::random::<u64>()));
+        std::fs::write(&p, b"abc").unwrap();
+        let h = sha256_file(&p).unwrap();
+        let _ = std::fs::remove_file(&p);
+        // SHA-256("abc")
+        assert_eq!(
+            hex32(&h),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 }
