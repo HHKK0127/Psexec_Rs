@@ -22,6 +22,21 @@ if [ -z "$WINPROFILE" ]; then
 fi
 WINHOME=$(wslpath -u "$WINPROFILE")
 
+# MSVC の C コンパイラ（cl.exe）が必要。rquickjs が QuickJS の C ソースを `cc` 経由で
+# ビルドするため。Visual Studio Build Tools の「C++ によるデスクトップ開発」が無いと失敗する。
+# （WSL から `cl` は見えないので vswhere で存在を確認する。）
+VSWHERE="/mnt/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+CL_EXE=""
+if [ -x "$VSWHERE" ]; then
+  CL_EXE=$("$VSWHERE" -latest -products '*' \
+    -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 \
+    -find 'VC/Tools/MSVC/**/bin/Hostx64/x64/cl.exe' 2>/dev/null | tr -d '\r' | head -1)
+fi
+if [ -z "$CL_EXE" ]; then
+  echo "cl.exe が見つかりません（Visual Studio Build Tools の「C++ によるデスクトップ開発」が必要）" >&2
+  exit 1
+fi
+
 if [ -n "${CARGO:-}" ]; then
   BUILD=("$CARGO")
 else
