@@ -400,7 +400,7 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
             }
 
             // Priority options
-            "-realtime" | "-r" => {
+            "-realtime" => {
                 cli.priority = ProcessPriority::Realtime;
             }
             "-high" => {
@@ -446,12 +446,19 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                 i += 1;
                 cli.remote_paexec_path = Some(args[i].clone());
             }
-            "-sname" | "-servicename" => {
+            "-r" | "-sname" | "-servicename" => {
                 if i + 1 >= args.len() {
                     return Err(format!("{} requires a name", arg));
                 }
                 i += 1;
-                cli.service_name = Some(args[i].clone());
+                let name = &args[i];
+                if name.is_empty() || name.len() > 256 || name.contains('\\') || name.contains('/') {
+                    return Err(format!(
+                        "-r: 無効なサービス名 '{}'（空・256 文字超・\\ または / を含む）",
+                        name
+                    ));
+                }
+                cli.service_name = Some(name.clone());
             }
             "-sdname" | "-servicedisplayname" => {
                 if i + 1 >= args.len() {
@@ -804,7 +811,7 @@ pub fn print_help() {
     println!("  -elevated                Run with elevated privileges");
     println!();
     println!("Service:");
-    println!("  -sname name              Use this service name");
+    println!("  -r name                  Use this service name (default psexec_rs_<hex>, alias -sname)");
     println!("  -sdname name             Use this service display name");
     println!("  -rpath path              Path to Psexec_rs on remote");
     println!();
@@ -1099,5 +1106,46 @@ mod tests {
             "cmd".to_string(),
         ];
         assert!(parse_command_line_args(&args).is_err());
+    }
+
+    #[test]
+    fn test_parse_service_name() {
+        // -r はサービス名。既定の -sname も同じフィールドに入る。
+        let args = vec![
+            "\\\\server".to_string(),
+            "-r".to_string(),
+            "mysvc".to_string(),
+            "cmd".to_string(),
+        ];
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.service_name, Some("mysvc".to_string()));
+
+        // 空・256 文字超・\ / を含む指定はエラー（-2）
+        for bad in ["a\\b", "a/b", ""] {
+            let args = vec![
+                "\\\\server".to_string(),
+                "-r".to_string(),
+                bad.to_string(),
+                "cmd".to_string(),
+            ];
+            assert!(parse_command_line_args(&args).is_err(), "should reject {bad:?}");
+        }
+        let long = "x".repeat(257);
+        let args = vec![
+            "\\\\server".to_string(),
+            "-r".to_string(),
+            long,
+            "cmd".to_string(),
+        ];
+        assert!(parse_command_line_args(&args).is_err());
+
+        // -realtime は残る（-r はサービス名に転用）
+        let args = vec![
+            "\\\\server".to_string(),
+            "-realtime".to_string(),
+            "cmd".to_string(),
+        ];
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.priority, ProcessPriority::Realtime);
     }
 }

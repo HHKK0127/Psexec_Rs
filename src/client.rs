@@ -400,6 +400,9 @@ pub fn dry_run(opts: &RunOptions) -> i32 {
     if let Some(p) = &opts.profile {
         println!("profile: {}", p);
     }
+    if let Some(n) = &opts.service_name_override {
+        println!("service_name: {}", n);
+    }
     println!("command_line: \"{}\" {}", s.app, s.args);
 
     // `-c` のコピー元と SHA-256（接続しないのでローカルだけで計算できる）。
@@ -961,16 +964,17 @@ fn run_host(
     let mut settings = opts.settings.clone();
     let suffix = rand_suffix();
     let detach = settings.detach;
+    // リモート exe 名は常に `psexec_rs_<hex>.exe` にする。`-r` でサービス名を固定しても
+    // sweep_orphans が binPath の `psexec_rs` で自ツールと判定できるようにするため。
+    let exe_base = if detach {
+        format!("{}d_{}", SERVICE_PREFIX, suffix)
+    } else {
+        format!("{}{}", SERVICE_PREFIX, suffix)
+    };
     let name = opts
         .service_name_override
         .clone()
-        .unwrap_or_else(|| {
-            if detach {
-                format!("{}d_{}", SERVICE_PREFIX, suffix)
-            } else {
-                format!("{}{}", SERVICE_PREFIX, suffix)
-            }
-        });
+        .unwrap_or_else(|| exe_base.clone());
     let base = format!("{}{}", PIPE_PREFIX, suffix);
 
     // -n 指定時は TCP 445 を事前にプローブし、到達不能を早く落とす
@@ -1013,13 +1017,13 @@ fn run_host(
         );
     }
 
-    let exe_name = format!("{}.exe", name);
+    let exe_name = format!("{}.exe", exe_base);
     let remote_exe = session.copy_to_windows_dir(local_exe, &exe_name)?;
     tr.mark("copy");
 
     let mut guard = Guard {
         host: host.to_string(),
-        name: name.clone(),
+        name: exe_base.clone(),
         service: std::ptr::null_mut(),
         copied: true,
         detach,

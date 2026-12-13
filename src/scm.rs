@@ -79,10 +79,18 @@ pub fn create(
     if bad(h) {
         let code = crate::win::last_error();
         // 1069 = サービスログオン失敗（資格情報が違う / 権限不足）
-        return Err(if code == windows_sys::Win32::Foundation::ERROR_SERVICE_LOGON_FAILED {
-            PsexecRsError::Auth(format!("CreateServiceW failed (os error {})", code))
-        } else {
-            PsexecRsError::Win32 { context: "CreateServiceW", code }
+        return Err(match code {
+            windows_sys::Win32::Foundation::ERROR_SERVICE_LOGON_FAILED => {
+                PsexecRsError::Auth(format!("CreateServiceW failed (os error {})", code))
+            }
+            // 1073 = 同名のサービスが既にある（-r 指定時など）。既存は触らず -6 で止める。
+            windows_sys::Win32::Foundation::ERROR_SERVICE_EXISTS => {
+                PsexecRsError::ServiceStart(format!(
+                    "サービス '{}' は既に存在します。-r を変えるか、既存のサービスを削除してください",
+                    name
+                ))
+            }
+            _ => PsexecRsError::Win32 { context: "CreateServiceW", code },
         });
     }
 
