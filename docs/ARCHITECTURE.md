@@ -58,9 +58,18 @@
   ローカルの CPU 数を超える指定は警告のみ（異種構成を許す）。子は `CREATE_SUSPENDED`
   で起動し、`SetProcessAffinityMask` を設定してから `ResumeThread`（全 CPU で走る窓を作らない）
 - `-<priority>` — `SetPriorityClass`。アフィニティの直後・`ResumeThread` の前に設定する
-- `-i` — アクティブセッション（または指定セッション）のユーザートークンで起動する
+- `-i` — 既定はコンソールセッション（`WTSGetActiveConsoleSessionId`、無ければ `-9`）。明示指定も可。そのセッションのユーザートークンで起動する
 - `-x` — `-s` 必須。`winsta0\winlogon` に出す。`-i` 併用時は対象セッションの SYSTEM トークン
   （自トークンを複製し `TokenSessionId` を差し替え）で起動する
+- `-h` / `-elevated` — 得られたトークンが未昇格なら `GetTokenInformation(TokenLinkedToken)` の
+  リンク先（昇格）トークンで起動する。昇格済みなら何もしない。`-s` 併用は警告のみ。ローカルの
+  自己昇格はしない
+- `-l` — `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE)` に Low 整合性を付ける。`LUA_TOKEN` 相当の
+  Administrators deny-only は、非対話の呼び出し元トークンでサービス用ウィンドウステーションに
+  アクセスできず子が初期化に失敗するため使わない。`-h` 併用は `-l` を優先する
+- `-background` — `PROCESS_MODE_BACKGROUND_BEGIN` は Windows が自プロセスにしか許さないため、
+  他プロセスには効果の近い IDLE 優先度で代替する
+- `-r <name>` — サービス名を指定する（既定 `psexec_rs_<hex>`、`-d` は `psexec_rs_d_<hex>`）。
 - `-n` — TCP 445 の事前プローブに使う。名前解決（DNS）と SMB の認証・交渉は対象外
 - `-d` — `dont_wait` と `detach` を立て、切り離しサービス名 `psexec_rs_d_<hex>` にする。
   `sweep_orphans` は binPath に `-detach` を含むサービスを対象外にする

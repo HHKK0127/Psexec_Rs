@@ -177,7 +177,11 @@ fn tool_defs() -> Value {
                     "password": {"type": "string"},
                     "encoding": {"type": "string", "enum": ["auto", "utf8", "cp932", "sjis", "raw"]},
                     "dry_run": {"type": "boolean", "description": "Resolve and print the plan without connecting"},
-                    "parallel": {"type": "number", "description": "Run up to N hosts concurrently (1..=16)"}
+                    "parallel": {"type": "number", "description": "Run up to N hosts concurrently (1..=16)"},
+                    "service_name": {"type": "string", "description": "Service name to register (-r)"},
+                    "elevated": {"type": "boolean", "description": "Run with the elevated (linked) token (-h)"},
+                    "limited": {"type": "boolean", "description": "Run with a restricted low-integrity token (-l)"},
+                    "background": {"type": "boolean", "description": "Run in background mode (-background)"}
                 },
                 "required": ["host", "command"]
             }
@@ -295,6 +299,19 @@ fn build_argv(args: &Value, timeout: u64, password_path: Option<&str>) -> Vec<St
     if let Some(n) = args.get("parallel").and_then(|v| v.as_u64()) {
         argv.push("--parallel".into());
         argv.push(n.to_string());
+    }
+    if let Some(n) = args.get("service_name").and_then(|v| v.as_str()) {
+        argv.push("-r".into());
+        argv.push(n.into());
+    }
+    if args.get("elevated").and_then(|v| v.as_bool()).unwrap_or(false) {
+        argv.push("-h".into());
+    }
+    if args.get("limited").and_then(|v| v.as_bool()).unwrap_or(false) {
+        argv.push("-l".into());
+    }
+    if args.get("background").and_then(|v| v.as_bool()).unwrap_or(false) {
+        argv.push("-background".into());
     }
     if let Some(c) = args.get("copy") {
         if let Some(path) = c.get("path").and_then(|v| v.as_str()) {
@@ -715,6 +732,29 @@ mod tests {
         let a = build_argv(&json!({ "host": "h", "command": "cmd" }), 300, Some("C:\\t\\p.tmp"));
         let i = a.iter().position(|x| x == "-p@d").expect("-p@d");
         assert_eq!(a[i + 1], "C:\\t\\p.tmp");
+    }
+
+    #[test]
+    fn service_name_and_token_flags() {
+        // v0.3.2: service_name / elevated / limited / background が 1 要素ずつになる。
+        let a = argv(json!({
+            "host": "h",
+            "command": "cmd",
+            "args": ["/c", "whoami"],
+            "service_name": "mysvc",
+            "elevated": true,
+            "limited": true,
+            "background": true
+        }));
+        let i = a.iter().position(|x| x == "-r").expect("-r");
+        assert_eq!(a[i + 1], "mysvc");
+        assert!(a.contains(&"-h".to_string()));
+        assert!(a.contains(&"-l".to_string()));
+        assert!(a.contains(&"-background".to_string()));
+        // すべて command より前（アプリ引数に混ざらない）
+        let ci = a.iter().position(|x| x == "cmd").unwrap();
+        assert!(a.iter().position(|x| x == "-r").unwrap() < ci);
+        assert_eq!(a.last().unwrap(), "whoami");
     }
 
 

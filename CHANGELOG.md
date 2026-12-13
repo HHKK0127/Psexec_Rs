@@ -2,6 +2,30 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.3.2] - 2026-12-13
+
+### 追加
+
+- `-i` の既定をコンソールセッション（`WTSGetActiveConsoleSessionId`）に変更。RDP 接続中でもコンソールへ出す。コンソールセッションが無ければ `-9`（`-i <n>` で指定）
+- `-r <name>`（サービス名の指定）。空・256 文字超・`\` / `/` を含む指定は `-2`、既存と同名なら上書きせず `-6`
+- `-h` / `-elevated`（リンクされた昇格トークンで起動）。既に昇格済みなら何もしない。`-s` 併用は警告 1 行。ローカルの自己昇格はしない
+- `-l`（制限トークン `DISABLE_MAX_PRIVILEGE` + Low 整合性）。`-s -l` は制限 SYSTEM、`-i -l` はセッションユーザーを制限、`-h -l` は `-l` を優先（警告 1 行）
+- `-background`（背景モード）。優先度指定との併用は `-2`
+- `-accepteula`（解析して無視。2 回指定も可）
+- MCP の `psexec_run` に `service_name` / `elevated` / `limited` / `background` を追加
+
+### 修正
+
+- `sweep_orphans` をサービス名の前方一致から `lpBinaryPathName` の判定に変更し、`SERVICE_WIN32` を列挙する。切り離しは `-detach` をパスで判定する。`SC_MANAGER_ENUMERATE_SERVICE` が無く従来の掃除が `ERROR_ACCESS_DENIED` で無効だったのを修正
+- `-r` でサービス名を固定してもリモート exe 名は `psexec_rs_<hex>.exe` のままにし、`sweep_orphans` のパス判定を保つ
+- `-l` の Low 整合性ラベルのバッファが 4 バイト不足していたのを修正
+
+### 変更
+
+- `-h` を help から外し、昇格（`-elevated`）の別名にした。help は `-?` / `/?` / `--help`
+- `-r` を優先度（realtime）の別名からサービス名に転用（`-realtime` は残る）
+- `-background` は `PROCESS_MODE_BACKGROUND_BEGIN` を試し、Windows が他プロセスへの設定を許さない（`ERROR_INVALID_PARAMETER`）場合は IDLE 優先度で代替する
+
 ## [0.3.1] - 2026-12-13
 
 ### 修正

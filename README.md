@@ -36,10 +36,15 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 | 正常・異常終了時のサービスとリモート exe の削除 | 実装済み |
 | クライアント強制終了時のサービス検出と exe の自己削除 | 実装済み |
 | `-c` / `-f` / `-v`（ファイル転送） | 実装済み |
-| `-i`（対話セッション） | 実装済み |
+| `-i`（対話セッション。既定はコンソールセッション） | 実装済み |
 | `-a`（CPU アフィニティ） | 実装済み |
 | `-<priority>`（優先度） | 実装済み |
 | `-x`（Winlogon デスクトップへの表示） | 実装済み |
+| `-r <name>`（サービス名の指定） | 実装済み |
+| `-h` / `-elevated`（リンクされた昇格トークンで起動） | 実装済み |
+| `-l`（制限トークン + 低整合性） | 実装済み |
+| `-background`（背景モード） | 実装済み |
+| `-accepteula`（解析して無視） | 実装済み |
 | `@file` / `\\a,b,c`（複数ホスト, 直列） | 実装済み |
 | `\\*`（全ホスト列挙） | 実装済み |
 | `cred` サブコマンド（Credential Manager の set / del / list） | 実装済み |
@@ -63,8 +68,8 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 ```
 psexec_rs \\computer[,computer2[,...] | @file]
           [-u user [-p psswd | -p@ file[-d]]] [--profile name]
-          [-n s] [-s|-e] [-x] [-i [session]]
-          [-c [-f|-v]] [-w directory] [-d] [-t secs]
+          [-n s] [-s|-e] [-x] [-i [session]] [-h | -l | -background]
+          [-c [-f|-v]] [-w directory] [-d] [-t secs] [-r name]
           [-env KEY=VAL ...] [-<priority>] [-a n,n,...]
           [--encoding auto|utf8|cp932|raw] [--parallel n] [--dry-run]
           cmd [arguments]
@@ -96,6 +101,15 @@ psexec_rs \\srv01 -d -i winver.exe
 
 :: 60 秒で打ち切る
 psexec_rs \\srv01 -t 60 cmd /c ping -n 100 127.0.0.1
+
+:: 管理者の昇格トークンで実行（UAC のリンク先トークン）
+psexec_rs \\srv01 -u DOMAIN\admin -p pass -h cmd /c whoami /groups
+
+:: 制限トークン（低整合性）で実行
+psexec_rs \\srv01 -l cmd /c whoami /priv
+
+:: サービス名を固定する
+psexec_rs \\srv01 -r mysvc cmd /c whoami
 ```
 
 ### 終了コード
@@ -293,6 +307,9 @@ CLI の構文と終了コードの慣習は、Sysinternals PsExec と PowerAdmin
 - 非昇格を接続前に検出して `-13` で止める（`-4` まで進んで原因が分からない事態を避ける）
 - `--parallel N` で複数ホストを並列実行できる（出力はホスト単位でまとめて出る）
 - `--dry-run` で接続せず実行計画を確認できる
+- `-h` / `-elevated` は得られたトークンのリンク先（UAC の昇格トークン）で起動する。既に昇格済みなら何もしない。ローカルの自己昇格（UAC プロンプト）はしない
+- `-l` は制限トークン（`DISABLE_MAX_PRIVILEGE`）に Low 整合性を付けて起動する
+- `-background` は背景モードを試み、Windows が他プロセスへの設定を許さない場合は IDLE 優先度で代替する
 
 ---
 

@@ -12,6 +12,31 @@
 
 ## 検証済み
 
+### v0.3.2（2026-12-13）
+
+| 条件 | 結果 |
+|------|------|
+| `-i`（既定）で子の SessionId | 1（コンソール）。`-i 1` も 1。`-i 99` は `-2` |
+| `-r mysvc cmd /c whoami` | 稼働中 `sc qc mysvc` の binPath が `"C:\WINDOWS\psexec_rs_<hex>.exe" -service -name mysvc ...`、終了後に消滅 |
+| `-r` 既存同名 | `-6`、既存サービスは無傷（メッセージに `-r` のヒント） |
+| `-r mysvc -d` | 稼働継続、子の終了後に自己削除 |
+| `-r` の不正値（`a\b` / `a/b` / 257 文字） | `-2` |
+| `-h` のみ（昇格済み） | 警告なしで通常動作 |
+| `-s -h` | 警告 1 行（SYSTEM）、成功 |
+| `-i` vs `-h -i` の `whoami /groups` | `-i` は Administrators「deny only」→ `-h -i` は有効（リンク先トークンに切替） |
+| `-h -l` | `-l` を優先（警告 1 行）、Low 整合性 |
+| `-l cmd /c whoami /groups` | Low 整合性（S-1-16-4096）、特権 1 件（SeChangeNotifyPrivilege のみ）、`whoami` 成功 |
+| `-l -s` | 制限 SYSTEM |
+| `-background cmd /c whoami` | rc=0、警告なし、子は Idle 優先度 |
+| `-background -high` | `-2` |
+| `-accepteula` / `-accepteula` x2 | 成功 |
+| sweep: detach 稼働中 | sweep しても消えない |
+| sweep: 孤児（親 PID 死亡） | 削除される |
+| sweep: 他製品のサービス | 触らない |
+| sweep: 親 PID 生存の自サービス | 残す |
+
+`-l` の Administrators deny-only（`LUA_TOKEN` / `SidsToDisable`）は、非対話の呼び出し元トークンで子が `0xC0000142` になるため使わない（`docs/TROUBLESHOOTING.md`）。`-h -u` の実測は資格情報が無く未実施（`-h -i` でリンク先トークン経路を確認）。`-background` は `PROCESS_MODE_BACKGROUND_BEGIN` が他プロセスに設定できない（`ERROR_INVALID_PARAMETER`）ため IDLE 優先度で代替した。既存の `-high` / `-realtime` / `-abovenormal` は子が Normal のままになる（サービス側の `SeIncreaseBasePriorityPrivilege` が無効。既存挙動、v0.3.2 の対象外）。
+
 ### v0.3.1（2026-12-13）
 
 | 条件 | 結果 |
