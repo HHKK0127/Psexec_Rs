@@ -69,14 +69,18 @@
   Administrators が deny-only になる。コンソールセッションが無ければセッション 0 で
   `DISABLE_MAX_PRIVILEGE` のみ（警告 1 行）。`-h` 併用は `-l` を優先する
 - `-background` — `PROCESS_MODE_BACKGROUND_BEGIN` は Windows が自プロセスにしか許さないため、
-  他プロセスには効果の近い IDLE 優先度で代替する
-- `-r <name>` — サービス名を指定する（既定 `psexec_rs_<hex>`、`-d` は `psexec_rs_d_<hex>`）。
+  他プロセスには CPU=IDLE・メモリ=Low・I/O=VeryLow で近づける
 - `-n` — TCP 445 の事前プローブに使う。名前解決（DNS）と SMB の認証・交渉は対象外
 - `-d` — `dont_wait` と `detach` を立て、切り離しサービス名 `psexec_rs_d_<hex>` にする。
   `sweep_orphans` は binPath に `-detach` を含むサービスを対象外にする
 - `-r <name>` — サービス名を指定する（既定 `psexec_rs_<hex>`、`-d` は `psexec_rs_d_<hex>`）。
   空・256 文字超・`\` / `/` を含む指定は `-2`。既存と同名なら上書きせず `-6`。
   リモート exe 名は常に `psexec_rs_<hex>.exe` のままで、`sweep_orphans` のパス判定を保つ
+- `--parallel N` — ホストごとに独立スレッドで実行し、出力はホスト単位でバッファして完了順に
+  出す（`Capture`、ストリームあたり 4MB で打ち切り）。終了コードはホスト順で最初の非 0。
+  Ctrl-C は `INTERRUPTED` を見て各中継が自分の制御パイプへ STOP を送る。なお stdin の中継
+  （`t_in`）はホストごとにスレッドを立てるため、並列時はコンソール入力を複数スレッドが
+  奪い合う（`-i` への入力は非対応なので実害は限定的）
 - `-c` / `-f` / `-v` — ローカルパスの安定ハッシュでリモート名を決める。既定は存在すれば再利用、
   `-f` は上書き、`-v` はローカルが新しいときだけコピー
 - `\\*` — ドメイン参加時のみ。DC の SAM から無効アカウントを除いて列挙し、昇順・重複排除で
