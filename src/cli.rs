@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use crate::encoding::EncMode;
 use crate::settings::Settings;
 
 /// Parsed command line arguments (PsExec-compatible)
@@ -56,6 +57,9 @@ pub struct CliArgs {
     // Console/display options
     pub console: bool,                      // -x
     pub elevate: bool,                      // -elevated
+
+    // Output encoding (client-side)
+    pub encoding: EncMode,                  // --encoding auto|utf8|cp932|raw
 
     // EULA acceptance
     pub accept_eula: bool,                  // -accepteula
@@ -129,6 +133,7 @@ impl CliArgs {
             processors: None,
             console: false,
             elevate: false,
+            encoding: EncMode::Auto,
             accept_eula: false,
             remote_paexec_path: None,
             service_name: None,
@@ -200,6 +205,22 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                 }
                 i += 1;
                 cli.profile = Some(args[i].clone());
+            }
+
+            "--encoding" | "-encoding" => {
+                if i + 1 >= args.len() {
+                    return Err(format!("{} requires a value", arg));
+                }
+                i += 1;
+                match EncMode::parse(&args[i]) {
+                    Some(m) => cli.encoding = m,
+                    None => {
+                        return Err(format!(
+                            "--encoding: unknown value '{}' (auto|utf8|cp932|sjis|raw)",
+                            args[i]
+                        ))
+                    }
+                }
             }
 
             "-u" | "-user" => {
@@ -512,6 +533,8 @@ pub struct RunOptions {
     pub copy_version: bool,
     pub service_name_override: Option<String>,
     pub use_system_account: bool,
+    /// 出力の文字コード変換モード（`--encoding`）。既定 `auto`。
+    pub encoding: EncMode,
     pub warnings: Vec<String>,
 }
 
@@ -657,6 +680,7 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
         copy_version: cli.version_check_copy,
         service_name_override: cli.service_name,
         use_system_account: cli.use_system_account,
+        encoding: cli.encoding,
         warnings: w,
     }
 }
@@ -700,6 +724,7 @@ pub fn print_help() {
     println!("  -u user                  Username for authentication");
     println!("  -p password              Password for authentication");
     println!("  --profile name           Password from Credential Manager (psexec_rs/<name>, requires -u)");
+    println!("  --encoding mode          Output encoding: auto|utf8|cp932|sjis|raw (default auto)");
     println!("  -ntlm                    Use NTLM authentication");
     println!("  -k / -kerberos           Use Kerberos authentication");
     println!();

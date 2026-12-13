@@ -157,8 +157,13 @@ fn run_body() {
 
     CHILD.store(session.child_handle().map(|h| h as isize).unwrap_or(0), Ordering::Relaxed);
 
-    // 起動を通知（通常・切り離し共通。クライアントはこれで起動を確認する）
-    let _ = crate::pipes::write_msg(session.control, &RemMsg::new(MSGID_STARTED, 0));
+    // 起動を通知（通常・切り離し共通。クライアントはこれで起動を確認する）。
+    // payload にサービスの OEM コードページを載せ、クライアントの出力変換に使う。
+    let mut started = RemMsg::new(MSGID_STARTED, 0);
+    started
+        .writer()
+        .u32(unsafe { windows_sys::Win32::Globalization::GetOEMCP() });
+    let _ = crate::pipes::write_msg(session.control, &started);
 
     if session.settings.detach {
         // 切り離し: 子の終了まで待つ。制御パイプ切断では止めない。

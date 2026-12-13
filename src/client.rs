@@ -431,7 +431,8 @@ unsafe extern "system" fn on_ctrl(_t: u32) -> windows_sys::core::BOOL {
 }
 
 /// 子の stdio をコンソールと中継し、終了コードを受け取る。
-fn relay(control: HANDLE, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE) -> i32 {
+/// `cp` が `Some` のとき、stdout / stderr をそのコードページから UTF-8 へ変換する。
+fn relay(control: HANDLE, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE, cp: Option<u32>) -> i32 {
     // HANDLE は Send でないため isize に落としてスレッドへ渡す。
     let in_h = win::std_handle(STD_INPUT_HANDLE) as isize;
     let out_h = win::std_handle(STD_OUTPUT_HANDLE) as isize;
@@ -459,26 +460,48 @@ fn relay(control: HANDLE, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE) -> i32 
         let stdout = stdout_v as HANDLE;
         let out_h = out_h as HANDLE;
         let mut buf = [0u8; 8192];
+        let mut dec = crate::encoding::Decoder::new(cp);
+        let mut conv = Vec::new();
         loop {
             match pipes::read_raw(stdout, &mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    let _ = pipes::write_raw(out_h, &buf[..n]);
+                    conv.clear();
+                    dec.push(&buf[..n], &mut conv);
+                    if !conv.is_empty() {
+                        let _ = pipes::write_raw(out_h, &conv);
+                    }
                 }
             }
+        }
+        conv.clear();
+        dec.finish(&mut conv);
+        if !conv.is_empty() {
+            let _ = pipes::write_raw(out_h, &conv);
         }
     });
     let t_err = std::thread::spawn(move || {
         let stderr = stderr_v as HANDLE;
         let err_h = err_h as HANDLE;
         let mut buf = [0u8; 8192];
+        let mut dec = crate::encoding::Decoder::new(cp);
+        let mut conv = Vec::new();
         loop {
             match pipes::read_raw(stderr, &mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    let _ = pipes::write_raw(err_h, &buf[..n]);
+                    conv.clear();
+                    dec.push(&buf[..n], &mut conv);
+                    if !conv.is_empty() {
+                        let _ = pipes::write_raw(err_h, &conv);
+                    }
                 }
             }
+        }
+        conv.clear();
+        dec.finish(&mut conv);
+        if !conv.is_empty() {
+            let _ = pipes::write_raw(err_h, &conv);
         }
     });
 
@@ -522,17 +545,18 @@ fn relay(control: HANDLE, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE) -> i32 
     code
 }
 
-/// 切り離し起動の STARTED を待つ。timeout_secs を超えたら EXIT_PIPE_COMM。
+/// 切り離し起動の STARTED を待つ。戻り値は `(終了コード, OEM コードページ)`。
+/// 成功時は `(0, cp)`。timeout_secs を超えたら `(EXIT_PIPE_COMM, 0)`。
 /// FAILED を受けたらサービスが送ってきたエラーコードをそのまま返す。
-fn wait_started(control: HANDLE, timeout_secs: u64) -> i32 {
+fn wait_started(control: HANDLE, timeout_secs: u64) -> (i32, u32) {
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         match pipes::peek_available(control) {
-            None => return EXIT_PIPE_COMM,
+            None => return (EXIT_PIPE_COMM, 0),
             Some(0) => {
                 if std::time::Instant::now() >= deadline {
                     // STARTED が来ない = サービスと通信不能
-                    return EXIT_PIPE_COMM;
+                    return (EXIT_PIPE_COMM, 0);
                 }
                 std::thread::sleep(Duration::from_millis(10));
                 continue;
@@ -540,19 +564,22 @@ fn wait_started(control: HANDLE, timeout_secs: u64) -> i32 {
             Some(_) => {}
         }
         match pipes::read_msg(control) {
-            Ok(m) if m.msg_id == MSGID_STARTED => return 0,
+            Ok(m) if m.msg_id == MSGID_STARTED => {
+                let cp = m.reader().u32().unwrap_or(0);
+                return (0, cp);
+            }
             Ok(m) if m.msg_id == MSGID_FAILED => {
                 let mut r = m.reader();
                 let code = r.u32().unwrap_or(0) as i32;
                 eprintln!("[!] {}", r.str().unwrap_or_default());
-                return code;
+                return (code, 0);
             }
             Ok(m) if m.msg_id == MSGID_WARNING => {
                 eprintln!("[!] {}", m.reader().str().unwrap_or_default());
                 continue;
             }
             Ok(_) => continue,
-            Err(_) => return EXIT_PIPE_COMM,
+            Err(_) => return (EXIT_PIPE_COMM, 0),
         }
     }
 }
@@ -729,7 +756,7 @@ fn run_host(
     }
 
     // 起動確認（通常・切り離し共通）。STARTED / FAILED / 切断 のいずれかを待つ。
-    let started = wait_started(control, 20);
+    let (started, oem_cp) = wait_started(control, 20);
     tr.mark("started");
     if started != 0 {
         for h in [control, stdin, stdout, stderr] {
@@ -755,7 +782,12 @@ fn run_host(
         return Ok(0);
     }
 
-    let code = relay(control, stdin, stdout, stderr);
+    // サービスの OEM コードページと `--encoding` から変換元を決める。
+    let cp = crate::encoding::resolve_cp(opts.encoding, oem_cp);
+    if opts.encoding == crate::encoding::EncMode::Auto && oem_cp == 932 {
+        tr.mark("encoding-cp932");
+    }
+    let code = relay(control, stdin, stdout, stderr, cp);
     tr.total("relay");
 
     for h in [control, stdin, stdout, stderr] {

@@ -175,7 +175,8 @@ fn tool_defs() -> Value {
                     "connect_timeout_sec": {"type": "number"},
                     "profile": {"type": "string"},
                     "user": {"type": "string"},
-                    "password": {"type": "string"}
+                    "password": {"type": "string"},
+                    "encoding": {"type": "string", "enum": ["auto", "utf8", "cp932", "sjis", "raw"]}
                 },
                 "required": ["host", "command"]
             }
@@ -282,6 +283,10 @@ fn build_argv(args: &Value, timeout: u64, password_path: Option<&str>) -> Vec<St
     if let Some(path) = password_path {
         argv.push("-p@d".into());
         argv.push(path.to_string());
+    }
+    if let Some(enc) = args.get("encoding").and_then(|v| v.as_str()) {
+        argv.push("--encoding".into());
+        argv.push(enc.into());
     }
     if let Some(c) = args.get("copy") {
         if let Some(path) = c.get("path").and_then(|v| v.as_str()) {
