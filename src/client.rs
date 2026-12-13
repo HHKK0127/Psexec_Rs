@@ -29,6 +29,32 @@ struct Capture {
     err: Vec<u8>,
 }
 
+/// ストリームあたりの取り込み上限。超えたら読み捨てて末尾に注記を付ける。
+const CAPTURE_LIMIT: usize = 4 * 1024 * 1024;
+
+/// capture 用バッファに足す。上限を超えたら読み捨て、捨てた量を `dropped` に足す。
+fn capture_append(buf: &mut Vec<u8>, dropped: &mut usize, full: &mut bool, data: &[u8]) {
+    if *full {
+        *dropped += data.len();
+        return;
+    }
+    if buf.len() + data.len() <= CAPTURE_LIMIT {
+        buf.extend_from_slice(data);
+    } else {
+        let room = CAPTURE_LIMIT - buf.len();
+        buf.extend_from_slice(&data[..room]);
+        *dropped += data.len() - room;
+        *full = true;
+    }
+}
+
+/// 打ち切った分の注記を末尾に付ける。
+fn capture_finish(buf: &mut Vec<u8>, dropped: usize) {
+    if dropped > 0 {
+        buf.extend_from_slice(format!("\n[... truncated {} bytes]", dropped).as_bytes());
+    }
+}
+
 fn rand_suffix() -> String {
     format!("{:08x}", rand::random::<u32>())
 }
@@ -670,6 +696,8 @@ fn relay(
         let mut dec = crate::encoding::Decoder::new(mode, oem_cp);
         let mut conv = Vec::new();
         let mut captured = Vec::new();
+        let mut dropped = 0usize;
+        let mut full = false;
         loop {
             match pipes::read_raw(stdout, &mut buf) {
                 Ok(0) | Err(_) => break,
@@ -678,7 +706,7 @@ fn relay(
                     dec.push(&buf[..n], &mut conv);
                     if !conv.is_empty() {
                         if capture {
-                            captured.extend_from_slice(&conv);
+                            capture_append(&mut captured, &mut dropped, &mut full, &conv);
                         } else {
                             let _ = pipes::write_raw(out_h, &conv);
                         }
@@ -690,10 +718,13 @@ fn relay(
         dec.finish(&mut conv);
         if !conv.is_empty() {
             if capture {
-                captured.extend_from_slice(&conv);
+                capture_append(&mut captured, &mut dropped, &mut full, &conv);
             } else {
                 let _ = pipes::write_raw(out_h, &conv);
             }
+        }
+        if capture {
+            capture_finish(&mut captured, dropped);
         }
         captured
     });
@@ -704,6 +735,8 @@ fn relay(
         let mut dec = crate::encoding::Decoder::new(mode, oem_cp);
         let mut conv = Vec::new();
         let mut captured = Vec::new();
+        let mut dropped = 0usize;
+        let mut full = false;
         loop {
             match pipes::read_raw(stderr, &mut buf) {
                 Ok(0) | Err(_) => break,
@@ -712,7 +745,7 @@ fn relay(
                     dec.push(&buf[..n], &mut conv);
                     if !conv.is_empty() {
                         if capture {
-                            captured.extend_from_slice(&conv);
+                            capture_append(&mut captured, &mut dropped, &mut full, &conv);
                         } else {
                             let _ = pipes::write_raw(err_h, &conv);
                         }
@@ -724,10 +757,13 @@ fn relay(
         dec.finish(&mut conv);
         if !conv.is_empty() {
             if capture {
-                captured.extend_from_slice(&conv);
+                capture_append(&mut captured, &mut dropped, &mut full, &conv);
             } else {
                 let _ = pipes::write_raw(err_h, &conv);
             }
+        }
+        if capture {
+            capture_finish(&mut captured, dropped);
         }
         captured
     });
