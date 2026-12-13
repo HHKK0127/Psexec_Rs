@@ -138,9 +138,27 @@ impl Session {
             Some(self.caller.token())
         };
 
-        // -h のトークン変換。所有権のあるハンドルは spawn 後に閉じる。
+        // -h / -l のトークン変換。所有権のあるハンドルは spawn 後に閉じる。
         let mut extra: Vec<HANDLE> = Vec::new();
-        if self.settings.run_elevated {
+        if self.settings.run_limited {
+            if self.settings.run_elevated {
+                self.warn("-h は -l を優先するため無視します");
+            }
+            // 制限トークンはベーストークンから作る。SYSTEM（token=None）は自プロセスから。
+            let base = match token {
+                Some(t) => t,
+                None => {
+                    let t = token::process_token()
+                        .map_err(|e| PsexecRsError::RemoteSpawn(format!("-l: {}", e)))?;
+                    extra.push(t);
+                    t
+                }
+            };
+            let restricted = token::restricted_low_token(base)
+                .map_err(|e| PsexecRsError::RemoteSpawn(format!("-l: {}", e)))?;
+            extra.push(restricted);
+            token = Some(restricted);
+        } else if self.settings.run_elevated {
             if self.settings.run_as_system {
                 self.warn("-s は既に SYSTEM のため -h は不要です");
             } else if let Some(t) = token {
@@ -180,6 +198,7 @@ impl Session {
             no_profile: self.settings.no_profile,
             interactive: self.settings.interactive,
             show_on_winlogon: self.settings.show_on_winlogon,
+            limited: self.settings.run_limited,
             token,
             env,
             job: Some(&job),

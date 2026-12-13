@@ -37,6 +37,8 @@ pub struct SpawnArgs<'a> {
     pub interactive: bool,
     /// `-x`: Winlogon デスクトップ（`winsta0\winlogon`）に出す。
     pub show_on_winlogon: bool,
+    /// `-l`: 制限トークン。デスクトップを明示しないと初期化に失敗する。
+    pub limited: bool,
     pub token: Option<HANDLE>,
     /// CreateEnvironmentBlock のブロック（-i 用）。通常は null。
     pub env: *mut c_void,
@@ -68,7 +70,7 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
         hStdError: a.stderr,
         ..Default::default()
     };
-    if a.interactive || a.show_on_winlogon {
+    if a.interactive || a.show_on_winlogon || a.limited {
         si.lpDesktop = desktop.pwstr();
     }
 

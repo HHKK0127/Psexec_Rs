@@ -3,13 +3,15 @@ use std::ffi::c_void;
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LUID};
 use windows_sys::Win32::Security::{
-    AdjustTokenPrivileges, CheckTokenMembership, CreateWellKnownSid, DuplicateTokenEx,
-    GetTokenInformation, LookupPrivilegeValueW, RevertToSelf, SecurityImpersonation,
-    SetTokenInformation, TokenElevation, TokenLinkedToken, TokenPrimary, TokenSessionId,
-    TokenUser, WinBuiltinAdministratorsSid, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
+    AdjustTokenPrivileges, CheckTokenMembership, CreateRestrictedToken, CreateWellKnownSid,
+    DuplicateTokenEx, GetTokenInformation, LookupPrivilegeValueW, RevertToSelf,
+    SecurityImpersonation, SetTokenInformation, TokenElevation, TokenIntegrityLevel,
+    TokenLinkedToken, TokenPrimary, TokenSessionId, TokenUser, WinBuiltinAdministratorsSid,
+    WinLowLabelSid, DISABLE_MAX_PRIVILEGE, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
     TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS, TOKEN_ELEVATION, TOKEN_LINKED_TOKEN,
-    TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
+    TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
 };
+use windows_sys::Win32::System::SystemServices::SE_GROUP_INTEGRITY;
 use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
 use windows_sys::Win32::System::RemoteDesktop::{
     WTSEnumerateSessionsW, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQueryUserToken,
@@ -273,6 +275,15 @@ pub fn session_user_token(session_id: u32) -> Result<HANDLE> {
     }
 }
 
+/// 自プロセスの primary トークンを開く（`-s -l` の制限トークン作成に使う）。
+pub fn process_token() -> Result<HANDLE> {
+    let mut t: HANDLE = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut t) } == 0 {
+        return Err(PsexecRsError::win32("OpenProcessToken"));
+    }
+    Ok(t)
+}
+
 /// トークンが昇格済み（管理者の完全なトークン）か。
 pub fn is_elevated(token: HANDLE) -> Result<bool> {
     let mut elev = TOKEN_ELEVATION { TokenIsElevated: 0 };
@@ -327,4 +338,67 @@ pub fn linked_token(token: HANDLE) -> Result<Option<HANDLE>> {
         return Err(PsexecRsError::win32("DuplicateTokenEx(linked)"));
     }
     Ok(Some(primary))
+}
+
+/// 制限トークンを作り、整合性を Low にする。
+///
+/// フラグは `DISABLE_MAX_PRIVILEGE` のみ。`LUA_TOKEN` や `SidsToDisable` で
+/// Administrators を deny-only にすると、呼び出し元がネットワークログオンの
+/// トークンのとき子プロセスの初期化に失敗する（`0xC0000142`）。サービス用
+/// ウィンドウステーション（`Service-0x0-3e7$`）の DACL が SYSTEM と
+/// Administrators しか許さないためで、deny-only が成立するのはユーザー側の
+/// デスクトップを使う `-i` か、SYSTEM を保持する `-s` のときだけ。
+pub fn restricted_low_token(base: HANDLE) -> Result<HANDLE> {
+    let mut restricted: HANDLE = std::ptr::null_mut();
+    if unsafe {
+        CreateRestrictedToken(
+            base,
+            DISABLE_MAX_PRIVILEGE,
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            &mut restricted,
+        )
+    } == 0
+    {
+        return Err(PsexecRsError::win32("CreateRestrictedToken"));
+    }
+
+    // Low 整合性ラベル SID を作り、TOKEN_MANDATORY_LABEL の直後に置く。
+    let mut sid = [0u8; 32];
+    let mut sid_len = sid.len() as u32;
+    if unsafe {
+        CreateWellKnownSid(
+            WinLowLabelSid, std::ptr::null_mut(), sid.as_mut_ptr() as *mut c_void, &mut sid_len,
+        )
+    } == 0
+    {
+        unsafe { CloseHandle(restricted); }
+        return Err(PsexecRsError::win32("CreateWellKnownSid(WinLowLabelSid)"));
+    }
+    let label_size = std::mem::size_of::<TOKEN_MANDATORY_LABEL>();
+    // SID を構造体の直後に置く。SID 全体が収まる領域を確保する（`- sizeof(DWORD)` だと
+    // SID の書き込みが領域外になる）。
+    let alloc = label_size + sid_len as usize;
+    let mut buf = vec![0u64; (alloc + 7) / 8];
+    unsafe {
+        let label = buf.as_mut_ptr() as *mut TOKEN_MANDATORY_LABEL;
+        (*label).Label.Attributes = SE_GROUP_INTEGRITY as u32;
+        let sid_dst = (buf.as_mut_ptr() as *mut u8).add(label_size);
+        std::ptr::copy_nonoverlapping(sid.as_ptr(), sid_dst, sid_len as usize);
+        (*label).Label.Sid = sid_dst as *mut c_void;
+    }
+    if unsafe {
+        SetTokenInformation(
+            restricted, TokenIntegrityLevel, buf.as_ptr() as *const c_void, alloc as u32,
+        )
+    } == 0
+    {
+        unsafe { CloseHandle(restricted); }
+        return Err(PsexecRsError::win32("SetTokenInformation(TokenIntegrityLevel)"));
+    }
+    Ok(restricted)
 }
