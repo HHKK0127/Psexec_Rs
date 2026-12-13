@@ -7,3 +7,7 @@ Copyright 2026 HHKK0127
 
 PsExec は Microsoft Corporation の商標です。
 本プロジェクトは Microsoft と提携していません。
+
+本プロジェクトは QuickJS（Copyright (c) 2017-2021 Fabrice Bellard, MIT ライセンス）を
+rquickjs 経由で同梱しています。QuickJS のソースは rquickjs-sys に含まれ、ビルド時に
+コンパイルされます。
