@@ -10,6 +10,7 @@
 - ツールチェーンは同梱の `rust-toolchain.toml`（**1.93.1 / msvc**）で固定する。`rustup` が cwd のファイルを解決し、cargo と rustc を一致させる。更新は意図的に上げる
 - **前提: Visual Studio Build Tools の「C++ によるデスクトップ開発」（`cl.exe`）。** `rquickjs` が QuickJS の C ソースを `cc` 経由でビルドするため。無いと `sync_build.sh` が先頭で停止する
 - 注意: PATH 上の `rustc` が別ツールチェーン（例: scoop の rustc）だと、cargo が渡す `TARGET` と実際のリンカが食い違い、C 依存のリンクが `LNK2019`（`__mingw_*`）で落ちる。根本は `rustup default` を msvc にするか、PATH から外すこと
+- 成果物にビルド環境の実パスを残さないため、`sync_build.sh` は `--remap-path-prefix=<Windows home>=/build` を付ける。panic メッセージのソースパスは `strip` では消えない（`RUSTFLAGS` は WSL から Windows へ渡らないので `WSLENV` に登録する）
 
 ## 昇格実行（psworker）
 
@@ -20,6 +21,8 @@ WSL から昇格コマンドをヘッドレスに実行するための常駐ワ�
 - `C:\Temp\psreq\req.ps1` を監視し、置かれたら `powershell -File` で実行する
 - 出力は `out.tmp` に書いてから `Move-Item -Force` で `out.txt` にリネームする（読みかけを読まない）
 - `.cmd` の拡張子ディスパッチはしない。cmd を実行したいときは `req.ps1` の中で `cmd.exe /d /c ...` を呼ぶ
+- **1 リクエストの上限は 600 秒。** 超えたら子とその子孫を `taskkill /PID <pid> /T /F` で止め、`out.txt` に `TIMEOUT` を書いて次のリクエストを受け付ける（ハングした MCP がワーカーを道連れにしない）
+- WSL 側の `runreq.sh` もタイムアウト時にハングした `psexec_rs.exe` を WMI（`Win32_Process.Terminate`）で止める。非昇格からでも効く
 
 ### 実行側の規約
 
