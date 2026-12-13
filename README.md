@@ -227,7 +227,7 @@ src/
 - `-d` の子の出力は破棄されます（受け取る先がありません）
 - `-d` の子が終了しない限り、サービスと exe は残ります
 - `-i` はログオン中のセッションが必要です
-- Store アプリ版の `notepad` / `calc` などは `-i` でも起動しません（AppModel 経由の起動は未対応）
+- Store アプリ版の `notepad` / `calc` などは `-i` でも起動しません（AppModel 経由の起動は未対応）。`explorer.exe "shell:AppsFolder\<AUMID>"` での回避策は [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) を参照
 - `-n` は TCP 接続とパイプ接続に効きます。名前解決（DNS）は対象外です。SMB の認証・交渉（`WNetAddConnection2W`）は中断できないため、TCP 445 が応答しないホストでは OS 既定の待ち（到達不能ホストで約 50 秒）で `-4` になります
 - 実機での自動統合テストは `scripts/test_e2e.ps1` にありますが、CI は未整備です
 

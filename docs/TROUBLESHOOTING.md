@@ -11,7 +11,24 @@
 
 - 症状: `-i notepad.exe` が終了コード 0 を返すのにウィンドウが出ない
 - 原因: この Windows の notepad / calc は Store アプリ版で、`CreateProcessAsUserW` では起動しない（AppModel 経由の起動が要る）
-- 対処: 古典 Win32 の exe（`charmap.exe`、`mspaint.exe`、`winver.exe` など）を使う。AppModel 経由の起動は未対応
+- 対処1: 古典 Win32 の exe（`charmap.exe`、`mspaint.exe`、`winver.exe` など）を使う
+- 対処2: `explorer.exe` に `shell:AppsFolder\<AUMID>` を渡して起動する
+
+Store アプリは AUMID（Application User Model ID）で起動します。AUMID は対象機で次を実行して調べます（`メモ帳` の部分はアプリ名の一部）。
+
+```powershell
+Get-StartApps | Where-Object Name -match 'メモ帳'
+```
+
+得た AUMID を `shell:AppsFolder\` に付けて `explorer.exe` に渡します。
+
+```bat
+psexec_rs \\host -s -i -d explorer.exe "shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"
+```
+
+- `-i` と `-d` が必須です。`shell:` はセッション内で解決されるため、`-i` が無いと起動しません。`-d` は explorer が即座に戻るためです
+- AUMID はアプリとバージョンで異なります。必ず対象機で `Get-StartApps` で確認してください
+- 古典 Win32 アプリは従来どおり直接指定します（`-i notepad.exe` ではなく `-i charmap.exe` 等）
 
 ## `-i` は `-u` のユーザーでは動かない
 
