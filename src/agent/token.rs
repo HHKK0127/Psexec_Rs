@@ -22,6 +22,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::error::{PsexecRsError, Result};
+use crate::win::Wide;
 
 const SID_MAX: usize = 68;
 
@@ -180,6 +181,8 @@ pub fn enable_privilege(name: windows_sys::core::PCWSTR) -> Result<()> {
             PrivilegeCount: 1,
             Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }],
         };
+        // 第2引数 DisableAllPrivileges=0 なので、列挙した特権だけを変更する
+        // （既存の有効特権は巻き込まない）。
         let set = if found != 0 {
             AdjustTokenPrivileges(token, 0, &tp, 0, std::ptr::null_mut(), std::ptr::null_mut())
         } else {
@@ -193,6 +196,13 @@ pub fn enable_privilege(name: windows_sys::core::PCWSTR) -> Result<()> {
         }
         Ok(())
     }
+}
+
+/// `SeIncreaseBasePriorityPrivilege` を有効化する。`-high` 以上（Normal より高い優先度）の
+/// 設定に要る。付与されていない場合は Err を返す（呼び出し側は続行してよい）。
+pub fn enable_increase_base_priority() -> Result<()> {
+    let name = Wide::new("SeIncreaseBasePriorityPrivilege");
+    enable_privilege(name.pcwstr())
 }
 
 /// WTS のセッション一覧（SessionId, State）。失敗したら空。

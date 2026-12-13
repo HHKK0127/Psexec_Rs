@@ -133,6 +133,10 @@ fn run_body() {
     // 無意味になった自ツールの再起動時削除エントリを先に掃除する（失敗は無視）。
     pending::sweep();
 
+    // 高優先度（`-high` 以上）の設定に要る特権を有効化する。付与されていなければ
+    // 無視して続行する（SetPriorityClass 側が失敗時に警告する）。
+    let _ = token::enable_increase_base_priority();
+
     let base = PIPE_BASE.lock().map(|g| g.clone()).unwrap_or_default();
     let mut session = match session::open(&base) {
         Ok(s) => s,

@@ -35,7 +35,9 @@
 | sweep: 他製品のサービス | 触らない |
 | sweep: 親 PID 生存の自サービス | 残す |
 
-`-l` の Administrators deny-only（`LUA_TOKEN` / `SidsToDisable`）は、非対話の呼び出し元トークンで子が `0xC0000142` になるため使わない（`docs/TROUBLESHOOTING.md`）。`-h -u` の実測は資格情報が無く未実施（`-h -i` でリンク先トークン経路を確認）。`-background` は `PROCESS_MODE_BACKGROUND_BEGIN` が他プロセスに設定できない（`ERROR_INVALID_PARAMETER`）ため IDLE 優先度で代替した。既存の `-high` / `-realtime` / `-abovenormal` は子が Normal のままになる（サービス側の `SeIncreaseBasePriorityPrivilege` が無効。既存挙動、v0.3.2 の対象外）。
+`-l` の Administrators deny-only（`LUA_TOKEN` / `SidsToDisable`）は、非対話の呼び出し元トークンで子が `0xC0000142` になるため使わない（`docs/TROUBLESHOOTING.md`）。`-h -u` の実測は資格情報が無く未実施（`-h -i` でリンク先トークン経路を確認）。`-background` は `PROCESS_MODE_BACKGROUND_BEGIN` が他プロセスに設定できない（`ERROR_INVALID_PARAMETER`）ため IDLE 優先度で代替した。
+
+**訂正（v0.3.3-1）**: v0.3.2 で「`-high` / `-realtime` / `-abovenormal` は子が Normal のまま」と記録したが、これは `cmd` の孫 powershell を測った**計測アーティファクト**だった。子プロセス（powershell 直下）は `-low`=4 / `-belownormal`=6 / `-abovenormal`=10 / `-high`=13 / `-realtime`=24、`cmd` 本体も Idle/AboveNormal/High/RealTime と**正しく設定される**（回帰ではない）。
 
 ### v0.3.1（2026-12-13）
 
