@@ -9,6 +9,7 @@ Psexec_rs の開発作業でエージェントが守る規約。作業規約・�
 - **各コミットの前に `cargo build --release` が 0 エラー 0 警告**であること。警告を残したまま次へ進まない
 - `cargo test --release` も通すこと
 - 各段階で `git push origin main` してよい。ユーザーの指示があれば必ず push する
+- **タグを打つ前に、その HEAD の CI が success であることを確認する**
 - `Co-authored-by` は付けない。author は `HHKK0127 <269357119+HHKK0127@users.noreply.github.com>`
 - Windows ビルドは `scripts/sync_build.sh`（ミラー `C:\Temp\psexec_rs-build`）経由。ミラーを直接編集しない
 - 指示された順序を守る。飛ばさない
