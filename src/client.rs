@@ -431,8 +431,15 @@ unsafe extern "system" fn on_ctrl(_t: u32) -> windows_sys::core::BOOL {
 }
 
 /// 子の stdio をコンソールと中継し、終了コードを受け取る。
-/// `cp` が `Some` のとき、stdout / stderr をそのコードページから UTF-8 へ変換する。
-fn relay(control: HANDLE, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE, cp: Option<u32>) -> i32 {
+/// stdout / stderr は別々の `Decoder` で符号化を判定する。
+fn relay(
+    control: HANDLE,
+    stdin: HANDLE,
+    stdout: HANDLE,
+    stderr: HANDLE,
+    mode: crate::encoding::EncMode,
+    oem_cp: u32,
+) -> i32 {
     // HANDLE は Send でないため isize に落としてスレッドへ渡す。
     let in_h = win::std_handle(STD_INPUT_HANDLE) as isize;
     let out_h = win::std_handle(STD_OUTPUT_HANDLE) as isize;
@@ -460,7 +467,7 @@ fn relay(control: HANDLE, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE, cp: Opt
         let stdout = stdout_v as HANDLE;
         let out_h = out_h as HANDLE;
         let mut buf = [0u8; 8192];
-        let mut dec = crate::encoding::Decoder::new(cp);
+        let mut dec = crate::encoding::Decoder::new(mode, oem_cp);
         let mut conv = Vec::new();
         loop {
             match pipes::read_raw(stdout, &mut buf) {
@@ -484,7 +491,7 @@ fn relay(control: HANDLE, stdin: HANDLE, stdout: HANDLE, stderr: HANDLE, cp: Opt
         let stderr = stderr_v as HANDLE;
         let err_h = err_h as HANDLE;
         let mut buf = [0u8; 8192];
-        let mut dec = crate::encoding::Decoder::new(cp);
+        let mut dec = crate::encoding::Decoder::new(mode, oem_cp);
         let mut conv = Vec::new();
         loop {
             match pipes::read_raw(stderr, &mut buf) {
@@ -783,12 +790,8 @@ fn run_host(
         return Ok(0);
     }
 
-    // サービスの OEM コードページと `--encoding` から変換元を決める。
-    let cp = crate::encoding::resolve_cp(opts.encoding, oem_cp);
-    if opts.encoding == crate::encoding::EncMode::Auto && oem_cp == 932 {
-        tr.mark("encoding-cp932");
-    }
-    let code = relay(control, stdin, stdout, stderr, cp);
+    // stdout / stderr は別々に符号化を判定する（サービスの OEM CP は補助）。
+    let code = relay(control, stdin, stdout, stderr, opts.encoding, oem_cp);
     tr.total("relay");
 
     for h in [control, stdin, stdout, stderr] {
