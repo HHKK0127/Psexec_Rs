@@ -7,10 +7,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetFileAttributesW, MoveFileExW, INVALID_FILE_ATTRIBUTES, MOVEFILE_DELAY_UNTIL_REBOOT,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessAsUserW, CreateProcessW, ResumeThread, SetPriorityClass,
-    SetProcessAffinityMask, TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE,
+    CreateProcessAsUserW, CreateProcessW, ResumeThread, SetPriorityClass, SetProcessAffinityMask,
+    SetProcessInformation, TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE,
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, IDLE_PRIORITY_CLASS,
-    PROCESS_INFORMATION, PROCESS_MODE_BACKGROUND_BEGIN, STARTF_USESTDHANDLES, STARTUPINFOW,
+    MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW, PROCESS_INFORMATION,
+    PROCESS_MODE_BACKGROUND_BEGIN, ProcessMemoryPriority, STARTF_USESTDHANDLES, STARTUPINFOW,
 };
 
 use crate::agent::job::Job;
@@ -140,14 +141,31 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
         CloseHandle(pi.hThread);
         // 背景モード。`PROCESS_MODE_BACKGROUND_BEGIN` は Windows が自プロセスにしか
         // 設定を許さない（他プロセスでは ERROR_INVALID_PARAMETER 87）。他プロセスには
-        // 効果の近い IDLE 優先度で代替する。
-        if a.background && SetPriorityClass(pi.hProcess, PROCESS_MODE_BACKGROUND_BEGIN) == 0 {
-            if SetPriorityClass(pi.hProcess, IDLE_PRIORITY_CLASS) == 0 {
+        // CPU を IDLE、メモリを Low、I/O を Very Low にして近づける（`-low` との差は
+        // メモリと I/O だけ）。
+        if a.background {
+            if SetPriorityClass(pi.hProcess, PROCESS_MODE_BACKGROUND_BEGIN) == 0
+                && SetPriorityClass(pi.hProcess, IDLE_PRIORITY_CLASS) == 0
+            {
                 warnings.push(format!(
-                    "-background: 設定に失敗しました: {}",
+                    "-background: CPU 優先度の設定に失敗しました: {}",
                     std::io::Error::from_raw_os_error(crate::win::last_error() as i32)
                 ));
             }
+            let mp = MEMORY_PRIORITY_INFORMATION { MemoryPriority: MEMORY_PRIORITY_LOW };
+            if SetProcessInformation(
+                pi.hProcess,
+                ProcessMemoryPriority,
+                &mp as *const MEMORY_PRIORITY_INFORMATION as *const c_void,
+                size_of::<MEMORY_PRIORITY_INFORMATION>() as u32,
+            ) == 0
+            {
+                warnings.push(format!(
+                    "-background: メモリ優先度の設定に失敗しました: {}",
+                    std::io::Error::from_raw_os_error(crate::win::last_error() as i32)
+                ));
+            }
+            set_io_priority_very_low(pi.hProcess);
         }
     }
 
@@ -223,3 +241,27 @@ pub fn spawn_self_delete(paths: &[PathBuf]) -> bool {
 }
 
 pub fn _unused(_: *const c_void) {}
+
+/// `-background`: I/O 優先度を Very Low にする。`NtSetInformationProcess` は windows-sys に
+/// 無いため ntdll から直に呼ぶ。失敗は無視する（未対応環境）。
+fn set_io_priority_very_low(process: HANDLE) {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    // NtSetInformationProcess(HANDLE, PROCESSINFOCLASS, PVOID, ULONG) -> NTSTATUS
+    type NtSetInformationProcess =
+        unsafe extern "system" fn(HANDLE, u32, *const c_void, u32) -> i32;
+
+    unsafe {
+        let ntdll = Wide::new("ntdll.dll");
+        let h = GetModuleHandleW(ntdll.pcwstr());
+        if h.is_null() {
+            return;
+        }
+        let Some(addr) = GetProcAddress(h, b"NtSetInformationProcess\0".as_ptr()) else {
+            return;
+        };
+        let f: NtSetInformationProcess = std::mem::transmute(addr);
+        // ProcessIoPriority = 33、IO_PRIORITY_VERY_LOW = 0
+        let prio: u32 = 0;
+        let _ = f(process, 33, &prio as *const u32 as *const c_void, 4);
+    }
+}

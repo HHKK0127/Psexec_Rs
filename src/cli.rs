@@ -825,7 +825,7 @@ pub fn print_help() {
     println!();
     println!("Other:");
     println!("  -accepteula              Accept EULA");
-    println!("  -background / -bg        Run in background mode");
+    println!("  -background / -bg        Background mode (CPU=Idle, memory=Low, I/O=VeryLow; -low differs only in memory/I/O)");
     println!();
     println!("Exit codes (tool errors are negative; child exit codes pass through):");
     println!("  -1 internal   -2 args      -3 local spawn  -4 ADMIN$ copy  -5 timeout");
