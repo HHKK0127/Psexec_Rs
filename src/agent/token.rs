@@ -36,19 +36,6 @@ impl Caller {
     pub fn token(&self) -> HANDLE {
         self.token
     }
-
-    pub fn set_session(&self, id: u32) -> Result<()> {
-        if unsafe {
-            SetTokenInformation(
-                self.token, TokenSessionId,
-                &id as *const u32 as *const c_void, 4,
-            )
-        } == 0
-        {
-            return Err(PsexecRsError::win32("SetTokenInformation"));
-        }
-        Ok(())
-    }
 }
 
 impl Drop for Caller {

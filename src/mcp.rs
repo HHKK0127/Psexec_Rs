@@ -537,18 +537,17 @@ fn read_capped<R: std::io::Read + Send + 'static>(
     })
 }
 
-/// 256KB を超えていたら切って印を付ける。切ったら true。
+/// 上限（`MAX_OUTPUT`）を超えていたら切って `[truncated]` を付ける。切ったら true。
 fn truncate(s: &mut String) -> bool {
     if s.len() <= MAX_OUTPUT {
         return false;
     }
-    let cut = s.len() - MAX_OUTPUT;
     let mut end = MAX_OUTPUT;
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;
     }
     s.truncate(end);
-    s.push_str(&format!("\n[... truncated {} bytes]", cut));
+    s.push_str("\n[truncated]");
     true
 }
 

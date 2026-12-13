@@ -394,7 +394,6 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
             }
 
             // Kill if hung
-            // TODO(M4): -h は昇格。help は /? に移す
             "-killhung" => {
                 cli.kill_if_hung = true;
             }
