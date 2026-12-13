@@ -12,6 +12,60 @@
 
 ## 検証済み
 
+### 出力の符号化の自動判定（v0.3.0-1、2026-12-13）
+
+子の stdout / stderr を別々に判定する。`\\127.0.0.1` で実測。
+
+| 条件 | 結果 |
+|------|------|
+| `cmd /c "chcp 65001 >nul & echo 日本語"`（UTF-8） | UTF-8 と判定、日本語が正しい、U+FFFD なし |
+| `ipconfig`（CP932） | CP932 と判定、UTF-8 で正しい |
+| `dir`（日本語ファイル名、CP932） | 正しい |
+| 200 行の日本語（CP932） | 200 行、文字落ちなし、U+FFFD なし |
+| 同一ストリームで ASCII → CP932 | ASCII は即時、切替後も正しい |
+| `--encoding raw` で exe を `type` | バイナリ無傷 |
+| `--encoding cp932` を UTF-8 出力に強制 | auto と異なる（上書きが効く） |
+| `dotnet --info`（UTF-8） | 化けない |
+| `winget list` | App Execution Alias のため `-9`（起動不可。環境の制約） |
+
+単体テスト（`src/encoding.rs`）: `Undecided` の保留、UTF-8→CP932 切替、BOM 除去、1 バイトずつの持ち越し、stdout/stderr の独立判定。
+
+### 昇格チェック（v0.3.0-2、2026-12-13）
+
+| 条件 | 結果 |
+|------|------|
+| 非昇格 + `\\127.0.0.1 cmd /c whoami` | `-13`、trace に connect なし |
+| 非昇格 + `-s`（ローカル） | `-13` |
+| 非昇格 + ローカル（`-s`/`-i` なし） | 実行（昇格不要） |
+| 非昇格 + `cred list` | 0 |
+
+### `-c` の完全性検査（v0.3.0-3、2026-12-13）
+
+| 条件 | 結果 |
+|------|------|
+| 新規コピー | trace に `copy-app-hash`、実行成功 |
+| 再利用（同名あり） | trace に `copy-app-size`、`(reused)` |
+| 再利用でサイズ不一致（リモートを切り詰め） | `-8`、`size mismatch (reuse): 100001 != 339968`、残留 0 |
+
+SHA-256 は単体テスト（`sha256_of_known_bytes`）で担保。ハッシュ不一致は決定的に再現できないため未実測（サイズ不一致と同じ削除・`-8` 経路）。
+
+### `--dry-run`（v0.3.0-5、2026-12-13）
+
+- 非昇格 + `--dry-run -s -a 1 -c C:\Temp\tool.exe` → rc=0、`Get-Service` に増加なし、計画を表示
+- MCP の `dry_run` → `isError` なし、本文に計画
+- オプションは app より前に置く（PsExec 互換）
+
+### `--parallel N`（v0.3.0-6、2026-12-13）
+
+| 条件 | 結果 |
+|------|------|
+| 4 ホスト（1 つ不正）+ `--parallel 4` | rc=`-5`、4 ブロック、残留 0 |
+| 直列 4 ホスト / `--parallel 4` の所要 | 4.7 秒 / 2.3 秒（約 1 ホスト分） |
+| `--parallel 99` | 16 にクランプし警告 |
+| `--parallel 1` | 直列と同一出力 |
+| `--parallel 4` + Ctrl-C（`ping -n 60`） | 全ホストが `-11`、残留 0 |
+| `--parallel 4 --dry-run` | rc=0、ホストを順に表示 |
+
 ### MCP（`tests/mcp.ps1`、2026-12-11）
 
 昇格実行: `ALL OK (pass 9)`（`psexec_run` を含む）。非昇格実行: `ALL OK (pass 9)`（`psexec_run` と昇格メッセージ以外のケースは skip）。`-NoExec` も `ALL OK (pass 9)`。

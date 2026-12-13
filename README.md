@@ -44,6 +44,11 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 | `\\*`（全ホスト列挙） | 実装済み |
 | `cred` サブコマンド（Credential Manager の set / del / list） | 実装済み |
 | `--profile`（Credential Manager のパスワード） | 実装済み |
+| `--encoding`（出力の符号化をストリーム単位で自動判定 / 上書き） | 実装済み |
+| `--parallel N`（ホスト並列実行、1〜16） | 実装済み |
+| `--dry-run`（接続せず解決結果を表示） | 実装済み |
+| `-13`（非昇格を接続前に検出） | 実装済み |
+| `-c` の完全性検査（コピー後にサイズと SHA-256 を照合） | 実装済み |
 | `mcp`（MCP サーバ、JSON-RPC over stdio） | 実装済み |
 
 旧版の MCP プロトタイプ（`rmcp` / `schemars` ベース）と、`windows` クレート時代の Win32 実装は `docs/removed/` に退避してあります（現行の `mcp` は外部クレートに依存しない自前実装です）。
@@ -57,10 +62,12 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 
 ```
 psexec_rs \\computer[,computer2[,...] | @file]
-          [-u user [-p psswd | -p@ file[-d]]]
+          [-u user [-p psswd | -p@ file[-d]]] [--profile name]
           [-n s] [-s|-e] [-x] [-i [session]]
           [-c [-f|-v]] [-w directory] [-d] [-t secs]
-          [-env KEY=VAL ...] [-<priority>] [-a n,n,...] cmd [arguments]
+          [-env KEY=VAL ...] [-<priority>] [-a n,n,...]
+          [--encoding auto|utf8|cp932|raw] [--parallel n] [--dry-run]
+          cmd [arguments]
 ```
 
 ### 例
@@ -109,6 +116,7 @@ psexec_rs \\srv01 -t 60 cmd /c ping -n 100 127.0.0.1
 | -10 | タイムアウト超過 |
 | -11 | Ctrl-C による中断 |
 | -12 | 認証失敗（資格情報が違う / サービスログオン失敗） |
+| -13 | 非昇格（接続前に検出。管理者として実行してください） |
 
 ## MCP サーバ
 
@@ -277,6 +285,14 @@ PsExec は Microsoft Corporation の商標です。本プロジェクトは Micr
 新規に追加するソースファイルには `// SPDX-License-Identifier: MIT OR Apache-2.0` を入れてください。
 
 CLI の構文と終了コードの慣習は、Sysinternals PsExec と PowerAdmin PAExec に倣っています。実装は独立したものです。
+
+### PsExec との主な違い
+
+- **出力の符号化を自動判定する。** 子の stdout / stderr を別々に判定し、UTF-8 ならそのまま、CP932 なら UTF-8 に変換して出す（`--encoding` で上書き可）。`GetOEMCP` だけでは winget のように UTF-8 を吐くツールを誤変換するため、ストリーム単位で判定する
+- `-c` はコピー後にサイズと SHA-256 を照合し、不一致なら実行せず `-8` で止める
+- 非昇格を接続前に検出して `-13` で止める（`-4` まで進んで原因が分からない事態を避ける）
+- `--parallel N` で複数ホストを並列実行できる（出力はホスト単位でまとめて出る）
+- `--dry-run` で接続せず実行計画を確認できる
 
 ---
 

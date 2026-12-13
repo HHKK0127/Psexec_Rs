@@ -2,6 +2,22 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.3.0] - 2026-12-13
+
+### 追加
+
+- `--encoding auto|utf8|cp932|raw`（`sjis` は `cp932` の別名、既定 `auto`）。子の stdout / stderr を**別々に**符号化判定し、UTF-8 はそのまま、CP932 は UTF-8 に変換して出す。判定はストリーム単位の状態機械で、先頭の UTF-8 BOM は剥がす。`GetOEMCP` は補助にだけ使う
+- `--parallel N`（1〜16、既定 1）。複数ホストを並列実行。出力はホスト単位でバッファし、`=== host ===` を先頭に付けて完了順に一括で出す。終了コードはホスト順で最初の非 0
+- `--dry-run`。接続・サービス作成・コピーをせず、ホスト一覧・サービス名・リモートパス・コマンドライン・有効フラグ・コピー元の SHA-256・encoding を表示。昇格チェックも飛ばす
+- 非昇格を接続前に検出して `-13`（`EXIT_NOT_ELEVATED`）で終了。`cred` / `mcp` / `--dry-run` は対象外
+- `-c` の完全性検査。コピー前にローカルのサイズと SHA-256、コピー後にリモートのサイズと SHA-256 を照合し、不一致ならリモートを削除して `-8`。再利用時はサイズのみ照合
+- MCP の `psexec_run` に `encoding` / `dry_run` / `parallel` を追加
+
+### 変更
+
+- `docs/TROUBLESHOOTING.md` に Store アプリの起動方法（`explorer.exe "shell:AppsFolder\<AUMID>"`）を追記
+- README に「PsExec との主な違い」を追加
+
 ## [0.2.3] - 2026-12-13
 
 ### 修正
