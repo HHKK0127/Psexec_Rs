@@ -190,6 +190,18 @@ fn tool_defs() -> Value {
             "name": "psexec_list_hosts",
             "description": "List computers in the domain (like \\\\*). Does not run anything.",
             "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "execute",
+            "description": "Run JavaScript in a sandbox (Code Mode). Only `psexec.*` and `console.log` are available; no filesystem or network access. Synchronous, no promises. The last expression is returned.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "script": {"type": "string", "description": "JavaScript source"},
+                    "timeout_sec": {"type": "number", "description": "Script wall-clock limit, default 600, max 3600"}
+                },
+                "required": ["script"]
+            }
         }
     ])
 }
@@ -210,6 +222,7 @@ fn tools_call(id: Value, v: &Value, ctx: &Ctx) -> Value {
     match name {
         "psexec_run" => tool_run(id, &args, ctx),
         "psexec_list_hosts" => tool_list_hosts(id),
+        "execute" => tool_execute(id, &args, ctx),
         _ => ok(id, tool_err_text(&format!("unknown tool: {}", name))),
     }
 }
@@ -219,6 +232,47 @@ fn tool_list_hosts(id: Value) -> Value {
     match crate::client::enumerate_hosts() {
         Ok(list) => ok(id, json!({"content": [{"type": "text", "text": list.join("\n")}]})),
         Err(e) => ok(id, tool_err_text(&format!("列挙できませんでした: {}", e))),
+    }
+}
+
+/// `execute`: サンドボックスで JavaScript を実行する（Code Mode）。
+///
+/// v0.4.0-1 は骨格。エンジンへスクリプトを渡し、最後の式とログを返すだけ。
+/// `psexec.*` の公開は v0.4.0-2 以降で足す。
+fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
+    let script = args.get("script").and_then(|v| v.as_str()).unwrap_or("");
+    // 非昇格なら子を起動できないので、`psexec_run` と同じくここで止める。
+    if !ctx.elevated {
+        return ok(id, tool_err_text(ELEVATION_MSG));
+    }
+
+    // スクリプト全体の上限（既定 600、上限 3600）。
+    let mut time_sec = args.get("timeout_sec").and_then(|v| v.as_u64()).unwrap_or(600);
+    if time_sec == 0 {
+        time_sec = 600;
+    }
+    if time_sec > 3600 {
+        time_sec = 3600;
+    }
+    let limits = crate::jsengine::Limits {
+        time_ms: time_sec * 1000,
+        ..crate::jsengine::Limits::default()
+    };
+
+    let start = std::time::Instant::now();
+    match crate::jsengine::run(script, &limits) {
+        Ok(o) => {
+            let body = json!({
+                "return": o.value,
+                "logs": o.logs,
+                "results": [],
+                "elapsedMs": start.elapsed().as_millis() as u64,
+                "truncated": false
+            });
+            let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
+            ok(id, json!({"content": [{"type": "text", "text": text}]}))
+        }
+        Err(e) => ok(id, tool_err_text(&format!("{}", e))),
     }
 }
 

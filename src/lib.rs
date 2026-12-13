@@ -5,6 +5,7 @@ pub mod consts;
 pub mod cred;
 pub mod encoding;
 pub mod error;
+pub mod jsengine;
 pub mod mcp;
 pub mod pipes;
 pub mod proto;

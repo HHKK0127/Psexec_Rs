@@ -115,7 +115,10 @@ else { Bad 'initialize protocolVersion' }
 Send-Line $script:Proc '{"jsonrpc":"2.0","method":"notifications/initialized"}'
 
 $tl = Exchange 'tools/list' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' 2
-if ($tl -and @($tl.result.tools).Count -eq 2) { Ok 'tools/list = 2' } else { Bad 'tools/list = 2' }
+$names = @($tl.result.tools | ForEach-Object { $_.name })
+if ($tl -and $names.Count -eq 3 -and $names -contains 'psexec_run' -and $names -contains 'psexec_list_hosts' -and $names -contains 'execute') {
+    Ok "tools/list = $($names -join ', ')"
+} else { Bad "tools/list names: $($names -join ', ')" }
 if ($tl -and $tl.id -eq 2) { Ok 'notification is silent' }
 
 # unknown tool -> isError (protocol-level; does not spawn anything)
