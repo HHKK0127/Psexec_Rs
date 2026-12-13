@@ -90,7 +90,7 @@ impl Session {
         // -i はアクティブセッションのユーザートークンで起動する
         let mut user_token: Option<HANDLE> = None;
         let mut env: *mut c_void = std::ptr::null_mut();
-        let token = if self.settings.show_on_winlogon {
+        let mut token = if self.settings.show_on_winlogon {
             // -x: Winlogon デスクトップは SYSTEM でないとアクセスできない。
             // -i 併用時はそのセッションで SYSTEM を動かすため、自トークンを複製して
             // セッション ID を差し替える。 -i 無しはトークン None（サービス権限 = SYSTEM）。
@@ -138,6 +138,29 @@ impl Session {
             Some(self.caller.token())
         };
 
+        // -h のトークン変換。所有権のあるハンドルは spawn 後に閉じる。
+        let mut extra: Vec<HANDLE> = Vec::new();
+        if self.settings.run_elevated {
+            if self.settings.run_as_system {
+                self.warn("-s は既に SYSTEM のため -h は不要です");
+            } else if let Some(t) = token {
+                match token::is_elevated(t) {
+                    Ok(true) => {}
+                    Ok(false) => match token::linked_token(t) {
+                        Ok(Some(linked)) => {
+                            extra.push(linked);
+                            token = Some(linked);
+                        }
+                        Ok(None) => self.warn(
+                            "-h: リンクされた管理者トークンが無いため、元のトークンで起動します",
+                        ),
+                        Err(e) => self.warn(&format!("-h: {}", e)),
+                    },
+                    Err(e) => self.warn(&format!("-h: {}", e)),
+                }
+            }
+        }
+
         let (stdin, stdout, stderr, nul) = if self.settings.dont_wait {
             let n = open_nul()?;
             (n, n, n, Some(n))
@@ -168,6 +191,9 @@ impl Session {
         }
         if let Some(t) = user_token {
             unsafe { CloseHandle(t); }
+        }
+        for h in extra {
+            unsafe { CloseHandle(h); }
         }
         let spawned = spawned?;
 

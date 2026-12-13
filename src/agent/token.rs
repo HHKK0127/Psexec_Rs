@@ -5,8 +5,9 @@ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LUID};
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, CheckTokenMembership, CreateWellKnownSid, DuplicateTokenEx,
     GetTokenInformation, LookupPrivilegeValueW, RevertToSelf, SecurityImpersonation,
-    SetTokenInformation, TokenPrimary, TokenSessionId, TokenUser, WinBuiltinAdministratorsSid,
-    LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS,
+    SetTokenInformation, TokenElevation, TokenLinkedToken, TokenPrimary, TokenSessionId,
+    TokenUser, WinBuiltinAdministratorsSid, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS, TOKEN_ELEVATION, TOKEN_LINKED_TOKEN,
     TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
@@ -270,4 +271,60 @@ pub fn session_user_token(session_id: u32) -> Result<HANDLE> {
         }
         Ok(primary)
     }
+}
+
+/// トークンが昇格済み（管理者の完全なトークン）か。
+pub fn is_elevated(token: HANDLE) -> Result<bool> {
+    let mut elev = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut needed = 0u32;
+    if unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elev as *mut TOKEN_ELEVATION as *mut c_void,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut needed,
+        )
+    } == 0
+    {
+        return Err(PsexecRsError::win32("GetTokenInformation(TokenElevation)"));
+    }
+    Ok(elev.TokenIsElevated != 0)
+}
+
+/// UAC のリンク先（昇格）トークンを複製して返す。リンクが無ければ None。
+pub fn linked_token(token: HANDLE) -> Result<Option<HANDLE>> {
+    let mut needed = 0u32;
+    unsafe {
+        GetTokenInformation(token, TokenLinkedToken, std::ptr::null_mut(), 0, &mut needed);
+    }
+    if needed == 0 {
+        return Ok(None);
+    }
+    // 8 バイト境界を保証するため u64 単位で確保する。
+    let mut buf = vec![0u64; (needed as usize + 7) / 8];
+    if unsafe {
+        GetTokenInformation(
+            token, TokenLinkedToken, buf.as_mut_ptr() as *mut c_void, needed, &mut needed,
+        )
+    } == 0
+    {
+        return Ok(None);
+    }
+    let linked = unsafe { &*(buf.as_ptr() as *const TOKEN_LINKED_TOKEN) };
+    if linked.LinkedToken.is_null() {
+        return Ok(None);
+    }
+    let mut primary: HANDLE = std::ptr::null_mut();
+    let ok = unsafe {
+        DuplicateTokenEx(
+            linked.LinkedToken, TOKEN_ALL_ACCESS, std::ptr::null(),
+            SecurityImpersonation, TokenPrimary, &mut primary,
+        )
+    };
+    unsafe { CloseHandle(linked.LinkedToken); }
+    if ok == 0 {
+        return Err(PsexecRsError::win32("DuplicateTokenEx(linked)"));
+    }
+    Ok(Some(primary))
 }

@@ -169,8 +169,8 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
         }
 
         match arg.as_str() {
-            // Help options
-            "-?" | "/?" | "-h" | "--help" => {
+            // Help options（-h は昇格に転用。help は -? / /? / --help）
+            "-?" | "/?" | "--help" => {
                 cli.show_help = true;
                 return Ok(cli);
             }
@@ -429,7 +429,7 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
             "-x" | "-console" => {
                 cli.console = true;
             }
-            "-elevated" | "-elevate" => {
+            "-h" | "-elevated" | "-elevate" => {
                 cli.elevate = true;
             }
 
@@ -764,7 +764,7 @@ pub fn print_help() {
     println!("Usage: psexec_rs [\\\\computer[,computer[,...]] | @file] [options] program [arguments]");
     println!();
     println!("Options:");
-    println!("  -? /? -h --help          Show this help");
+    println!("  -? /? --help             Show this help");
     println!("  -u user                  Username for authentication");
     println!("  -p password              Password for authentication");
     println!("  --profile name           Password from Credential Manager (psexec_rs/<name>, requires -u)");
@@ -794,7 +794,7 @@ pub fn print_help() {
     println!("  -d                       Don't wait for process to terminate");
     println!("  -n seconds               Timeout for connection (default: 60)");
     println!("  -t seconds               Terminate process after specified seconds");
-    println!("  -h                       Kill process if hung");
+    println!("  -killhung                Kill process if hung");
     println!();
     println!("Priority:");
     println!("  -realtime / -r           Run with REALTIME priority");
@@ -808,7 +808,7 @@ pub fn print_help() {
     println!();
     println!("Console:");
     println!("  -x                       Show UI on the Winlogon desktop (requires -s)");
-    println!("  -elevated                Run with elevated privileges");
+    println!("  -h / -elevated           Run with the elevated (linked) token");
     println!();
     println!("Service:");
     println!("  -r name                  Use this service name (default psexec_rs_<hex>, alias -sname)");
@@ -1147,5 +1147,31 @@ mod tests {
         ];
         let cli = parse_command_line_args(&args).unwrap();
         assert_eq!(cli.priority, ProcessPriority::Realtime);
+    }
+
+    #[test]
+    fn test_parse_elevate_h() {
+        // -h は昇格（help ではない）。help は -? / /? / --help。
+        let args = vec![
+            "\\\\server".to_string(),
+            "-h".to_string(),
+            "cmd".to_string(),
+        ];
+        let cli = parse_command_line_args(&args).unwrap();
+        assert!(cli.elevate);
+        assert!(!cli.show_help);
+
+        let args = vec!["--help".to_string()];
+        let cli = parse_command_line_args(&args).unwrap();
+        assert!(cli.show_help);
+
+        // -l は limited
+        let args = vec![
+            "\\\\server".to_string(),
+            "-l".to_string(),
+            "cmd".to_string(),
+        ];
+        let cli = parse_command_line_args(&args).unwrap();
+        assert!(cli.run_limited);
     }
 }
