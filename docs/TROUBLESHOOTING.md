@@ -101,5 +101,6 @@ psexec_rs \\host -s -i -d explorer.exe "shell:AppsFolder\Microsoft.WindowsNotepa
 
 - `-l` は制限トークン（特権を `DISABLE_MAX_PRIVILEGE` で落とし、整合性を Low にする）で子を起動する。信頼できないコマンドを低権限で走らせたいときに使う
 - `-s -l` は制限 SYSTEM、`-i -l` は対象セッションのユーザーを制限して起動する
-- 注意: Administrators を deny-only にする（PsExec の `-l` 相当）と、非対話の呼び出し元トークンではサービス用ウィンドウステーションにアクセスできず子が初期化に失敗する（`0xC0000142`）。そのため本実装は特権の削減と Low 整合性までを行う
+- **`-l` 単独では Administrators は deny-only にならない**。特権削減と Low 整合性までで、Administrators は「有効なグループ」のまま。deny-only になるのは `-i`（セッションユーザーのフィルタ済みトークン）か `-s`（SYSTEM）のときだけ
+- 注意: Administrators を deny-only にする（PsExec の `-l` 相当）と、**非対話の呼び出し元（ネットワークログオン）トークン**では子が初期化に失敗する（`0xC0000142`）。サービス用ウィンドウステーションの DACL にログオン SID を足し、セッション 0 に固定しても解消しなかった（`docs/VERIFICATION.md`）。そのため本実装は特権の削減と Low 整合性までを行う
 - `-h` と併用した場合は `-l` を優先する（`-h` は無視。警告 1 行）

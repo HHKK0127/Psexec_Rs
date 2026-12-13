@@ -308,7 +308,7 @@ CLI の構文と終了コードの慣習は、Sysinternals PsExec と PowerAdmin
 - `--parallel N` で複数ホストを並列実行できる（出力はホスト単位でまとめて出る）
 - `--dry-run` で接続せず実行計画を確認できる
 - `-h` / `-elevated` は得られたトークンのリンク先（UAC の昇格トークン）で起動する。既に昇格済みなら何もしない。ローカルの自己昇格（UAC プロンプト）はしない
-- `-l` は制限トークン（`DISABLE_MAX_PRIVILEGE`）に Low 整合性を付けて起動する
+- `-l` は制限トークン（`DISABLE_MAX_PRIVILEGE`）に Low 整合性を付けて起動する。**`-l` 単独では Administrators は deny-only にならない**（特権削減と Low 整合性まで）。deny-only になるのは `-i`（セッションユーザーのフィルタ済みトークン）か `-s`（SYSTEM）のとき
 - `-background` は背景モードを試み、Windows が他プロセスへの設定を許さない場合は IDLE 優先度で代替する
 
 ---

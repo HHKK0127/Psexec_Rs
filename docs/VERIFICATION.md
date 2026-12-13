@@ -12,6 +12,34 @@
 
 ## 検証済み
 
+### v0.3.3（2026-12-13）
+
+#### 優先度（v0.3.3-1）
+
+| 指定 | 子（powershell 直下）BasePriority | cmd 本体 PriorityClass |
+|------|------|------|
+| `-low` | 4 | Idle |
+| `-belownormal` | 6 | BelowNormal |
+| `-abovenormal` | 10 | AboveNormal |
+| `-high` | 13 | High |
+| `-realtime` | 24 | RealTime |
+
+v0.3.2 の「子が Normal のまま」は `cmd` の孫 powershell を測った計測ミス。子には正しく設定される（回帰ではない）。サービス起動時に `SeIncreaseBasePriorityPrivilege` を有効化した（付与されていなければ無視）。
+
+#### `-background`（v0.3.3-2）
+
+| 指定 | メモリ優先度 | CPU |
+|------|------|------|
+| なし | 5 (Normal) | Normal |
+| `-low` | 5 (Normal) | Idle |
+| `-background` | 2 (Low) | Idle |
+
+I/O 優先度は ntdll 直呼び（`NtSetInformationProcess` の `ProcessIoPriority` = Very Low、失敗は無視）。
+
+#### `-l` の deny-only（v0.3.3-3、未達）
+
+`CreateRestrictedToken` を `DISABLE_MAX_PRIVILEGE | LUA_TOKEN` にし、`GetProcessWindowStation` / `GetThreadDesktop` の DACL に呼び出し元のログオン SID を `WINSTA_ALL_ACCESS` / `DESKTOP_ALL_ACCESS` で足し、非対話ではセッション 0 に固定して試したが、**非対話の呼び出し元（ネットワークログオン）トークンでは子が `0xC0000142`** のままだった。`-s -l`（SYSTEM）と `-i -l`（セッションユーザー）は deny-only で動作する。v0.3.2 と同じく `DISABLE_MAX_PRIVILEGE` のみに戻した（`docs/TROUBLESHOOTING.md`）。
+
 ### v0.3.2（2026-12-13）
 
 | 条件 | 結果 |
