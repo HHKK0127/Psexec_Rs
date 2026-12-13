@@ -194,6 +194,7 @@ impl Session {
             stdout,
             stderr,
             priority_class: self.settings.priority_class,
+            background: self.settings.background,
             affinity_mask: self.settings.affinity_mask,
             no_profile: self.settings.no_profile,
             interactive: self.settings.interactive,

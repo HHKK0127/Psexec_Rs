@@ -544,6 +544,11 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
         return Err("--profile requires -u".to_string());
     }
 
+    // -background は優先度指定と併用できない（PROCESS_MODE_BACKGROUND が優先度を兼ねる）。
+    if cli.background && cli.priority != ProcessPriority::Normal {
+        return Err("-background は優先度指定（-low / -high など）と併用できません".to_string());
+    }
+
     Ok(cli)
 }
 
@@ -640,9 +645,6 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
     if cli.service_display_name.is_some() {
         w.push("-sdname: 未実装".to_string());
     }
-    if cli.background {
-        w.push("-background: 未実装".to_string());
-    }
 
     // --parallel は 16 でクランプする。
     let mut parallel = cli.parallel;
@@ -703,6 +705,7 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
         no_profile: cli.no_profile,
         run_as_system: cli.use_system_account,
         show_on_winlogon: cli.console,
+        background: cli.background,
         copy_files,
     };
 
@@ -1173,5 +1176,28 @@ mod tests {
         ];
         let cli = parse_command_line_args(&args).unwrap();
         assert!(cli.run_limited);
+    }
+
+    #[test]
+    fn test_parse_background_conflicts_with_priority() {
+        // -background 単独は OK
+        let args = vec![
+            "\\\\server".to_string(),
+            "-background".to_string(),
+            "cmd".to_string(),
+        ];
+        let cli = parse_command_line_args(&args).unwrap();
+        assert!(cli.background);
+
+        // 優先度との併用はエラー（-2）
+        for p in ["-high", "-low", "-realtime", "-belownormal"] {
+            let args = vec![
+                "\\\\server".to_string(),
+                "-background".to_string(),
+                p.to_string(),
+                "cmd".to_string(),
+            ];
+            assert!(parse_command_line_args(&args).is_err(), "should reject {p}");
+        }
     }
 }

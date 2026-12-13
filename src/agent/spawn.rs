@@ -9,8 +9,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Threading::{
     CreateProcessAsUserW, CreateProcessW, ResumeThread, SetPriorityClass,
     SetProcessAffinityMask, TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE,
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, PROCESS_INFORMATION,
-    STARTF_USESTDHANDLES, STARTUPINFOW,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, IDLE_PRIORITY_CLASS,
+    PROCESS_INFORMATION, PROCESS_MODE_BACKGROUND_BEGIN, STARTF_USESTDHANDLES, STARTUPINFOW,
 };
 
 use crate::agent::job::Job;
@@ -32,6 +32,8 @@ pub struct SpawnArgs<'a> {
     pub stdout: HANDLE,
     pub stderr: HANDLE,
     pub priority_class: u32,
+    /// `-background`: `PROCESS_MODE_BACKGROUND_BEGIN` を設定する。
+    pub background: bool,
     pub affinity_mask: usize,
     pub no_profile: bool,
     pub interactive: bool,
@@ -119,7 +121,7 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
                 std::io::Error::from_raw_os_error(crate::win::last_error() as i32)
             ));
         }
-        if a.priority_class != 0 && SetPriorityClass(pi.hProcess, a.priority_class) == 0 {
+        if !a.background && a.priority_class != 0 && SetPriorityClass(pi.hProcess, a.priority_class) == 0 {
             warnings.push(format!(
                 "優先度: 設定に失敗しました: {}",
                 std::io::Error::from_raw_os_error(crate::win::last_error() as i32)
@@ -136,6 +138,17 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
             )));
         }
         CloseHandle(pi.hThread);
+        // 背景モード。`PROCESS_MODE_BACKGROUND_BEGIN` は Windows が自プロセスにしか
+        // 設定を許さない（他プロセスでは ERROR_INVALID_PARAMETER 87）。他プロセスには
+        // 効果の近い IDLE 優先度で代替する。
+        if a.background && SetPriorityClass(pi.hProcess, PROCESS_MODE_BACKGROUND_BEGIN) == 0 {
+            if SetPriorityClass(pi.hProcess, IDLE_PRIORITY_CLASS) == 0 {
+                warnings.push(format!(
+                    "-background: 設定に失敗しました: {}",
+                    std::io::Error::from_raw_os_error(crate::win::last_error() as i32)
+                ));
+            }
+        }
     }
 
     Ok(Spawned { process: pi.hProcess, pid: pi.dwProcessId, warnings })

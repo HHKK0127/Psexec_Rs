@@ -384,6 +384,9 @@ pub fn dry_run(opts: &RunOptions) -> i32 {
     if s.run_limited {
         flags.push("-l");
     }
+    if s.background {
+        flags.push("-background");
+    }
     println!("flags: {}", if flags.is_empty() { "(none)".into() } else { flags.join(" ") });
     println!("timeout_secs: {}", s.timeout_secs);
     println!("connect_timeout_secs: {}", opts.connect_timeout_secs);

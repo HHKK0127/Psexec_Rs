@@ -20,6 +20,8 @@ pub struct Settings {
     pub no_profile: bool,
     pub run_as_system: bool,
     pub show_on_winlogon: bool,
+    /// `-background`: `PROCESS_MODE_BACKGROUND_BEGIN` を設定する。
+    pub background: bool,
     pub copy_files: Vec<String>,
 }
 
@@ -42,6 +44,7 @@ impl Settings {
         w.bool(self.no_profile);
         w.bool(self.run_as_system);
         w.bool(self.show_on_winlogon);
+        w.bool(self.background);
         w.u32(self.copy_files.len() as u32);
         for f in &self.copy_files { w.str(f); }
         m
@@ -66,6 +69,7 @@ impl Settings {
         let no_profile = r.bool().ok_or_else(bad)?;
         let run_as_system = r.bool().ok_or_else(bad)?;
         let show_on_winlogon = r.bool().ok_or_else(bad)?;
+        let background = r.bool().ok_or_else(bad)?;
         let n = r.u32().ok_or_else(bad)? as usize;
         let mut copy_files = Vec::with_capacity(n);
         for _ in 0..n { copy_files.push(r.str().ok_or_else(bad)?); }
@@ -73,7 +77,7 @@ impl Settings {
         Ok(Self {
             app, args, working_dir, priority_class, affinity_mask, session_id,
             interactive, dont_wait, detach, timeout_secs, run_elevated, run_limited,
-            no_profile, run_as_system, show_on_winlogon, copy_files,
+            no_profile, run_as_system, show_on_winlogon, background, copy_files,
         })
     }
 }
