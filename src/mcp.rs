@@ -263,6 +263,7 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
         allow: ctx.allow.clone(),
         results: std::cell::RefCell::new(Vec::new()),
         swept: std::cell::RefCell::new(std::collections::HashSet::new()),
+        hosts_cache: std::cell::RefCell::new(None),
     });
     let start = std::time::Instant::now();
     match crate::jsengine::run(script, &limits, api.clone()) {
@@ -288,6 +289,8 @@ struct McpApi {
     results: std::cell::RefCell<Vec<Value>>,
     /// 残骸の掃除を済ませたホスト（1 スクリプトで 1 ホスト 1 回にまとめる）。
     swept: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// ドメイン列挙の結果（生の全件。`limit` は適用後に掛ける）。
+    hosts_cache: std::cell::RefCell<Option<Vec<String>>>,
 }
 
 impl McpApi {
@@ -327,6 +330,10 @@ impl crate::jsengine::PsexecApi for McpApi {
         }
         results
     }
+
+    fn hosts(&self, opts: &Value) -> Result<Value, Value> {
+        hosts_json(opts, &self.hosts_cache)
+    }
 }
 
 /// `opts` の `host` を差し替えたコピーを作る。
@@ -336,6 +343,113 @@ fn with_host(opts: &Value, host: &str) -> Value {
         obj.insert("host".to_string(), Value::String(host.to_string()));
     }
     o
+}
+
+/// `psexec.hosts` の実体。列挙は許可リストで絞らない（絞り込みは `runAll` の責務）。
+/// 成功時は `{hosts, total, truncated}`、失敗時は throw する値。
+fn hosts_json(
+    opts: &Value,
+    cache: &std::cell::RefCell<Option<Vec<String>>>,
+) -> Result<Value, Value> {
+    let limit = parse_limit(opts)?;
+    // 生の全件をキャッシュする（`limit` はキャッシュ後に適用する）。
+    let cached = cache.borrow().clone();
+    let hosts = match cached {
+        Some(v) => v,
+        None => {
+            let list = enumerate_with_timeout(opts)?;
+            let norm = normalize_hosts_js(&list);
+            *cache.borrow_mut() = Some(norm.clone());
+            norm
+        }
+    };
+    Ok(apply_limit(hosts, limit))
+}
+
+/// 列挙をスレッドに逃がし、`timeoutSec`（既定 60）で打ち切る。
+/// 打ち切ったスレッドはデタッチする（ハンドルはリークするが、結果は捨てるので害はない）。
+fn enumerate_with_timeout(opts: &Value) -> Result<Vec<String>, Value> {
+    let timeout_sec = opts
+        .get("timeoutSec")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(60);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(crate::client::enumerate_domain_hosts());
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(timeout_sec.max(1))) {
+        Ok(Ok(list)) => Ok(list),
+        Ok(Err(e)) => Err(map_enum_error(&e)),
+        Err(_) => Err(json!({
+            "code": "timeout",
+            "message": format!("host enumeration timed out after {}s", timeout_sec)
+        })),
+    }
+}
+
+/// `HostEnumError` を throw する値へ。DC 不達は `win32` コードを保つ。
+fn map_enum_error(e: &crate::client::HostEnumError) -> Value {
+    match e {
+        crate::client::HostEnumError::NotJoined(m) => json!({"code": "args", "message": m}),
+        crate::client::HostEnumError::Win32 {
+            context,
+            code,
+            message,
+        } => json!({
+            "code": "win32",
+            "win32": code,
+            "context": context,
+            "message": format!("{}: {}", context, message),
+        }),
+    }
+}
+
+/// `limit` を読む。0 または省略で無制限。整数以外・負数は `TypeError`。
+fn parse_limit(opts: &Value) -> Result<usize, Value> {
+    match opts.get("limit") {
+        None | Some(Value::Null) => Ok(0),
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(u) => Ok(u as usize),
+            None => Err(type_error()),
+        },
+        Some(_) => Err(type_error()),
+    }
+}
+
+fn type_error() -> Value {
+    json!({
+        "name": "TypeError",
+        "code": "type",
+        "message": "limit must be a non-negative integer"
+    })
+}
+
+/// 列挙結果の正規化（先頭の `\\` 除去 → trim → 空除外 → 大小無視で重複排除 → 序数ソート）。
+/// 自ホストは除外しない。
+fn normalize_hosts_js(list: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<String> = Vec::with_capacity(list.len());
+    for h in list {
+        let t = h.trim_start_matches('\\').trim();
+        if t.is_empty() {
+            continue;
+        }
+        if seen.insert(t.to_lowercase()) {
+            out.push(t.to_string());
+        }
+    }
+    out.sort_by_key(|a| a.to_lowercase());
+    out
+}
+
+/// `{hosts, total, truncated}` を作る。`total` は切り捨て前の件数。
+fn apply_limit(mut hosts: Vec<String>, limit: usize) -> Value {
+    let total = hosts.len();
+    let truncated = limit > 0 && total > limit;
+    if truncated {
+        hosts.truncate(limit);
+    }
+    json!({"hosts": hosts, "total": total, "truncated": truncated})
 }
 
 /// `runAll` の並列実行。結果は**入力順**。
@@ -1118,5 +1232,45 @@ mod temp_password_tests {
         // drop で残骸を消す
         drop(t);
         assert!(!path.exists(), "temp file must be removed on drop");
+    }
+
+    #[test]
+    fn hosts_normalize_strips_dedupes_sorts() {
+        let list = vec![
+            "\\\\Srv02".to_string(),
+            "srv01".to_string(),
+            " SRV01 ".to_string(),
+            String::new(),
+            "\\\\srv03".to_string(),
+        ];
+        assert_eq!(
+            normalize_hosts_js(&list),
+            vec!["srv01".to_string(), "Srv02".to_string(), "srv03".to_string()]
+        );
+    }
+
+    #[test]
+    fn hosts_limit_truncates_and_reports_total() {
+        let hosts: Vec<String> = (0..5).map(|i| format!("h{}", i)).collect();
+        let v = apply_limit(hosts.clone(), 2);
+        assert_eq!(v["hosts"].as_array().unwrap().len(), 2);
+        assert_eq!(v["total"], json!(5), "total is the count before truncation");
+        assert_eq!(v["truncated"], json!(true));
+        // limit 0 は無制限
+        let v0 = apply_limit(hosts, 0);
+        assert_eq!(v0["hosts"].as_array().unwrap().len(), 5);
+        assert_eq!(v0["total"], json!(5));
+        assert_eq!(v0["truncated"], json!(false));
+    }
+
+    #[test]
+    fn hosts_limit_type_is_validated() {
+        assert_eq!(parse_limit(&json!({})).unwrap(), 0);
+        assert_eq!(parse_limit(&json!({"limit": 3})).unwrap(), 3);
+        assert_eq!(parse_limit(&json!({"limit": 0})).unwrap(), 0);
+        assert_eq!(parse_limit(&json!({"limit": null})).unwrap(), 0);
+        assert_eq!(parse_limit(&json!({"limit": -1})).unwrap_err()["name"], json!("TypeError"));
+        assert_eq!(parse_limit(&json!({"limit": 1.5})).unwrap_err()["code"], json!("type"));
+        assert_eq!(parse_limit(&json!({"limit": "2"})).unwrap_err()["code"], json!("type"));
     }
 }

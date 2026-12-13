@@ -161,6 +161,32 @@ if (-not $isAdmin) {
 } else {
     Skip 'non-elevated psexec_run message (elevated)'
 }
+
+# execute: psexec.hosts (enumeration only; no SMB execution).
+# DC unreachable -> code=win32 (1355). Non-domain host (CI runner) -> code=args.
+# Both, and success, are valid outcomes.
+if (-not $isAdmin) {
+    Skip 'execute psexec.hosts (not elevated)'
+} else {
+    $hjs = 'try { const h = psexec.hosts(); ({ok:true, bad:h.hosts.filter(x => x.indexOf("\\") === 0).length, total:h.total, n:h.hosts.length}); } catch (e) { ({ok:false, code:e.code, win32:e.win32}); }'
+    $hargs = @{ script = $hjs } | ConvertTo-Json -Compress -Depth 6
+    $hr = Exchange 'execute-hosts' ('{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"execute","arguments":' + $hargs + '}}') 7 90000
+    if ($null -ne $hr) {
+        if ($hr.result.isError -eq $true) {
+            Bad "psexec.hosts isError: $($hr.result.content[0].text)"
+        } else {
+            $r = ($hr.result.content[0].text | ConvertFrom-Json).return
+            if ($r.ok -eq $true) {
+                if ($r.bad -eq 0 -and $r.total -ge $r.n) { Ok "psexec.hosts ok ($($r.n)/$($r.total))" }
+                else { Bad "psexec.hosts bad result: $($hr.result.content[0].text)" }
+            } elseif ($r.code -in @('win32', 'timeout', 'args')) {
+                Ok "psexec.hosts threw code=$($r.code) win32=$($r.win32)"
+            } else {
+                Bad "psexec.hosts unexpected: $($hr.result.content[0].text)"
+            }
+        }
+    }
+}
 Stop-Mcp $script:Proc
 
 # --allow-host guard: a disallowed host is rejected before any SMB work (safe in -NoExec)

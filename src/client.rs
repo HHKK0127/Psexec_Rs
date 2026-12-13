@@ -510,10 +510,23 @@ pub fn dry_run(opts: &RunOptions) -> i32 {
     0
 }
 
+/// ドメイン列挙の失敗。CLI の文言は `enumerate_hosts` が組み立てる（CLI の出力を変えない）。
+#[derive(Debug)]
+pub(crate) enum HostEnumError {
+    /// 参加状態を取得できない、またはドメイン非参加。
+    NotJoined(&'static str),
+    /// Win32 呼び出しの失敗。`context` は失敗した API 名、`code` はその戻り値。
+    Win32 {
+        context: &'static str,
+        code: u32,
+        message: &'static str,
+    },
+}
+
 /// `\\*` 用にドメイン内のコンピュータアカウントを列挙する（昇順・重複排除）。
 /// Computer Browser には依存せず、DC の SAM を `NetQueryDisplayInformation` で引く。
-/// ドメイン非参加・DC 不達・0 件は Args エラー（-2）。
-pub(crate) fn enumerate_hosts() -> Result<Vec<String>> {
+/// **0 件は成功**（`Ok(vec![])`）。CLI 向けの「0 件はエラー」は `enumerate_hosts` が担う。
+pub(crate) fn enumerate_domain_hosts() -> std::result::Result<Vec<String>, HostEnumError> {
     use std::ffi::c_void;
     use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_SUCH_DOMAIN};
     use windows_sys::Win32::NetworkManagement::NetManagement::{
@@ -527,8 +540,8 @@ pub(crate) fn enumerate_hosts() -> Result<Vec<String>> {
         let mut name_buf: *mut u16 = std::ptr::null_mut();
         let mut join: i32 = 0;
         if NetGetJoinInformation(std::ptr::null(), &mut name_buf, &mut join) != NERR_Success {
-            return Err(PsexecRsError::Args(
-                "参加状態を取得できません。\\\\* は使えません".into(),
+            return Err(HostEnumError::NotJoined(
+                "参加状態を取得できません。\\\\* は使えません",
             ));
         }
         let domain = if name_buf.is_null() {
@@ -539,8 +552,8 @@ pub(crate) fn enumerate_hosts() -> Result<Vec<String>> {
             s
         };
         if join != NetSetupDomainName {
-            return Err(PsexecRsError::Args(
-                "ドメインに参加していません。\\\\* は使えません".into(),
+            return Err(HostEnumError::NotJoined(
+                "ドメインに参加していません。\\\\* は使えません",
             ));
         }
 
@@ -562,7 +575,11 @@ pub(crate) fn enumerate_hosts() -> Result<Vec<String>> {
             } else {
                 "DC が見つかりません。\\\\* は使えません"
             };
-            return Err(PsexecRsError::Args(msg.into()));
+            return Err(HostEnumError::Win32 {
+                context: "DsGetDcNameW",
+                code: dc_rc,
+                message: msg,
+            });
         }
         let dc = win::from_wide_ptr((*dci).DomainControllerName);
         NetApiBufferFree(dci as *const c_void);
@@ -619,13 +636,19 @@ pub(crate) fn enumerate_hosts() -> Result<Vec<String>> {
             }
         }
 
-        let names = normalize_hosts(names, &domain);
-        if names.is_empty() {
-            return Err(PsexecRsError::Args(
-                "列挙できませんでした。\\\\* は使えません".into(),
-            ));
-        }
-        Ok(names)
+        Ok(normalize_hosts(names, &domain))
+    }
+}
+
+/// CLI の `\\*` 用。0 件・非参加・DC 不達を Args（-2）にまとめる（既存の文言を維持）。
+pub(crate) fn enumerate_hosts() -> Result<Vec<String>> {
+    match enumerate_domain_hosts() {
+        Ok(v) if v.is_empty() => Err(PsexecRsError::Args(
+            "列挙できませんでした。\\\\* は使えません".into(),
+        )),
+        Ok(v) => Ok(v),
+        Err(HostEnumError::NotJoined(m)) => Err(PsexecRsError::Args(m.into())),
+        Err(HostEnumError::Win32 { message, .. }) => Err(PsexecRsError::Args(message.into())),
     }
 }
 

@@ -90,6 +90,29 @@ Claude Desktop の `claude_desktop_config.json` の例:
 
 `\\*` と同じ列挙だけを行い、実行はしません。結果は改行区切りのホスト名です（ドメイン参加環境のみ）。
 
+### `execute`（Code Mode）
+
+`execute` はサンドボックス内の JavaScript から `psexec.*` を呼びます。スクリプトから見えるのは
+`psexec.run` / `psexec.runAll` / `psexec.hosts` と `console.log` だけです（FS・ネットワークは不可）。
+
+```js
+const h = psexec.hosts();   // { hosts, total, truncated }
+const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], parallel: 8 });
+```
+
+#### `psexec.hosts(opts?)`
+
+- `\\*` と同じドメイン列挙（`DsGetDcName` + `NetQueryDisplayInformation`）。**DC が必要**です。
+  DC 不達は `code:"win32"`（例: `win32:1355`）、非ドメインは `code:"args"`、
+  `timeoutSec` 超過は `code:"timeout"` を投げます。
+- 戻り値は必ず `{ hosts, total, truncated }`。**配列を直接返しません**（無言の切り捨てを防ぐため）。
+  `total` は切り捨て前の件数です。
+- `opts.limit`（0 または省略で無制限）は正規化・ソートの後に適用します。整数以外・負数は `TypeError`。
+- `opts.timeoutSec`（既定 60）。
+- 列挙は**許可リストで絞りません**。絞り込みは実行側の責務です。`psexec.runAll` に渡すと、
+  許可外ホストはその要素だけ `{ok:false, error}` になります。
+- 同じ `execute` 内では列挙結果をキャッシュします（1 回だけ列挙）。
+
 ## 結果の形式
 
 `psexec_run` は次のようなテキストを返します。

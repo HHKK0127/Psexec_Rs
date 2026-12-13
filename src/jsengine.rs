@@ -35,9 +35,10 @@ pub trait PsexecApi {
             .collect()
     }
 
-    /// `psexec.hosts()`。既定は空（`v0.4.0-4` で実装）。
-    fn hosts(&self) -> Vec<String> {
-        Vec::new()
+    /// `psexec.hosts(opts)`。成功時は `{hosts, total, truncated}`。
+    /// 失敗時は `Err(<throw する値>)`（`win32` / `timeout` / `TypeError`）。
+    fn hosts(&self, _opts: &Value) -> Result<Value, Value> {
+        Ok(serde_json::json!({"hosts": [], "total": 0, "truncated": false}))
     }
 }
 
@@ -196,6 +197,7 @@ fn install_psexec<'js>(
     .map_err(js_err)?;
     psexec.set("run", run).map_err(js_err)?;
 
+    let api_all = api.clone();
     let run_all = rquickjs::Function::new(
         ctx.clone(),
         move |ctx: rquickjs::Ctx<'js>,
@@ -215,15 +217,59 @@ fn install_psexec<'js>(
             if !opts_json.is_object() {
                 opts_json = Value::Object(serde_json::Map::new());
             }
-            let results = api.run_all(&host_list, &opts_json);
+            let results = api_all.run_all(&host_list, &opts_json);
             json_to_js(&ctx, &Value::Array(results))
         },
     )
     .map_err(js_err)?;
     psexec.set("runAll", run_all).map_err(js_err)?;
 
+    let api_hosts = api.clone();
+    let hosts_fn = rquickjs::Function::new(
+        ctx.clone(),
+        move |ctx: rquickjs::Ctx<'js>,
+              args: rquickjs::function::Rest<rquickjs::Value<'js>>|
+              -> Result<rquickjs::Value<'js>, rquickjs::Error> {
+            // `psexec.hosts()` は引数なしでも呼べる（opts は任意）。
+            let mut opts_json = match args.0.into_iter().next() {
+                Some(v) if !v.is_undefined() => js_to_json(&ctx, v)?,
+                _ => Value::Object(serde_json::Map::new()),
+            };
+            if !opts_json.is_object() {
+                opts_json = Value::Object(serde_json::Map::new());
+            }
+            match api_hosts.hosts(&opts_json) {
+                Ok(v) => json_to_js(&ctx, &v),
+                Err(e) => {
+                    let js = error_to_js(&ctx, &e)?;
+                    Err(ctx.throw(js))
+                }
+            }
+        },
+    )
+    .map_err(js_err)?;
+    psexec.set("hosts", hosts_fn).map_err(js_err)?;
+
     ctx.globals().set("psexec", psexec).map_err(js_err)?;
     Ok(())
+}
+
+/// エラーオブジェクトを JS の値へ。`name:"TypeError"` なら本物の `TypeError` を作る。
+fn error_to_js<'js>(
+    ctx: &rquickjs::Ctx<'js>,
+    e: &Value,
+) -> Result<rquickjs::Value<'js>, rquickjs::Error> {
+    if e.get("name").and_then(|v| v.as_str()) == Some("TypeError") {
+        let ctor: rquickjs::Function = ctx.eval("(m) => new TypeError(m)")?;
+        let msg = e
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("invalid argument");
+        let obj: rquickjs::Object = ctor.call((msg,))?;
+        obj.set("code", "type")?;
+        return Ok(obj.into());
+    }
+    json_to_js(ctx, e)
 }
 
 /// JS の値を JSON へ（`JSON.stringify` をエンジンにやらせる）。
