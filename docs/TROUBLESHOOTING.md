@@ -37,6 +37,18 @@
 - 原因: ADMIN$ への書き込みと SCM 接続に管理者権限が要る
 - 対処: 管理者権限（昇格したコマンドプロンプト / PowerShell）で実行する
 
+## `\\*` が `-2` になる
+
+- 症状: `psexec_rs \\* cmd /c whoami` が `-2` で終わり、`[*]` の台数行が出ない。MCP の `psexec_list_hosts` も `列挙できませんでした` を返す
+- 原因: ドメインの DC に到達できず、コンピュータアカウントを列挙できない。`DsGetDcNameW` が `ERROR_NO_SUCH_DOMAIN`（1355）を返す状態で、DNS の `_ldap._tcp.dc._msdcs.<domain>`（SRV）も引けていない
+- 確認:
+  ```bat
+  nltest /dsgetdc:<domain>
+  :: Status = 1355 0x54b ERROR_NO_SUCH_DOMAIN なら DC 不達
+  ```
+- 対処: ネットワークと DC の稼働を確認し、復旧後に再試行する。列挙は DC の SAM を引くため、Computer Browser が無くても DC が要る
+- 注記: ワークグループ環境でも同じ `-2` になる（`\\*` はドメイン参加時のみ）
+
 ## 実行が遅い
 
 `PSEXEC_RS_TRACE=1` を設定すると、段階ごとの所要ミリ秒が stderr に出ます。どの段が重いか特定してから報告してください。

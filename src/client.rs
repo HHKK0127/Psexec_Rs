@@ -188,7 +188,7 @@ pub fn run(opts: &RunOptions) -> i32 {
 /// ドメイン非参加・DC 不達・0 件は Args エラー（-2）。
 pub(crate) fn enumerate_hosts() -> Result<Vec<String>> {
     use std::ffi::c_void;
-    use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
+    use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_SUCH_DOMAIN};
     use windows_sys::Win32::NetworkManagement::NetManagement::{
         NetApiBufferFree, NetGetJoinInformation, NetQueryDisplayInformation, NetSetupDomainName,
         NERR_Success, MAX_PREFERRED_LENGTH, NET_DISPLAY_MACHINE, UF_ACCOUNTDISABLE,
@@ -220,19 +220,22 @@ pub(crate) fn enumerate_hosts() -> Result<Vec<String>> {
         // DC を DNS 経由で引く（Computer Browser には依存しない）
         let domain_w = Wide::new(&domain);
         let mut dci: *mut DOMAIN_CONTROLLER_INFOW = std::ptr::null_mut();
-        if DsGetDcNameW(
+        let dc_rc = DsGetDcNameW(
             std::ptr::null(),
             domain_w.pcwstr(),
             std::ptr::null(),
             std::ptr::null(),
             0,
             &mut dci,
-        ) != NERR_Success
-            || dci.is_null()
-        {
-            return Err(PsexecRsError::Args(
-                "DC が見つかりません。\\\\* は使えません".into(),
-            ));
+        );
+        if dc_rc != NERR_Success || dci.is_null() {
+            // 1355 = ERROR_NO_SUCH_DOMAIN（DC 不達・DNS の SRV が引けない）
+            let msg = if dc_rc == ERROR_NO_SUCH_DOMAIN {
+                "ドメインコントローラに到達できません（DC 不達）。\\\\* は使えません"
+            } else {
+                "DC が見つかりません。\\\\* は使えません"
+            };
+            return Err(PsexecRsError::Args(msg.into()));
         }
         let dc = win::from_wide_ptr((*dci).DomainControllerName);
         NetApiBufferFree(dci as *const c_void);
