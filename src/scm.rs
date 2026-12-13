@@ -7,13 +7,13 @@ use windows_sys::Win32::System::Services::{
     CloseServiceHandle, ControlService, CreateServiceW, DeleteService, EnumServicesStatusExW,
     OpenSCManagerW, OpenServiceW, QueryServiceConfigW, QueryServiceStatusEx, StartServiceW,
     ENUM_SERVICE_STATUS_PROCESSW, QUERY_SERVICE_CONFIGW, SC_ENUM_PROCESS_INFO, SC_HANDLE,
-    SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_CONTROL_STOP,
+    SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SC_MANAGER_ENUMERATE_SERVICE,
+    SC_STATUS_PROCESS_INFO, SERVICE_CONTROL_STOP,
     SERVICE_DEMAND_START, SERVICE_ERROR_IGNORE, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS,
     SERVICE_START, SERVICE_STATE_ALL, SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP,
-    SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS,
+    SERVICE_STOPPED, SERVICE_WIN32, SERVICE_WIN32_OWN_PROCESS,
 };
 
-use crate::consts::SERVICE_PREFIX;
 use crate::error::{PsexecRsError, Result};
 use crate::win::{from_wide_ptr, Wide};
 
@@ -30,7 +30,7 @@ impl Scm {
             OpenSCManagerW(
                 w.as_ref().map(|w| w.pcwstr()).unwrap_or(std::ptr::null()),
                 std::ptr::null(),
-                SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE,
+                SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE | SC_MANAGER_ENUMERATE_SERVICE,
             )
         };
         if bad(h) {
@@ -151,8 +151,8 @@ pub fn close(service: SC_HANDLE) {
     unsafe { CloseServiceHandle(service); }
 }
 
-/// サービスの binPath から `-parent <pid>` を読む。
-fn parent_pid(service: SC_HANDLE) -> Option<u32> {
+/// サービスの `lpBinaryPathName`（binPath）。
+fn service_bin_path(service: SC_HANDLE) -> Option<String> {
     let mut needed = 0u32;
     unsafe { QueryServiceConfigW(service, std::ptr::null_mut(), 0, &mut needed); }
     if needed == 0 {
@@ -169,7 +169,12 @@ fn parent_pid(service: SC_HANDLE) -> Option<u32> {
         return None;
     }
     let cfg = unsafe { &*(buf.as_ptr() as *const QUERY_SERVICE_CONFIGW) };
-    let path = unsafe { from_wide_ptr(cfg.lpBinaryPathName) };
+    Some(unsafe { from_wide_ptr(cfg.lpBinaryPathName) })
+}
+
+/// サービスの binPath から `-parent <pid>` を読む。
+fn parent_pid(service: SC_HANDLE) -> Option<u32> {
+    let path = service_bin_path(service)?;
     let idx = path.find("-parent ")?;
     path[idx + 8..].split_whitespace().next()?.parse().ok()
 }
@@ -195,6 +200,10 @@ fn pid_alive(pid: u32) -> bool {
 }
 
 /// 自ツールが作った残骸サービスを掃除する。resume ループで全件走査する。
+///
+/// サービス名ではなく `lpBinaryPathName` に `psexec_rs` を含むかで自ツールのものと
+/// 判定する（`-r` で名前を固定しても効く）。切り離しサービス（パスに `-detach`）は
+/// サービス自身が後始末するため対象外にする。親 PID が死んでいるものだけ削除する。
 pub fn sweep_orphans(host: Option<&str>) {
     let Ok(scm) = Scm::connect(host) else { return };
 
@@ -206,7 +215,7 @@ pub fn sweep_orphans(host: Option<&str>) {
     loop {
         let r = unsafe {
             EnumServicesStatusExW(
-                scm.0, SC_ENUM_PROCESS_INFO, SERVICE_WIN32_OWN_PROCESS, SERVICE_STATE_ALL,
+                scm.0, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL,
                 buf.as_mut_ptr(), buf.len() as u32, &mut needed, &mut returned,
                 &mut resume, std::ptr::null(),
             )
@@ -217,19 +226,23 @@ pub fn sweep_orphans(host: Option<&str>) {
             for i in 0..returned as usize {
                 let entry = unsafe { &*base.add(i) };
                 let name = unsafe { from_wide_ptr(entry.lpServiceName) };
-                if !name.starts_with(SERVICE_PREFIX) || name.contains("_d_") {
+                let w = Wide::new(&name);
+                // 設定を読むのに SERVICE_QUERY_CONFIG、削除に DELETE が要る。
+                let h = unsafe { OpenServiceW(scm.0, w.pcwstr(), DELETE | SERVICE_QUERY_CONFIG) };
+                if bad(h) {
                     continue;
                 }
-                let w = Wide::new(&name);
-                let h = unsafe { OpenServiceW(scm.0, w.pcwstr(), DELETE | SERVICE_QUERY_CONFIG) };
-                if !bad(h) {
+                let bin = service_bin_path(h).unwrap_or_default();
+                // 自ツールのバイナリでなければ触らない（他製品のサービスを消さない）。
+                // 切り離しサービスは自分で後始末するので対象外。
+                if bin.contains("psexec_rs") && !bin.contains("-detach") {
                     // 親クライアントが生きているサービスは他クライアントのものなので残す
                     let orphan = parent_pid(h).map(|p| !pid_alive(p)).unwrap_or(false);
                     if orphan {
                         unsafe { DeleteService(h); }
                     }
-                    unsafe { CloseServiceHandle(h); }
                 }
+                unsafe { CloseServiceHandle(h); }
             }
         }
 
