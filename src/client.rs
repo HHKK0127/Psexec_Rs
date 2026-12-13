@@ -30,7 +30,8 @@ struct Capture {
 }
 
 /// ストリームあたりの取り込み上限。超えたら読み捨てて末尾に注記を付ける。
-const CAPTURE_LIMIT: usize = 4 * 1024 * 1024;
+/// MCP 側の出力上限（`crate::mcp`）も同じ値を使う。
+pub(crate) const CAPTURE_LIMIT: usize = 4 * 1024 * 1024;
 
 /// capture 用バッファに足す。上限を超えたら読み捨て、捨てた量を `dropped` に足す。
 fn capture_append(buf: &mut Vec<u8>, dropped: &mut usize, full: &mut bool, data: &[u8]) {

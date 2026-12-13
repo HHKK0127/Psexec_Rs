@@ -194,8 +194,8 @@ fn tool_defs() -> Value {
     ])
 }
 
-/// 出力の上限（256KB）。
-const MAX_OUTPUT: usize = 256 * 1024;
+/// 出力の上限。`--parallel` の取り込みと同じ 4MB。
+const MAX_OUTPUT: usize = crate::client::CAPTURE_LIMIT;
 
 fn tools_call(id: Value, v: &Value, ctx: &Ctx) -> Value {
     let params = v.get("params");
@@ -390,9 +390,10 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
         Err(e) => return ok(id, tool_err_text(&format!("実行できません: {}", e))),
     };
 
-    // stdout/stderr はパイプが詰まらないよう別スレッドで読み切る。
-    let so_thread = child.stdout.take().map(read_all_thread);
-    let se_thread = child.stderr.take().map(read_all_thread);
+    // stdout/stderr はパイプが詰まらないよう別スレッドで読み切る。上限まで保持し、
+    // 以降は読み捨てる（`read_to_end` だと巨大出力でメモリを食い潰す）。
+    let so_thread = child.stdout.take().map(|r| read_capped(r, MAX_OUTPUT));
+    let se_thread = child.stderr.take().map(|r| read_capped(r, MAX_OUTPUT));
 
     // 子の終了を待つ。次のいずれかで打ち切る。
     //   - クライアント切断（stdin EOF）
@@ -429,14 +430,17 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
     };
     let dur = start.elapsed().as_millis();
 
-    let so_b = so_thread
-        .map(|t| t.join().unwrap_or_default())
-        .unwrap_or_default();
-    let se_b = se_thread
-        .map(|t| t.join().unwrap_or_default())
-        .unwrap_or_default();
+    let (so_b, so_drop) = so_thread.map(|t| t.join().unwrap_or_default()).unwrap_or_default();
+    let (se_b, se_drop) = se_thread.map(|t| t.join().unwrap_or_default()).unwrap_or_default();
     let mut so = String::from_utf8_lossy(&so_b).into_owned();
     let mut se = String::from_utf8_lossy(&se_b).into_owned();
+    // 取り込みを切った時点で注記を 1 回だけ付ける。
+    if so_drop > 0 {
+        so.push_str(&format!("\n[... truncated {} bytes]", so_drop));
+    }
+    if se_drop > 0 {
+        se.push_str(&format!("\n[... truncated {} bytes]", se_drop));
+    }
     match stopped {
         Some("stdin") => {
             eprintln!("[mcp] stdin が閉じられたため子プロセスを停止しました");
@@ -497,17 +501,39 @@ fn format_body(
         code, dur_ms, stdout, stderr
     ));
     if truncated {
-        body.push_str("\n[note] 出力は 256KB で切り詰めました");
+        body.push_str(&format!(
+            "\n[note] 出力は {}MB で切り詰めました",
+            MAX_OUTPUT / (1024 * 1024)
+        ));
     }
     body
 }
 
-/// パイプを最後まで読み、バイト列を返すスレッドを立てる。
-fn read_all_thread<R: std::io::Read + Send + 'static>(mut r: R) -> std::thread::JoinHandle<Vec<u8>> {
+/// 上限までチャンク読みし、以降は読み捨てる。`(内容, 捨てたバイト数)` を返す。
+fn read_capped<R: std::io::Read + Send + 'static>(
+    mut r: R,
+    limit: usize,
+) -> std::thread::JoinHandle<(Vec<u8>, usize)> {
     std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = r.read_to_end(&mut buf);
-        buf
+        let mut buf = Vec::with_capacity(limit.min(1 << 20));
+        let mut chunk = [0u8; 64 * 1024];
+        let mut dropped = 0usize;
+        loop {
+            match r.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if buf.len() < limit {
+                        let take = (limit - buf.len()).min(n);
+                        buf.extend_from_slice(&chunk[..take]);
+                        dropped += n - take;
+                    } else {
+                        // 上限到達後も読み捨てを続ける（止めるとパイプが詰まる）。
+                        dropped += n;
+                    }
+                }
+            }
+        }
+        (buf, dropped)
     })
 }
 
