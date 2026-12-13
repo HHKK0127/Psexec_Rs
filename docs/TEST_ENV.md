@@ -37,6 +37,7 @@ Stop-Process -Id $pid -Force
 
 - ワーカーは昇格した常駐プロセス。不要になったら停止する
 - これは検証専用の足場であり、製品には含まれない
+- `powershell.exe` のパイプ出力は OEM コードページ（日本語 Windows は CP932）。WSL の bash が UTF-8 で読むと文字化けする。読むときは `| iconv -f CP932 -t UTF-8`、または PowerShell 側で `[Console]::OutputEncoding=[Text.Encoding]::UTF8` を設定する（データは壊れていない）
 
 ## git-filter-repo（履歴書き換え用）
 
