@@ -102,6 +102,7 @@ psexec_rs \\host -s -i -d explorer.exe "shell:AppsFolder\Microsoft.WindowsNotepa
 - `-l` は制限トークン（特権を `DISABLE_MAX_PRIVILEGE` で落とし、整合性を Low にする）で子を起動する。信頼できないコマンドを低権限で走らせたいときに使う
 - **`-l` 単独は、コンソールセッションがあればそこへ寄せる**（`-i` と同じ経路）。セッションユーザーのフィルタ済みトークンを使うため Administrators が deny-only になる
 - コンソールセッションが無ければセッション 0 で `DISABLE_MAX_PRIVILEGE` のみ（Administrators は deny-only にならない）。このときは警告を 1 行出します
+- **ヘッドレスのサーバ（コンソールセッションが無い）では `-l` が degrade します。** deny-only にならないので、`-i <n>` を明示するか、`-l` に頼らず `-i` + 非管理者ユーザーを使ってください
 - `-i <n>` を明示すればそのセッション、`-s -l` は制限 SYSTEM で起動する
 - 注意: 非対話の呼び出し元（ネットワークログオン）トークンに deny-only を適用すると子が `0xC0000142`（DLL 初期化失敗）になる。ウィンドウステーション / デスクトップの DACL にログオン SID を足し、セッション 0 に固定しても解消しなかった（`docs/VERIFICATION.md`）。そのため `-l` はコンソールセッションへ寄せる方式にした
 - `-h` と併用した場合は `-l` を優先する（`-h` は無視。警告 1 行）
