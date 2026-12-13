@@ -92,7 +92,12 @@ impl Session {
         // 従来どおりセッション 0 で `DISABLE_MAX_PRIVILEGE` のみ。
         let mut interactive = self.settings.interactive;
         let mut session_id = self.settings.session_id;
-        if self.settings.run_limited && !self.settings.interactive {
+        // `-s` は SYSTEM を意味し、制限 SYSTEM はサービス用ウィンドウステーションの
+        // DACL で明示許可されているためセッション 0 でも失敗しない。寄せる必要はない。
+        if self.settings.run_limited
+            && !self.settings.interactive
+            && !self.settings.run_as_system
+        {
             let console = token::active_console_session();
             if console != u32::MAX {
                 interactive = true;
