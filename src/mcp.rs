@@ -175,7 +175,8 @@ fn tool_defs() -> Value {
                     "profile": {"type": "string"},
                     "user": {"type": "string"},
                     "password": {"type": "string"},
-                    "encoding": {"type": "string", "enum": ["auto", "utf8", "cp932", "sjis", "raw"]}
+                    "encoding": {"type": "string", "enum": ["auto", "utf8", "cp932", "sjis", "raw"]},
+                    "dry_run": {"type": "boolean", "description": "Resolve and print the plan without connecting"}
                 },
                 "required": ["host", "command"]
             }
@@ -286,6 +287,9 @@ fn build_argv(args: &Value, timeout: u64, password_path: Option<&str>) -> Vec<St
     if let Some(enc) = args.get("encoding").and_then(|v| v.as_str()) {
         argv.push("--encoding".into());
         argv.push(enc.into());
+    }
+    if args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false) {
+        argv.push("--dry-run".into());
     }
     if let Some(c) = args.get("copy") {
         if let Some(path) = c.get("path").and_then(|v| v.as_str()) {

@@ -57,7 +57,7 @@ fn main() {
     // 失敗して原因が分かりにくい。cred / mcp は上の予約語で先に処理される。
     // --dry-run は接続しないので対象外（v0.3.0-5 で追加時に除外する）。
     let needs_admin = remote || cli.use_system_account || cli.interactive;
-    if needs_admin && !psexec_rs::win::is_admin() {
+    if needs_admin && !cli.dry_run && !psexec_rs::win::is_admin() {
         eprintln!("[!] {}", psexec_rs::error::ELEVATION_MSG);
         exit(psexec_rs::error::EXIT_NOT_ELEVATED);
     }

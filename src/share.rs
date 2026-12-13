@@ -249,7 +249,7 @@ pub fn open(host: &str, user: Option<&str>, pass: Option<&str>) -> Result<Sessio
 }
 
 /// ファイルの SHA-256。UNC パス（ADMIN$ 経由）も読める。
-fn sha256_file(path: &Path) -> std::io::Result<[u8; 32]> {
+pub(crate) fn sha256_file(path: &Path) -> std::io::Result<[u8; 32]> {
     let mut f = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -267,7 +267,7 @@ fn sha256_file(path: &Path) -> std::io::Result<[u8; 32]> {
 }
 
 /// 16 進表記（trace 用）。
-fn hex32(h: &[u8; 32]) -> String {
+pub(crate) fn hex32(h: &[u8; 32]) -> String {
     let mut s = String::with_capacity(64);
     for b in h {
         s.push_str(&format!("{:02x}", b));

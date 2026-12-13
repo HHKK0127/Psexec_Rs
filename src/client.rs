@@ -111,6 +111,9 @@ pub(crate) fn prompt_password() -> Result<String> {
 }
 
 pub fn run(opts: &RunOptions) -> i32 {
+    if opts.dry_run {
+        return dry_run(opts);
+    }
     if !win::is_admin() {
         eprintln!("[!] {}", crate::error::ELEVATION_MSG);
         return crate::error::EXIT_NOT_ELEVATED;
@@ -181,6 +184,118 @@ pub fn run(opts: &RunOptions) -> i32 {
         }
     }
     code
+}
+
+/// `--dry-run`: 接続・サービス作成・コピーを行わず、解決結果だけを stdout に出す。
+fn dry_run(opts: &RunOptions) -> i32 {
+    let hosts: Vec<String> = if opts.hosts.iter().any(|h| h.trim_start_matches('\\') == "*") {
+        match enumerate_hosts() {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("[!] {}", e);
+                return e.code();
+            }
+        }
+    } else {
+        opts.hosts
+            .iter()
+            .map(|h| h.trim_start_matches('\\').to_string())
+            .collect()
+    };
+
+    let local_exe = match win::module_path() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("[!] {}", e);
+            return e.code();
+        }
+    };
+
+    println!("[dry-run] 接続・サービス作成・コピーは行いません");
+    println!("hosts: {} 台", hosts.len());
+    let shown = 20.min(hosts.len());
+    if shown > 0 {
+        println!("  {}", hosts[..shown].join(", "));
+        if hosts.len() > shown {
+            println!("  ... ほか {} 台", hosts.len() - shown);
+        }
+    }
+    println!("local_exe: {}", local_exe.display());
+    println!("encoding: {}", opts.encoding.as_str());
+
+    let s = &opts.settings;
+    let mut flags: Vec<&str> = Vec::new();
+    if s.run_as_system {
+        flags.push("-s");
+    }
+    if s.interactive {
+        flags.push("-i");
+    }
+    if s.show_on_winlogon {
+        flags.push("-x");
+    }
+    if s.dont_wait {
+        flags.push("-d");
+    }
+    if s.no_profile {
+        flags.push("-e");
+    }
+    if s.run_elevated {
+        flags.push("-elevated");
+    }
+    if s.run_limited {
+        flags.push("-l");
+    }
+    println!("flags: {}", if flags.is_empty() { "(none)".into() } else { flags.join(" ") });
+    println!("timeout_secs: {}", s.timeout_secs);
+    println!("connect_timeout_secs: {}", opts.connect_timeout_secs);
+    if !s.working_dir.is_empty() {
+        println!("working_dir: {}", s.working_dir);
+    }
+    if s.affinity_mask != 0 {
+        println!("affinity_mask: 0x{:x}", s.affinity_mask);
+    }
+    println!("priority_class: 0x{:x}", s.priority_class);
+    if let Some(u) = &opts.user {
+        println!("user: {}", u);
+    }
+    if let Some(p) = &opts.profile {
+        println!("profile: {}", p);
+    }
+    println!("command_line: \"{}\" {}", s.app, s.args);
+
+    // `-c` のコピー元と SHA-256（接続しないのでローカルだけで計算できる）。
+    if !s.copy_files.is_empty() {
+        let src = opts.copy_source.clone().unwrap_or_else(|| s.app.clone());
+        match std::path::Path::new(&src).canonicalize() {
+            Ok(local) => {
+                let base = local
+                    .file_name()
+                    .map(|x| x.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let remote_name =
+                    format!("{}{}_{}", SERVICE_PREFIX, fnv8(&local.to_string_lossy()), base);
+                let size = std::fs::metadata(&local).map(|m| m.len()).unwrap_or(0);
+                let sha = crate::share::sha256_file(&local)
+                    .map(|h| crate::share::hex32(&h))
+                    .unwrap_or_else(|e| format!("<error: {}>", e));
+                println!("copy_source: {} size={} sha256={}", src, size, sha);
+                println!("copy_remote: C:\\WINDOWS\\{}", remote_name);
+            }
+            Err(e) => println!("copy_source: {} <error: {}>", src, e),
+        }
+    }
+
+    if hosts.len() <= 5 {
+        for host in &hosts {
+            let service = format!("{}{}", SERVICE_PREFIX, rand_suffix());
+            println!("--- {} ---", host);
+            println!("  service: {}", service);
+            println!("  remote_exe: C:\\WINDOWS\\{}.exe", service);
+        }
+    }
+    println!("(ADMIN$ の実パスとサービス名は接続時に確定します)");
+    0
 }
 
 /// `\\*` 用にドメイン内のコンピュータアカウントを列挙する（昇順・重複排除）。
