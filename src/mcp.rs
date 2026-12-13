@@ -290,7 +290,7 @@ struct McpApi {
     /// 残骸の掃除を済ませたホスト（1 スクリプトで 1 ホスト 1 回にまとめる）。
     swept: std::cell::RefCell<std::collections::HashSet<String>>,
     /// ドメイン列挙の結果（生の全件。`limit` は適用後に掛ける）。
-    hosts_cache: std::cell::RefCell<Option<Vec<String>>>,
+    hosts_cache: std::cell::RefCell<Option<crate::client::HostEnum>>,
 }
 
 impl McpApi {
@@ -346,29 +346,32 @@ fn with_host(opts: &Value, host: &str) -> Value {
 }
 
 /// `psexec.hosts` の実体。列挙は許可リストで絞らない（絞り込みは `runAll` の責務）。
-/// 成功時は `{hosts, total, truncated}`、失敗時は throw する値。
+/// 成功時は `{hosts, total, truncated, partial, enum_error}`、失敗時は throw する値。
 fn hosts_json(
     opts: &Value,
-    cache: &std::cell::RefCell<Option<Vec<String>>>,
+    cache: &std::cell::RefCell<Option<crate::client::HostEnum>>,
 ) -> Result<Value, Value> {
     let limit = parse_limit(opts)?;
     // 生の全件をキャッシュする（`limit` はキャッシュ後に適用する）。
     let cached = cache.borrow().clone();
-    let hosts = match cached {
+    let found = match cached {
         Some(v) => v,
         None => {
-            let list = enumerate_with_timeout(opts)?;
-            let norm = normalize_hosts_js(&list);
+            let e = enumerate_with_timeout(opts)?;
+            let norm = crate::client::HostEnum {
+                hosts: normalize_hosts_js(&e.hosts),
+                partial: e.partial,
+            };
             *cache.borrow_mut() = Some(norm.clone());
             norm
         }
     };
-    Ok(apply_limit(hosts, limit))
+    Ok(hosts_result(&found, limit))
 }
 
 /// 列挙をスレッドに逃がし、`timeoutSec`（既定 60）で打ち切る。
 /// 打ち切ったスレッドはデタッチする（ハンドルはリークするが、結果は捨てるので害はない）。
-fn enumerate_with_timeout(opts: &Value) -> Result<Vec<String>, Value> {
+fn enumerate_with_timeout(opts: &Value) -> Result<crate::client::HostEnum, Value> {
     let timeout_sec = opts
         .get("timeoutSec")
         .and_then(|v| v.as_u64())
@@ -378,7 +381,7 @@ fn enumerate_with_timeout(opts: &Value) -> Result<Vec<String>, Value> {
         let _ = tx.send(crate::client::enumerate_domain_hosts());
     });
     match rx.recv_timeout(std::time::Duration::from_secs(timeout_sec.max(1))) {
-        Ok(Ok(list)) => Ok(list),
+        Ok(Ok(e)) => Ok(e),
         Ok(Err(e)) => Err(map_enum_error(&e)),
         Err(_) => Err(json!({
             "code": "timeout",
@@ -387,7 +390,21 @@ fn enumerate_with_timeout(opts: &Value) -> Result<Vec<String>, Value> {
     }
 }
 
-/// `HostEnumError` を throw する値へ。DC 不達は `win32` コードを保つ。
+/// 列挙エラーの形（`enum_error` と throw の両方で使う）。
+fn enum_error_json(e: &crate::client::HostEnumError) -> Value {
+    match e {
+        crate::client::HostEnumError::Win32 {
+            context,
+            code,
+            message,
+        } => json!({"context": context, "win32": code, "message": message}),
+        crate::client::HostEnumError::NotJoined(m) => {
+            json!({"context": "NetGetJoinInformation", "win32": 0, "message": m})
+        }
+    }
+}
+
+/// `HostEnumError` を throw する値へ。DC 不達は `win32` コードと `enum_error` を保つ。
 fn map_enum_error(e: &crate::client::HostEnumError) -> Value {
     match e {
         crate::client::HostEnumError::NotJoined(m) => json!({"code": "args", "message": m}),
@@ -400,6 +417,7 @@ fn map_enum_error(e: &crate::client::HostEnumError) -> Value {
             "win32": code,
             "context": context,
             "message": format!("{}: {}", context, message),
+            "enum_error": enum_error_json(e),
         }),
     }
 }
@@ -442,14 +460,22 @@ fn normalize_hosts_js(list: &[String]) -> Vec<String> {
     out
 }
 
-/// `{hosts, total, truncated}` を作る。`total` は切り捨て前の件数。
-fn apply_limit(mut hosts: Vec<String>, limit: usize) -> Value {
-    let total = hosts.len();
+/// 戻り値 `{hosts, total, truncated, partial, enum_error}` を作る。
+/// `total` は切り捨て前の件数。`partial` は列挙自体が途中で失敗したときだけ true。
+fn hosts_result(e: &crate::client::HostEnum, limit: usize) -> Value {
+    let total = e.hosts.len();
     let truncated = limit > 0 && total > limit;
+    let mut hosts = e.hosts.clone();
     if truncated {
         hosts.truncate(limit);
     }
-    json!({"hosts": hosts, "total": total, "truncated": truncated})
+    json!({
+        "hosts": hosts,
+        "total": total,
+        "truncated": truncated,
+        "partial": e.partial.is_some(),
+        "enum_error": e.partial.as_ref().map(enum_error_json),
+    })
 }
 
 /// `runAll` の並列実行。結果は**入力順**。
@@ -1251,16 +1277,39 @@ mod temp_password_tests {
 
     #[test]
     fn hosts_limit_truncates_and_reports_total() {
-        let hosts: Vec<String> = (0..5).map(|i| format!("h{}", i)).collect();
-        let v = apply_limit(hosts.clone(), 2);
+        let e = crate::client::HostEnum {
+            hosts: (0..5).map(|i| format!("h{}", i)).collect(),
+            partial: None,
+        };
+        let v = hosts_result(&e, 2);
         assert_eq!(v["hosts"].as_array().unwrap().len(), 2);
         assert_eq!(v["total"], json!(5), "total is the count before truncation");
         assert_eq!(v["truncated"], json!(true));
+        assert_eq!(v["partial"], json!(false), "limit truncation is not partial");
+        assert_eq!(v["enum_error"], json!(null));
         // limit 0 は無制限
-        let v0 = apply_limit(hosts, 0);
+        let v0 = hosts_result(&e, 0);
         assert_eq!(v0["hosts"].as_array().unwrap().len(), 5);
         assert_eq!(v0["total"], json!(5));
         assert_eq!(v0["truncated"], json!(false));
+        assert_eq!(v0["partial"], json!(false));
+    }
+
+    #[test]
+    fn hosts_partial_reports_enum_error() {
+        let e = crate::client::HostEnum {
+            hosts: vec!["a".to_string()],
+            partial: Some(crate::client::HostEnumError::Win32 {
+                context: "NetQueryDisplayInformation",
+                code: 1234,
+                message: "列挙が途中で中断しました（部分結果）",
+            }),
+        };
+        let v = hosts_result(&e, 0);
+        assert_eq!(v["partial"], json!(true));
+        assert_eq!(v["truncated"], json!(false));
+        assert_eq!(v["enum_error"]["context"], json!("NetQueryDisplayInformation"));
+        assert_eq!(v["enum_error"]["win32"], json!(1234));
     }
 
     #[test]

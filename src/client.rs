@@ -511,7 +511,7 @@ pub fn dry_run(opts: &RunOptions) -> i32 {
 }
 
 /// ドメイン列挙の失敗。CLI の文言は `enumerate_hosts` が組み立てる（CLI の出力を変えない）。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum HostEnumError {
     /// 参加状態を取得できない、またはドメイン非参加。
     NotJoined(&'static str),
@@ -523,10 +523,18 @@ pub(crate) enum HostEnumError {
     },
 }
 
+/// ドメイン列挙の結果。`partial` は**列挙が途中で失敗した**ときだけ Some（部分結果）。
+/// `limit` による切り捨てとは別物（こちらは `truncated`）。
+#[derive(Clone)]
+pub(crate) struct HostEnum {
+    pub hosts: Vec<String>,
+    pub partial: Option<HostEnumError>,
+}
+
 /// `\\*` 用にドメイン内のコンピュータアカウントを列挙する（昇順・重複排除）。
 /// Computer Browser には依存せず、DC の SAM を `NetQueryDisplayInformation` で引く。
-/// **0 件は成功**（`Ok(vec![])`）。CLI 向けの「0 件はエラー」は `enumerate_hosts` が担う。
-pub(crate) fn enumerate_domain_hosts() -> std::result::Result<Vec<String>, HostEnumError> {
+/// **0 件は成功**（`hosts` が空）。CLI 向けの「0 件はエラー」は `enumerate_hosts` が担う。
+pub(crate) fn enumerate_domain_hosts() -> std::result::Result<HostEnum, HostEnumError> {
     use std::ffi::c_void;
     use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_SUCH_DOMAIN};
     use windows_sys::Win32::NetworkManagement::NetManagement::{
@@ -587,6 +595,7 @@ pub(crate) fn enumerate_domain_hosts() -> std::result::Result<Vec<String>, HostE
         // DC の SAM を引く。level 2 = NET_DISPLAY_MACHINE。1 ページ 200 件、最大 50 ページ。
         let dc_w = Wide::new(&dc);
         let mut names: Vec<String> = Vec::new();
+        let mut partial: Option<HostEnumError> = None;
         let mut index: u32 = 0;
         for _ in 0..50 {
             let mut buf: *mut c_void = std::ptr::null_mut();
@@ -595,10 +604,16 @@ pub(crate) fn enumerate_domain_hosts() -> std::result::Result<Vec<String>, HostE
                 dc_w.pcwstr(), 2, index, 200, MAX_PREFERRED_LENGTH, &mut read, &mut buf,
             );
             if rc != NERR_Success && rc != ERROR_MORE_DATA {
-                // 部分成功で確定して続行する
+                // 部分成功で確定して続行する。ただし「途中で切れた」ことを記録する
+                // （無言の切り捨てにしない。CLI の出力は変えない）。
                 if !buf.is_null() {
                     NetApiBufferFree(buf as *const c_void);
                 }
+                partial = Some(HostEnumError::Win32 {
+                    context: "NetQueryDisplayInformation",
+                    code: rc,
+                    message: "列挙が途中で中断しました（部分結果）",
+                });
                 break;
             }
             if read == 0 || buf.is_null() {
@@ -636,17 +651,21 @@ pub(crate) fn enumerate_domain_hosts() -> std::result::Result<Vec<String>, HostE
             }
         }
 
-        Ok(normalize_hosts(names, &domain))
+        Ok(HostEnum {
+            hosts: normalize_hosts(names, &domain),
+            partial,
+        })
     }
 }
 
 /// CLI の `\\*` 用。0 件・非参加・DC 不達を Args（-2）にまとめる（既存の文言を維持）。
+/// 部分結果（`partial`）は従来どおり黙って使う（CLI の出力を変えない）。
 pub(crate) fn enumerate_hosts() -> Result<Vec<String>> {
     match enumerate_domain_hosts() {
-        Ok(v) if v.is_empty() => Err(PsexecRsError::Args(
+        Ok(e) if e.hosts.is_empty() => Err(PsexecRsError::Args(
             "列挙できませんでした。\\\\* は使えません".into(),
         )),
-        Ok(v) => Ok(v),
+        Ok(e) => Ok(e.hosts),
         Err(HostEnumError::NotJoined(m)) => Err(PsexecRsError::Args(m.into())),
         Err(HostEnumError::Win32 { message, .. }) => Err(PsexecRsError::Args(message.into())),
     }

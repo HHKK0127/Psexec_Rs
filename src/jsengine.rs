@@ -35,10 +35,13 @@ pub trait PsexecApi {
             .collect()
     }
 
-    /// `psexec.hosts(opts)`。成功時は `{hosts, total, truncated}`。
+    /// `psexec.hosts(opts)`。成功時は `{hosts, total, truncated, partial, enum_error}`。
     /// 失敗時は `Err(<throw する値>)`（`win32` / `timeout` / `TypeError`）。
     fn hosts(&self, _opts: &Value) -> Result<Value, Value> {
-        Ok(serde_json::json!({"hosts": [], "total": 0, "truncated": false}))
+        Ok(serde_json::json!({
+            "hosts": [], "total": 0, "truncated": false,
+            "partial": false, "enum_error": null
+        }))
     }
 }
 
@@ -230,14 +233,27 @@ fn install_psexec<'js>(
         move |ctx: rquickjs::Ctx<'js>,
               args: rquickjs::function::Rest<rquickjs::Value<'js>>|
               -> Result<rquickjs::Value<'js>, rquickjs::Error> {
-            // `psexec.hosts()` は引数なしでも呼べる（opts は任意）。
-            let mut opts_json = match args.0.into_iter().next() {
-                Some(v) if !v.is_undefined() => js_to_json(&ctx, v)?,
-                _ => Value::Object(serde_json::Map::new()),
-            };
-            if !opts_json.is_object() {
-                opts_json = Value::Object(serde_json::Map::new());
+            // `psexec.hosts(opts?)`。第2引数以降は受け付けない（`Rest` にした時点で
+            // 引数検証はホスト側の責務になる）。
+            if args.0.len() > 1 {
+                let e = throw_type_error(&ctx, "psexec.hosts takes at most 1 argument")?;
+                return Err(ctx.throw(e));
             }
+            let opts_json = match args.0.into_iter().next() {
+                None => Value::Object(serde_json::Map::new()),
+                Some(v) => {
+                    let j = js_to_json(&ctx, v)?;
+                    if j.is_null() {
+                        // `undefined` / `null` は空 opts
+                        Value::Object(serde_json::Map::new())
+                    } else if j.is_object() {
+                        j
+                    } else {
+                        let e = throw_type_error(&ctx, "psexec.hosts: opts must be an object")?;
+                        return Err(ctx.throw(e));
+                    }
+                }
+            };
             match api_hosts.hosts(&opts_json) {
                 Ok(v) => json_to_js(&ctx, &v),
                 Err(e) => {
@@ -270,6 +286,17 @@ fn error_to_js<'js>(
         return Ok(obj.into());
     }
     json_to_js(ctx, e)
+}
+
+/// 本物の `TypeError`（`code:"type"` 付き）を作る。
+fn throw_type_error<'js>(
+    ctx: &rquickjs::Ctx<'js>,
+    msg: &str,
+) -> Result<rquickjs::Value<'js>, rquickjs::Error> {
+    error_to_js(
+        ctx,
+        &serde_json::json!({"name": "TypeError", "code": "type", "message": msg}),
+    )
 }
 
 /// JS の値を JSON へ（`JSON.stringify` をエンジンにやらせる）。
@@ -374,6 +401,27 @@ mod tests {
                 {"ok": false, "error": "no api"}
             ])
         );
+    }
+
+    #[test]
+    fn psexec_hosts_rejects_non_object() {
+        let o = run_js("try { psexec.hosts(2); 'no' } catch (e) { e.code }").expect("run");
+        assert_eq!(o.value, serde_json::json!("type"));
+    }
+
+    #[test]
+    fn psexec_hosts_rejects_extra_args() {
+        let o = run_js("try { psexec.hosts({}, 1); 'no' } catch (e) { e.code }").expect("run");
+        assert_eq!(o.value, serde_json::json!("type"));
+    }
+
+    #[test]
+    fn psexec_hosts_null_and_missing_are_empty_opts() {
+        let o = run_js("psexec.hosts(null)").expect("run");
+        assert_eq!(o.value["total"], serde_json::json!(0));
+        assert_eq!(o.value["partial"], serde_json::json!(false));
+        let o = run_js("psexec.hosts()").expect("run");
+        assert_eq!(o.value["enum_error"], serde_json::json!(null));
     }
 
     #[test]

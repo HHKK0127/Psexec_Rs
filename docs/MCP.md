@@ -105,8 +105,13 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 - `\\*` と同じドメイン列挙（`DsGetDcName` + `NetQueryDisplayInformation`）。**DC が必要**です。
   DC 不達は `code:"win32"`（例: `win32:1355`）、非ドメインは `code:"args"`、
   `timeoutSec` 超過は `code:"timeout"` を投げます。
-- 戻り値は必ず `{ hosts, total, truncated }`。**配列を直接返しません**（無言の切り捨てを防ぐため）。
-  `total` は切り捨て前の件数です。
+- 戻り値は必ず `{ hosts, total, truncated, partial, enum_error }`。**配列を直接返しません**（無言の切り捨てを防ぐため）。
+  - `total` は切り捨て前の件数。`truncated` は `opts.limit` による切り捨て。
+  - `partial` は**列挙自体が途中で失敗した**ときだけ `true`（`limit` の切り捨てでは立ちません）。
+  - `enum_error` は `{ context, win32, message }`。途中で失敗した API を示します（例: `NetQueryDisplayInformation`）。
+    「50 台しか返らなかったのが上限のせいか、DC が途中で落ちたせいか」を区別できます。
+- 引数は第1引数のみ。`undefined` / `null` は空 opts、オブジェクト以外は `TypeError`（`code:"type"`）。
+  第2引数以降を渡した場合も `TypeError`。
 - `opts.limit`（0 または省略で無制限）は正規化・ソートの後に適用します。整数以外・負数は `TypeError`。
 - `opts.timeoutSec`（既定 60）。
 - 列挙は**許可リストで絞りません**。絞り込みは実行側の責務です。`psexec.runAll` に渡すと、
