@@ -196,9 +196,30 @@ pub fn run(opts: &RunOptions) -> i32 {
         opts.hosts.clone()
     };
 
+    // `-c` のローカル SHA-256 は全ホストで同じなので1回だけ計算して使い回す。
+    let copy_hash: Option<[u8; 32]> = if opts.settings.copy_files.is_empty() {
+        None
+    } else {
+        let src = opts
+            .copy_source
+            .clone()
+            .unwrap_or_else(|| opts.settings.app.clone());
+        std::path::Path::new(&src)
+            .canonicalize()
+            .ok()
+            .and_then(|p| crate::share::sha256_file(&p).ok())
+    };
+
     let mut code = 0;
     if opts.parallel > 1 && hosts.len() > 1 {
-        code = run_parallel(opts, &hosts, &local_exe, password.as_ref().map(|z| z.as_str()), opts.parallel);
+        code = run_parallel(
+            opts,
+            &hosts,
+            &local_exe,
+            password.as_ref().map(|z| z.as_str()),
+            copy_hash,
+            opts.parallel,
+        );
     } else {
         for host in &hosts {
             if INTERRUPTED.load(Ordering::Relaxed) {
@@ -207,7 +228,14 @@ pub fn run(opts: &RunOptions) -> i32 {
             }
             let host = host.trim_start_matches('\\');
             println!("=== {} ===", host);
-            match run_host(opts, host, &local_exe, password.as_ref().map(|z| z.as_str()), false) {
+            match run_host(
+                opts,
+                host,
+                &local_exe,
+                password.as_ref().map(|z| z.as_str()),
+                copy_hash,
+                false,
+            ) {
                 Ok((c, _cap)) => {
                     if c != 0 {
                         code = c;
@@ -242,6 +270,7 @@ fn run_parallel(
     hosts: &[String],
     local_exe: &PathBuf,
     password: Option<&str>,
+    copy_hash: Option<[u8; 32]>,
     n: u32,
 ) -> i32 {
     use std::sync::atomic::AtomicUsize;
@@ -263,7 +292,7 @@ fn run_parallel(
                     break;
                 }
                 let host = hosts[i].trim_start_matches('\\').to_string();
-                let (c, cap) = match run_host(opts, &host, local_exe, password, true) {
+                let (c, cap) = match run_host(opts, &host, local_exe, password, copy_hash, true) {
                     Ok(v) => v,
                     Err(e) => {
                         let mut cap = Capture::default();
@@ -913,6 +942,7 @@ fn run_host(
     host: &str,
     local_exe: &PathBuf,
     password: Option<&str>,
+    copy_hash: Option<[u8; 32]>,
     capture: bool,
 ) -> Result<(i32, Capture)> {
     // capture 中は run_host 自身のメッセージも溜める（ホスト間で混ぜない）。
@@ -966,8 +996,13 @@ fn run_host(
             .map(|s| s.to_string_lossy().into_owned())
             .ok_or_else(|| PsexecRsError::Args("-c: invalid copy source".into()))?;
         let remote_name = format!("{}{}_{}", SERVICE_PREFIX, fnv8(&local.to_string_lossy()), base);
-        let (path, copied) =
-            session.copy_app(&local, &remote_name, opts.copy_force, opts.copy_version)?;
+        let (path, copied) = session.copy_app(
+            &local,
+            &remote_name,
+            opts.copy_force,
+            opts.copy_version,
+            copy_hash,
+        )?;
         tr.mark(if copied { "copy-app-hash" } else { "copy-app-size" });
         settings.app = path;
         hlog!(

@@ -325,7 +325,13 @@ impl Session {
 
 /// ローカルファイルを ADMIN$ 直下へコピーし、サイズと SHA-256 を検証する。
 /// `as_app` が真（`-c` のアプリ転送）なら失敗を `-8`、偽（自分自身）なら `-4` にする。
-fn copy_file(&self, local: &Path, file_name: &str, as_app: bool) -> Result<()> {
+fn copy_file(
+    &self,
+    local: &Path,
+    file_name: &str,
+    as_app: bool,
+    expect_hash: Option<[u8; 32]>,
+) -> Result<()> {
     let mk = |m: String| {
         if as_app {
             PsexecRsError::CopyApp(m)
@@ -335,11 +341,15 @@ fn copy_file(&self, local: &Path, file_name: &str, as_app: bool) -> Result<()> {
     };
     let unc = format!("\\\\{}\\ADMIN$\\{}", self.host, file_name);
 
-    // コピー前にローカルのサイズと SHA-256 を計算する。
+    // コピー前にローカルのサイズを計算する。
     let expect_size = std::fs::metadata(local)
         .map_err(|e| mk(e.to_string()))?
         .len();
-    let expect_hash = sha256_file(local).map_err(|e| mk(e.to_string()))?;
+    // SHA-256 は呼び出し側が計算済みなら使う（並列で同じファイルを N 回計算しない）。
+    let expect_hash = match expect_hash {
+        Some(h) => h,
+        None => sha256_file(local).map_err(|e| mk(e.to_string()))?,
+    };
 
     let local_w = Wide::from_path(local);
     let unc_w = Wide::new(&unc);
@@ -373,7 +383,7 @@ fn copy_file(&self, local: &Path, file_name: &str, as_app: bool) -> Result<()> {
 /// リモートの Windows ディレクトリへコピーし、リモート側のフルパスを返す。
 pub fn copy_to_windows_dir(&self, local: &Path, file_name: &str) -> Result<String> {
     let dir = self.admin_dir()?;
-    self.copy_file(local, file_name, false)?;
+    self.copy_file(local, file_name, false, None)?;
     Ok(format!("{}\\{}", dir.trim_end_matches('\\'), file_name))
 }
 
@@ -387,6 +397,7 @@ pub fn copy_app(
     remote_name: &str,
     force: bool,
     version_check: bool,
+    expect_hash: Option<[u8; 32]>,
 ) -> Result<(String, bool)> {
     let local_str = local.to_string_lossy().into_owned();
     let unc = format!("\\\\{}\\ADMIN$\\{}", self.host, remote_name);
@@ -403,7 +414,7 @@ pub fn copy_app(
     };
 
     if need_copy {
-        self.copy_file(local, remote_name, true)?;
+        self.copy_file(local, remote_name, true, expect_hash)?;
     } else {
         // 再利用: 転送しないのでサイズのみ照合する（ハッシュは読まない）。
         let expect = std::fs::metadata(local)
