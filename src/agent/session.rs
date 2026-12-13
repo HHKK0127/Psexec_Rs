@@ -102,21 +102,30 @@ impl Session {
             }
         } else if self.settings.interactive {
             let sid = resolve_session(self.settings.session_id)?;
-            // SeTcbPrivilege は LocalSystem でも既定で無効。無いと WTSQueryUserToken が
-            // ERROR_PRIVILEGE_NOT_HELD になる。
+            // SeTcbPrivilege は LocalSystem でも既定で無効。無いと
+            // WTSQueryUserToken / system_token_in_session が失敗する。
             token::enable_privilege(SE_TCB_NAME).map_err(|e| {
                 PsexecRsError::RemoteSpawn(format!("SeTcbPrivilege を有効化できません: {}", e))
             })?;
-            let t = token::session_user_token(sid)
-                .map_err(|e| PsexecRsError::RemoteSpawn(format!("session {}: {}", sid, e)))?;
-            let mut block: *mut c_void = std::ptr::null_mut();
-            if unsafe { CreateEnvironmentBlock(&mut block, t, 0) } == 0 {
-                unsafe { CloseHandle(t); }
-                return Err(PsexecRsError::win32("CreateEnvironmentBlock"));
+            if self.settings.run_as_system {
+                // -s -i: 対象セッションの SYSTEM トークン（Default デスクトップ）。
+                let t = token::system_token_in_session(sid)
+                    .map_err(|e| PsexecRsError::RemoteSpawn(format!("session {}: {}", sid, e)))?;
+                user_token = Some(t);
+                Some(t)
+            } else {
+                // -i: セッションユーザーのトークン。
+                let t = token::session_user_token(sid)
+                    .map_err(|e| PsexecRsError::RemoteSpawn(format!("session {}: {}", sid, e)))?;
+                let mut block: *mut c_void = std::ptr::null_mut();
+                if unsafe { CreateEnvironmentBlock(&mut block, t, 0) } == 0 {
+                    unsafe { CloseHandle(t); }
+                    return Err(PsexecRsError::win32("CreateEnvironmentBlock"));
+                }
+                user_token = Some(t);
+                env = block;
+                Some(t)
             }
-            user_token = Some(t);
-            env = block;
-            Some(t)
         } else if self.settings.run_as_system {
             None
         } else {

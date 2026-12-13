@@ -585,9 +585,6 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
     if cli.background {
         w.push("-background: 未実装".to_string());
     }
-    if cli.interactive && cli.use_system_account && !cli.console {
-        w.push("-i と -s: -s は無視されます（-i はセッションユーザーで起動します）".to_string());
-    }
     if cli.console && !cli.interactive {
         w.push(
             "-x: -i を併用しない場合、セッション 0 の Winlogon デスクトップに出るため画面には表示されません"
@@ -707,7 +704,7 @@ pub fn print_help() {
     println!("  -k / -kerberos           Use Kerberos authentication");
     println!();
     println!("Process Execution:");
-    println!("  -s                       Run as SYSTEM account");
+    println!("  -s                       Run as SYSTEM account (with -i: SYSTEM in the target session)");
     println!("  -i [session]             Run interactively (optionally specify session ID)");
     println!("  -l                       Run with limited privileges (low integrity)");
     println!("  -noprofile               Do not load user profile");
