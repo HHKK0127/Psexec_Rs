@@ -264,8 +264,12 @@ fn run_parallel(
 }
 
 /// `--dry-run`: 接続・サービス作成・コピーを行わず、解決結果だけを stdout に出す。
-fn dry_run(opts: &RunOptions) -> i32 {
-    let hosts: Vec<String> = if opts.hosts.iter().any(|h| h.trim_start_matches('\\') == "*") {
+/// コンピュータ名が無いときはローカル実行の計画を出す。
+pub fn dry_run(opts: &RunOptions) -> i32 {
+    let local = opts.hosts.is_empty();
+    let hosts: Vec<String> = if local {
+        Vec::new()
+    } else if opts.hosts.iter().any(|h| h.trim_start_matches('\\') == "*") {
         match enumerate_hosts() {
             Ok(l) => l,
             Err(e) => {
@@ -289,9 +293,11 @@ fn dry_run(opts: &RunOptions) -> i32 {
     };
 
     println!("[dry-run] 接続・サービス作成・コピーは行いません");
-    println!("hosts: {} 台", hosts.len());
-    let shown = 20.min(hosts.len());
-    if shown > 0 {
+    if local {
+        println!("mode: ローカル実行（コンピュータ名の指定なし）");
+    } else {
+        println!("hosts: {} 台", hosts.len());
+        let shown = 20.min(hosts.len());
         println!("  {}", hosts[..shown].join(", "));
         if hosts.len() > shown {
             println!("  ... ほか {} 台", hosts.len() - shown);

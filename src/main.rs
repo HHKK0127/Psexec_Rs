@@ -72,6 +72,11 @@ fn run_local(cli: CliArgs) -> i32 {
         eprintln!("[!] {}", w);
     }
 
+    // --dry-run はローカルでも実行しない。
+    if opts.dry_run {
+        return psexec_rs::client::dry_run(&opts);
+    }
+
     let mut cmd = Command::new(&opts.settings.app);
     cmd.args(&opts.app_args);
     if !opts.settings.working_dir.is_empty() {
