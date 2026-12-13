@@ -87,6 +87,23 @@ impl Session {
     pub fn start(&mut self) -> Result<()> {
         let job = Job::new()?;
 
+        // `-l` 単独は、コンソールセッションがあればそこへ寄せる（セッションユーザーの
+        // フィルタ済みトークンを使うため Administrators が deny-only になる）。無ければ
+        // 従来どおりセッション 0 で `DISABLE_MAX_PRIVILEGE` のみ。
+        let mut interactive = self.settings.interactive;
+        let mut session_id = self.settings.session_id;
+        if self.settings.run_limited && !self.settings.interactive {
+            let console = token::active_console_session();
+            if console != u32::MAX {
+                interactive = true;
+                session_id = console;
+            } else {
+                self.warn(
+                    "-l: コンソールセッションが無いためセッション 0 で起動します（Administrators は deny-only になりません）",
+                );
+            }
+        }
+
         // -i はアクティブセッションのユーザートークンで起動する
         let mut user_token: Option<HANDLE> = None;
         let mut env: *mut c_void = std::ptr::null_mut();
@@ -94,8 +111,8 @@ impl Session {
             // -x: Winlogon デスクトップは SYSTEM でないとアクセスできない。
             // -i 併用時はそのセッションで SYSTEM を動かすため、自トークンを複製して
             // セッション ID を差し替える。 -i 無しはトークン None（サービス権限 = SYSTEM）。
-            if self.settings.interactive {
-                let sid = resolve_session(self.settings.session_id)?;
+            if interactive {
+                let sid = resolve_session(session_id)?;
                 token::enable_privilege(SE_TCB_NAME).map_err(|e| {
                     PsexecRsError::RemoteSpawn(format!("SeTcbPrivilege を有効化できません: {}", e))
                 })?;
@@ -106,8 +123,8 @@ impl Session {
             } else {
                 None
             }
-        } else if self.settings.interactive {
-            let sid = resolve_session(self.settings.session_id)?;
+        } else if interactive {
+            let sid = resolve_session(session_id)?;
             // SeTcbPrivilege は LocalSystem でも既定で無効。無いと
             // WTSQueryUserToken / system_token_in_session が失敗する。
             token::enable_privilege(SE_TCB_NAME).map_err(|e| {
@@ -197,7 +214,7 @@ impl Session {
             background: self.settings.background,
             affinity_mask: self.settings.affinity_mask,
             no_profile: self.settings.no_profile,
-            interactive: self.settings.interactive,
+            interactive,
             show_on_winlogon: self.settings.show_on_winlogon,
             limited: self.settings.run_limited,
             token,
