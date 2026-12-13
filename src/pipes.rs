@@ -28,6 +28,8 @@ use crate::proto::RemMsg;
 use crate::win::Wide;
 
 const BUF: usize = 64 * 1024;
+/// 制御メッセージの上限。超えたら続きは読まずに確定する。
+const MAX_PAYLOAD: usize = 1024 * 1024;
 const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
 const SID_MAX: usize = 68;
 
@@ -201,6 +203,7 @@ pub fn peek_available(h: HANDLE) -> Option<u32> {
 pub fn read_msg(h: HANDLE) -> Result<RemMsg> {
     let mut buf: Vec<u8> = Vec::with_capacity(BUF);
     let mut chunk = vec![0u8; BUF];
+    let mut over = false;
 
     loop {
         let mut n = 0u32;
@@ -210,13 +213,33 @@ pub fn read_msg(h: HANDLE) -> Result<RemMsg> {
                 &mut n, std::ptr::null_mut(),
             )
         };
-        buf.extend_from_slice(&chunk[..n as usize]);
+        if !over {
+            if buf.len() < MAX_PAYLOAD {
+                let take = (MAX_PAYLOAD - buf.len()).min(n as usize);
+                buf.extend_from_slice(&chunk[..take]);
+                if take < n as usize {
+                    over = true;
+                }
+            } else {
+                over = true;
+            }
+        }
 
         if r != 0 {
             break;
         }
         match unsafe { GetLastError() } {
-            ERROR_MORE_DATA => continue,
+            ERROR_MORE_DATA => {
+                if over {
+                    // 上限を超えた。以降の続きは読まずに確定する（trace に 1 行）。
+                    crate::win::trace(&format!(
+                        "read_msg: payload exceeds {} bytes; truncated",
+                        MAX_PAYLOAD
+                    ));
+                    break;
+                }
+                continue;
+            }
             ERROR_BROKEN_PIPE => return Err(PsexecRsError::PipeComm("broken pipe".into())),
             _ => return Err(PsexecRsError::win32("ReadFile")),
         }
