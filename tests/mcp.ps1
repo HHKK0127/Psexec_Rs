@@ -78,10 +78,19 @@ function Stop-Mcp {
 
 # Send one request and read exactly one response line, bounded by $Timeout ms.
 # Every stdout line goes through ConvertFrom-Json: a non-JSON line is pollution.
+# Write raw UTF-8 bytes without a BOM: PowerShell 5.1's Process.StandardInput
+# has no StandardInputEncoding, and the default Console.InputEncoding can emit
+# a BOM on the first write (which broke CI).
+$script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+function Send-Line {
+    param($P, [string]$Line)
+    $b = $script:Utf8NoBom.GetBytes($Line + "`n")
+    $P.StandardInput.BaseStream.Write($b, 0, $b.Length)
+    $P.StandardInput.BaseStream.Flush()
+}
 function Exchange {
     param([string]$Label, [string]$Line, $ExpectId, [int]$Timeout = 3000)
-    $script:Proc.StandardInput.WriteLine($Line)
-    $script:Proc.StandardInput.Flush()
+    Send-Line $script:Proc $Line
     $t = $script:Proc.StandardOutput.ReadLineAsync()
     if (-not $t.Wait($Timeout)) { Bad "$Label : no response within ${Timeout}ms"; return $null }
     $raw = $t.Result
@@ -103,8 +112,7 @@ else { Bad 'initialize protocolVersion' }
 
 # notification: must stay silent. The next read (tools/list) must be id=2;
 # a stray reply to the notification would surface as an id mismatch here.
-$script:Proc.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
-$script:Proc.StandardInput.Flush()
+Send-Line $script:Proc '{"jsonrpc":"2.0","method":"notifications/initialized"}'
 
 $tl = Exchange 'tools/list' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' 2
 if ($tl -and @($tl.result.tools).Count -eq 2) { Ok 'tools/list = 2' } else { Bad 'tools/list = 2' }

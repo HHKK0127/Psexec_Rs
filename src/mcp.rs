@@ -90,6 +90,9 @@ fn parse_allow_hosts(args: &[String]) -> Option<Vec<String>> {
 }
 
 fn handle(line: &str, ctx: &Ctx) -> Option<Value> {
+    // 一部のクライアント（例: PowerShell の Process.StandardInput）は先頭に
+    // UTF-8 BOM を付ける。JSON として解析する前に剥がす。
+    let line = line.strip_prefix('\u{feff}').unwrap_or(line);
     let v: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(_) => {
@@ -720,6 +723,19 @@ mod tests {
         let b = format_body("srv01", false, 0, 1, "hi", "", false);
         assert!(b.starts_with("exit_code=0"));
         assert!(!b.contains("[warn]"));
+    }
+
+    #[test]
+    fn leading_bom_is_stripped() {
+        let ctx = Ctx {
+            allow: None,
+            elevated: true,
+            eof: Arc::new(AtomicBool::new(false)),
+        };
+        let line = "\u{feff}{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}";
+        let v = handle(line, &ctx).expect("response");
+        assert_eq!(v["id"], 7);
+        assert!(v.get("error").is_none(), "BOM must not cause a parse error");
     }
 
     #[test]
