@@ -136,8 +136,30 @@ pub fn verify_admin(pipe: HANDLE) -> Result<Caller> {
         };
         unsafe { CloseHandle(imp); }
 
-        let sid = sid?;
-        if !admin? {
+        // エラー経路では複製した primary を閉じてから返す（ハンドルリーク防止）。
+        // `?` は使わず match で開く。
+        let sid = match sid {
+            Ok(s) => s,
+            Err(e) => {
+                if dup != 0 {
+                    unsafe { CloseHandle(primary); }
+                }
+                return Err(e);
+            }
+        };
+        let admin = match admin {
+            Ok(a) => a,
+            Err(e) => {
+                if dup != 0 {
+                    unsafe { CloseHandle(primary); }
+                }
+                return Err(e);
+            }
+        };
+        if !admin {
+            if dup != 0 {
+                unsafe { CloseHandle(primary); }
+            }
             return Err(PsexecRsError::Internal("caller is not an administrator".into()));
         }
         if dup == 0 {
