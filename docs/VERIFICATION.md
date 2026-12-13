@@ -12,6 +12,21 @@
 
 ## 検証済み
 
+### v0.3.4（2026-12-13）
+
+`-l` 単独をコンソールセッションへ寄せる適応方式にした（v0.3.4-1）。`\\127.0.0.1` で実測。
+
+| 条件 | 結果 |
+|------|------|
+| `-l cmd /c whoami` | rc=0、`DOMAIN\user`（コンソールユーザー） |
+| `-l cmd /c whoami /groups` | Administrators「拒否のみに使用するグループ」（deny-only）、`Mandatory Label\Low Mandatory Level`（S-1-16-4096） |
+| `-l cmd /c whoami /priv` | SeChangeNotifyPrivilege のみ（1 件） |
+| `-l -i` | rc=0 |
+| `-l -s` | 制限 SYSTEM（`nt authority\system`） |
+| コンソールセッション無し | 未実測（セッション 0 + `DISABLE_MAX_PRIVILEGE` のみ + 警告 1 行の経路） |
+
+v0.3.3-3 の DACL 付与（呼び出し元を偽装したままだと `SetSecurityInfo` が静かに失敗し得る）は、v0.3.4-1 で受け入れを満たしたため試行せず打ち切った。子が `0xC0000142` で落ちたときは `-i` 併用のヒントを出す（v0.3.4-2）。
+
 ### v0.3.3（2026-12-13）
 
 #### 優先度（v0.3.3-1）
