@@ -150,7 +150,7 @@ if ($NoExec) {
 if (-not $isAdmin) {
     $elev = Exchange 'elevation-guard' `
         '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"psexec_run","arguments":{"host":"127.0.0.1","command":"cmd"}}}' 6 10000
-    if ($elev -and $elev.result.isError -eq $true -and $elev.result.content[0].text -match 'ADMIN\$' -and $elev.result.content[0].text -match 'MCP') {
+    if ($elev -and $elev.result.isError -eq $true -and $elev.result.content[0].text -match 'ADMIN\$' -and $elev.result.content[0].text -match 'SCM') {
         Ok 'non-elevated psexec_run message'
     } else {
         Bad 'non-elevated psexec_run message'

@@ -12,6 +12,10 @@ pub const EXIT_REMOTE_SPAWN: i32 = -9;
 pub const EXIT_TIMEOUT: i32 = -10;
 pub const EXIT_INTERRUPTED: i32 = -11;
 pub const EXIT_AUTH: i32 = -12;
+pub const EXIT_NOT_ELEVATED: i32 = -13;
+
+/// 非昇格時の共通メッセージ（CLI と MCP で同じ文言）。
+pub const ELEVATION_MSG: &str = "管理者として実行してください（ADMIN$ 書き込みと SCM 接続に必要）";
 
 #[derive(Debug)]
 pub enum PsexecRsError {

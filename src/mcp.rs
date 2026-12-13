@@ -10,10 +10,9 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-/// 非昇格時のメッセージ（stderr と tools/call の両方で使う）。
-const ELEVATION_MSG: &str =
-    "昇格されていません。MCP クライアントを管理者として起動してください（ADMIN$ 書き込みと SCM 接続に必要）";
+use crate::error::ELEVATION_MSG;
 
+/// 非昇格時のメッセージ（stderr と tools/call の両方で使う）は `error::ELEVATION_MSG` と共通。
 const BASE_INSTRUCTIONS: &str = "資格情報は `cred set <name>` で登録し、ツール引数の `profile` で参照します（`user` も指定）。パスワードを引数に直接書かないでください。";
 
 /// 1 リクエストの処理に必要な文脈。

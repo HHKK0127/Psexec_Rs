@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Services::SC_HANDLE;
 
 use crate::cli::RunOptions;
 use crate::consts::{PIPE_PREFIX, SERVICE_PREFIX};
-use crate::error::{PsexecRsError, Result, EXIT_INTERNAL, EXIT_PIPE_COMM};
+use crate::error::{PsexecRsError, Result, EXIT_PIPE_COMM};
 use crate::pipes::{self, Direction};
 use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_OK, MSGID_STARTED, MSGID_STOP, MSGID_WARNING};
 use crate::scm::{self, Scm};
@@ -112,8 +112,8 @@ pub(crate) fn prompt_password() -> Result<String> {
 
 pub fn run(opts: &RunOptions) -> i32 {
     if !win::is_admin() {
-        eprintln!("[!] 管理者権限で実行してください");
-        return EXIT_INTERNAL;
+        eprintln!("[!] {}", crate::error::ELEVATION_MSG);
+        return crate::error::EXIT_NOT_ELEVATED;
     }
 
     // ホストごとにプロンプトが出ないよう、ここで1回だけ解決する。
