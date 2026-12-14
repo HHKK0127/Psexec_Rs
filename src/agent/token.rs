@@ -238,6 +238,26 @@ pub fn active_console_session() -> u32 {
     unsafe { WTSGetActiveConsoleSessionId() }
 }
 
+/// コンソールセッションに**ログオン中のユーザーがいる**ときだけそのセッション ID を返す。
+///
+/// `WTSGetActiveConsoleSessionId` はセッションが存在するだけで ID を返すため、
+/// ログオン画面のまま（ユーザー未ログオン）だと `WTSQueryUserToken` が
+/// `ERROR_NO_TOKEN`(1008) で失敗する。`-l` の適応はその場合に寄せてはいけない。
+pub fn console_user_session() -> Option<u32> {
+    let sid = active_console_session();
+    if sid == u32::MAX {
+        return None;
+    }
+    unsafe {
+        let mut raw: HANDLE = std::ptr::null_mut();
+        if WTSQueryUserToken(sid, &mut raw) == 0 {
+            return None;
+        }
+        CloseHandle(raw);
+    }
+    Some(sid)
+}
+
 /// セッション ID が存在するか。
 pub fn session_exists(id: u32) -> bool {
     enumerate_sessions().iter().any(|(sid, _)| *sid == id)

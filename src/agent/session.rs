@@ -98,14 +98,19 @@ impl Session {
             && !self.settings.interactive
             && !self.settings.run_as_system
         {
-            let console = token::active_console_session();
-            if console != u32::MAX {
-                interactive = true;
-                session_id = console;
-            } else {
-                self.warn(
-                    "-l: コンソールセッションが無いためセッション 0 で起動します（Administrators は deny-only になりません）",
-                );
+            // ログオン中のユーザーがいるコンソールセッションにだけ寄せる。
+            // セッションが存在してもログオン画面のままだと WTSQueryUserToken が
+            // ERROR_NO_TOKEN(1008) で失敗するため、その場合はセッション 0 に留まる。
+            match token::console_user_session() {
+                Some(console) => {
+                    interactive = true;
+                    session_id = console;
+                }
+                None => {
+                    self.warn(
+                        "-l: コンソールセッションにログオン中のユーザーがいないためセッション 0 で起動します（Administrators は deny-only になりません）",
+                    );
+                }
             }
         }
 

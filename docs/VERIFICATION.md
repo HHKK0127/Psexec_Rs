@@ -12,6 +12,21 @@
 
 ## 検証済み
 
+### v0.4.0（2026-12-14、DC 復旧後）
+
+DC（`DC01`）復旧後に実施。`#003`（`host: "*"`）と 1.0.0 の条件 2 を実測した。
+
+| 条件 | 実測 |
+|------|------|
+| `psexec.hosts()` | **659 台**、`partial:false`、`enum_error:null`、`n === total`、ソート済み・重複 0・`\\` なし・自ホスト含む |
+| `psexec.hosts({limit:2})` | `hosts.length=2`、`truncated:true`、`total:659` |
+| MCP `host:"*"` + `timeout_sec:45` | `exit_code=-10`、`duration_ms=45051`、`[*] 659 台` 行・`=== HOST ===` 6 件・打ち切り注記、MCP は rc=0 で生存 |
+| 打ち切り後の残骸 | service / remote exe / pipe なし（`verify_clean` OK） |
+| 条件 2: `-s -i -d charmap.exe`（`\\K25260`） | rc=0、`tasklist` で **Session# 1 / Console**（`qwinsta` の console 1 と一致） |
+| 条件 2: `-l whoami /groups`（`\\K25100`） | rc=0、Administrators が **deny-only**、Low 整合性 |
+| `-l`（`\\ANDROMEDA`、ログオンユーザー無し） | 警告 1 行 + セッション 0 で rc=0（v0.4.0-6 で `-9` を修正） |
+| `test_e2e.ps1` + `verify_clean.ps1` | ALL OK（`E2E_EXIT=0`） |
+
 ### v0.3.5（2026-12-13）
 
 読み取り専用コードレビューの所見を反映した安定化。
@@ -349,7 +364,6 @@ SHA-256 は単体テスト（`sha256_of_known_bytes`）で担保。ハッシュ�
 
 | 項目 | 理由 |
 |------|------|
-| MCP 経由の `host: "*"` 実行 | DC 到達不能（`ERROR_NO_SUCH_DOMAIN` 1355）のため保留。本文生成は単体テストで固定済み |
 | Store アプリ版 `notepad` / `calc` の `-i` 起動 | AppModel 経由の起動は未対応（仕様） |
 | ワークグループ環境での `\\*` | 検証機がドメイン参加のため |
 | `-u` + 有効パスワードでの接続比較 | 検証用の資格情報が無い |
