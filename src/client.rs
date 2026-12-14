@@ -177,7 +177,8 @@ pub fn run(opts: &RunOptions) -> i32 {
         }
     };
 
-    let hosts: Vec<String> = if opts.hosts.iter().any(|h| h.trim_start_matches('\\') == "*") {
+    let from_star = opts.hosts.iter().any(|h| h.trim_start_matches('\\') == "*");
+    let hosts: Vec<String> = if from_star {
         match enumerate_hosts() {
             Ok(list) => {
                 eprintln!("[*] {} 台: {}", list.len(), list.join(" "));
@@ -219,14 +220,21 @@ pub fn run(opts: &RunOptions) -> i32 {
     };
 
     let mut code = 0;
-    if opts.parallel > 1 && hosts.len() > 1 {
+    // `\\*` は台数が多いので既定で並列にする（`--parallel` 明示時はそれを尊重）。
+    // 直列だと 659 台で 1 時間以上かかり、打ち切り時の部分結果も価値が薄い。
+    let mut parallel = opts.parallel;
+    if from_star && parallel <= 1 {
+        parallel = 16;
+        eprintln!("[i] \\\\* は既定で 16 並列で実行します（--parallel で変更できます）");
+    }
+    if parallel > 1 && hosts.len() > 1 {
         code = run_parallel(
             opts,
             &hosts,
             &local_exe,
             password.as_ref().map(|z| z.as_str()),
             copy_hash,
-            opts.parallel,
+            parallel,
         );
     } else {
         for host in &hosts {

@@ -13,6 +13,8 @@ pub const EXIT_TIMEOUT: i32 = -10;
 pub const EXIT_INTERRUPTED: i32 = -11;
 pub const EXIT_AUTH: i32 = -12;
 pub const EXIT_NOT_ELEVATED: i32 = -13;
+/// MCP 側の wall-clock 上限で打ち切った（子プロセス自身のタイムアウト `-10` とは別）。
+pub const EXIT_MCP_TIMEOUT: i32 = -14;
 
 /// 非昇格時の共通メッセージ（CLI と MCP で同じ文言）。
 pub const ELEVATION_MSG: &str = "管理者として実行してください（ADMIN$ 書き込みと SCM 接続に必要）";

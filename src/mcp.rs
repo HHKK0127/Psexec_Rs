@@ -810,7 +810,7 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
                     stopped = Some("timeout");
                     let _ = child.kill();
                     let _ = child.wait();
-                    break -10;
+                    break crate::error::EXIT_MCP_TIMEOUT;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
@@ -849,9 +849,20 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
             if !se.is_empty() && !se.ends_with('\n') {
                 se.push('\n');
             }
+            // 何台まで進んだかを出す（次の判断: timeout_sec を上げる / limit で分割）。
+            let done = so.lines().filter(|l| l.starts_with("=== ")).count();
+            let total = se
+                .lines()
+                .find_map(|l| l.strip_prefix("[*] ").and_then(|r| r.split(' ').next()))
+                .unwrap_or("");
+            let progress = if total.is_empty() {
+                format!("{} ホスト完了", done)
+            } else {
+                format!("{}/{} ホスト完了", done, total)
+            };
             se.push_str(&format!(
-                "[mcp] timeout_sec={} を超えたため子プロセスを停止しました（部分出力）",
-                timeout
+                "[mcp] timeout_sec={} を超えたため子プロセスを停止しました（部分出力・{}。timeout_sec を上げるか、対象を分割してください）",
+                timeout, progress
             ));
         }
         _ => {}
