@@ -10,7 +10,7 @@ use crate::agent::spawn::{self, SpawnArgs};
 use crate::agent::token::{self, Caller};
 use crate::error::{PsexecRsError, Result, EXIT_TIMEOUT};
 use crate::pipes::{self, Direction, PipeSd};
-use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_OK, MSGID_SETTINGS, MSGID_STOP, MSGID_WARNING};
+use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_INFO, MSGID_OK, MSGID_SETTINGS, MSGID_STOP, MSGID_WARNING};
 use crate::settings::Settings;
 use crate::win::Wide;
 
@@ -92,6 +92,10 @@ impl Session {
         // 従来どおりセッション 0 で `DISABLE_MAX_PRIVILEGE` のみ。
         let mut interactive = self.settings.interactive;
         let mut session_id = self.settings.session_id;
+        // 適応 `-l` で先に取得したセッションユーザーのトークン（昇格種別に応じて選別済み）。
+        let mut prefetched: Option<HANDLE> = None;
+        // セッションユーザーのトークンを使ったか（deny-only 検査を行うかの判定）。
+        let mut used_session_token = false;
         // `-s` は SYSTEM を意味し、制限 SYSTEM はサービス用ウィンドウステーションの
         // DACL で明示許可されているためセッション 0 でも失敗しない。寄せる必要はない。
         if self.settings.run_limited
@@ -102,10 +106,63 @@ impl Session {
             // セッションが存在してもログオン画面のままだと WTSQueryUserToken が
             // ERROR_NO_TOKEN(1008) で失敗するため、その場合はセッション 0 に留まる。
             match token::console_user_session() {
-                Some(console) => {
-                    interactive = true;
-                    session_id = console;
-                }
+                Some(console) => match token::session_user_token(console) {
+                    Ok(t) => {
+                        // 昇格済み（Full）は Administrators が有効なので、リンク先の
+                        // フィルタ済みトークンへ差し替える（deny-only はフィルタ済みでのみ成立）。
+                        match token::elevation_type(t) {
+                            Ok(e) if token::decide_elevation(e) == token::TokenChoice::Linked => {
+                                match token::linked_token(t) {
+                                    Ok(Some(filtered)) => {
+                                        unsafe { CloseHandle(t); }
+                                        self.info(
+                                            "-l: セッションユーザーのフィルタ済みトークンを使用します（昇格済みのためリンクトークンへ切替）",
+                                        );
+                                        prefetched = Some(filtered);
+                                    }
+                                    _ => {
+                                        self.warn(
+                                            "-l: セッションユーザーのトークンが昇格済みで、リンクトークンを取得できませんでした（Administrators は deny-only になりません）",
+                                        );
+                                        prefetched = Some(t);
+                                    }
+                                }
+                            }
+                            Ok(e)
+                                if e == token::ELEVATION_LIMITED
+                                    || e == token::ELEVATION_DEFAULT =>
+                            {
+                                // Limited: フィルタ済み。Default: UAC 無効/組込 Administrator。
+                                self.info(
+                                    "-l: セッションユーザーのフィルタ済みトークンを使用します",
+                                );
+                                prefetched = Some(t);
+                            }
+                            Ok(other) => {
+                                self.warn(&format!(
+                                    "-l: 昇格種別が不明（{}）のためそのまま使用します（Administrators は deny-only にならない可能性があります）",
+                                    token::elevation_name(other)
+                                ));
+                                prefetched = Some(t);
+                            }
+                            Err(e) => {
+                                self.warn(&format!(
+                                    "-l: 昇格種別を取得できないためそのまま使用します: {}",
+                                    e
+                                ));
+                                prefetched = Some(t);
+                            }
+                        }
+                        interactive = true;
+                        session_id = console;
+                    }
+                    Err(e) => {
+                        self.warn(&format!(
+                            "-l: コンソールセッションのユーザートークンを取得できないためセッション 0 で起動します（Administrators は deny-only になりません）: {}",
+                            e
+                        ));
+                    }
+                },
                 None => {
                     self.warn(
                         "-l: コンソールセッションにログオン中のユーザーがいないためセッション 0 で起動します（Administrators は deny-only になりません）",
@@ -146,6 +203,17 @@ impl Session {
                     .map_err(|e| PsexecRsError::RemoteSpawn(format!("session {}: {}", sid, e)))?;
                 user_token = Some(t);
                 Some(t)
+            } else if let Some(t) = prefetched.take() {
+                used_session_token = true;
+                // 適応 `-l` で取得済みのトークン（昇格種別に応じて選別済み）。
+                let mut block: *mut c_void = std::ptr::null_mut();
+                if unsafe { CreateEnvironmentBlock(&mut block, t, 0) } == 0 {
+                    unsafe { CloseHandle(t); }
+                    return Err(PsexecRsError::win32("CreateEnvironmentBlock"));
+                }
+                user_token = Some(t);
+                env = block;
+                Some(t)
             } else {
                 // -i: セッションユーザーのトークン。
                 let t = token::session_user_token(sid)
@@ -183,6 +251,21 @@ impl Session {
             };
             let restricted = token::restricted_low_token(base)
                 .map_err(|e| PsexecRsError::RemoteSpawn(format!("-l: {}", e)))?;
+            // 期待どおり deny-only になったかを**最終トークンで**検査する。
+            // 昇格済みのセッショントークンだと Administrators が有効のまま残るため、
+            // 黙って「制限したつもり」を返さない。
+            match if used_session_token {
+                token::admin_is_deny_only(restricted)
+            } else {
+                Ok(Some(true)) // セッション 0 経路は警告済みなので二重に出さない
+            } {
+                Ok(Some(true)) => {}
+                Ok(Some(false)) => self.warn(
+                    "-l: セッションユーザーのトークンが昇格済みのため Administrators は deny-only になりません（-s か、非昇格でログオンしたユーザーを使ってください）",
+                ),
+                Ok(None) => {}
+                Err(e) => self.warn(&format!("-l: deny-only を検査できません: {}", e)),
+            }
             extra.push(restricted);
             token = Some(restricted);
         } else if self.settings.run_elevated {
@@ -354,6 +437,13 @@ impl Session {
     /// 非致命的な警告を送る。クライアントは stderr に出して続行する（終了コードは変えない）。
     pub fn warn(&self, text: &str) {
         let mut m = RemMsg::new(MSGID_WARNING, 0);
+        m.writer().str(text);
+        let _ = pipes::write_msg(self.control, &m);
+    }
+
+    /// 助言を送る（`[info]` で出す）。終了コードは変えない。
+    pub fn info(&self, text: &str) {
+        let mut m = RemMsg::new(MSGID_INFO, 0);
         m.writer().str(text);
         let _ = pipes::write_msg(self.control, &m);
     }

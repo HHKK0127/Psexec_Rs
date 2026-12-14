@@ -6,12 +6,14 @@ use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, CheckTokenMembership, CreateRestrictedToken, CreateWellKnownSid,
     DuplicateTokenEx, GetTokenInformation, LookupPrivilegeValueW, RevertToSelf,
     SecurityImpersonation, SetTokenInformation, TokenElevation, TokenIntegrityLevel,
-    TokenLinkedToken, TokenPrimary, TokenSessionId, TokenUser, WinBuiltinAdministratorsSid,
-    WinLowLabelSid, DISABLE_MAX_PRIVILEGE, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
-    TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS, TOKEN_ELEVATION, TOKEN_LINKED_TOKEN,
+    TokenElevationType, TokenElevationTypeDefault, TokenElevationTypeFull,
+    TokenElevationTypeLimited, TokenGroups, TokenLinkedToken, TokenPrimary, TokenSessionId,
+    TokenUser, WinBuiltinAdministratorsSid, WinLowLabelSid, DISABLE_MAX_PRIVILEGE,
+    LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS,
+    TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_GROUPS, TOKEN_LINKED_TOKEN,
     TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
 };
-use windows_sys::Win32::System::SystemServices::SE_GROUP_INTEGRITY;
+use windows_sys::Win32::System::SystemServices::{SE_GROUP_INTEGRITY, SE_GROUP_USE_FOR_DENY_ONLY};
 use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
 use windows_sys::Win32::System::RemoteDesktop::{
     WTSEnumerateSessionsW, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQueryUserToken,
@@ -342,6 +344,118 @@ pub fn is_elevated(token: HANDLE) -> Result<bool> {
     Ok(elev.TokenIsElevated != 0)
 }
 
+
+/// `TokenElevationType` の値（`match` 用の定数）。
+pub const ELEVATION_DEFAULT: TOKEN_ELEVATION_TYPE = TokenElevationTypeDefault;
+pub const ELEVATION_FULL: TOKEN_ELEVATION_TYPE = TokenElevationTypeFull;
+pub const ELEVATION_LIMITED: TOKEN_ELEVATION_TYPE = TokenElevationTypeLimited;
+
+/// トークンの UAC 昇格種別（`TokenElevationType`）。
+///
+/// `Full` は昇格済み（管理者の完全なトークン）、`Limited` はフィルタ済み、
+/// `Default` は UAC 無効または組込 Administrator（フィルタされない）。
+pub fn elevation_type(token: HANDLE) -> Result<TOKEN_ELEVATION_TYPE> {
+    let mut v: TOKEN_ELEVATION_TYPE = TokenElevationTypeDefault;
+    let mut needed = 0u32;
+    if unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevationType,
+            &mut v as *mut TOKEN_ELEVATION_TYPE as *mut c_void,
+            std::mem::size_of::<TOKEN_ELEVATION_TYPE>() as u32,
+            &mut needed,
+        )
+    } == 0
+    {
+        return Err(PsexecRsError::win32("GetTokenInformation(TokenElevationType)"));
+    }
+    Ok(v)
+}
+
+/// 昇格種別から「どのトークンを使うか」を決める（純関数。単体テストで固定する）。
+#[derive(Debug, PartialEq, Eq)]
+pub enum TokenChoice {
+    /// そのまま使う（Limited / Default / 未知）。
+    AsIs,
+    /// リンクトークン（フィルタ済み）へ差し替える（Full）。
+    Linked,
+}
+
+pub fn decide_elevation(t: TOKEN_ELEVATION_TYPE) -> TokenChoice {
+    if t == ELEVATION_FULL {
+        TokenChoice::Linked
+    } else {
+        // Limited（フィルタ済み）・Default（UAC 無効/組込 Administrator）・未知は
+        // そのまま使う。Default はリンクトークンを持たないので試さない。
+        TokenChoice::AsIs
+    }
+}
+
+/// `TokenElevationType` を人間向けの短い名前へ。
+pub fn elevation_name(t: TOKEN_ELEVATION_TYPE) -> &'static str {
+    if t == ELEVATION_FULL {
+        "Full"
+    } else if t == ELEVATION_LIMITED {
+        "Limited"
+    } else if t == ELEVATION_DEFAULT {
+        "Default"
+    } else {
+        "Unknown"
+    }
+}
+
+/// トークンの Administrators が deny-only（`SE_GROUP_USE_FOR_DENY_ONLY`）か。
+/// Administrators がグループに無ければ `None`。
+pub fn admin_is_deny_only(token: HANDLE) -> Result<Option<bool>> {
+    let mut needed = 0u32;
+    unsafe {
+        GetTokenInformation(token, TokenGroups, std::ptr::null_mut(), 0, &mut needed);
+    }
+    if needed == 0 {
+        return Err(PsexecRsError::win32("GetTokenInformation(TokenGroups)"));
+    }
+    // 8 バイト境界を保証するため u64 単位で確保する。
+    let mut buf = vec![0u64; (needed as usize + 7) / 8];
+    if unsafe {
+        GetTokenInformation(
+            token, TokenGroups, buf.as_mut_ptr() as *mut c_void, needed, &mut needed,
+        )
+    } == 0
+    {
+        // サイズが変わった場合も含め、ここでは判定不能として返す。
+        return Ok(None);
+    }
+    let groups = unsafe { &*(buf.as_ptr() as *const TOKEN_GROUPS) };
+    let mut admin_sid = [0u8; SID_MAX];
+    let mut sid_len = SID_MAX as u32;
+    if unsafe {
+        CreateWellKnownSid(
+            WinBuiltinAdministratorsSid,
+            std::ptr::null_mut(),
+            admin_sid.as_mut_ptr() as *mut c_void,
+            &mut sid_len,
+        )
+    } == 0
+    {
+        return Err(PsexecRsError::win32("CreateWellKnownSid"));
+    }
+    let entries = unsafe {
+        std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize)
+    };
+    for e in entries {
+        if e.Sid.is_null() {
+            continue;
+        }
+        let sid = unsafe {
+            std::slice::from_raw_parts(e.Sid as *const u8, sid_len as usize)
+        };
+        if sid == &admin_sid[..sid_len as usize] {
+            return Ok(Some(e.Attributes & SE_GROUP_USE_FOR_DENY_ONLY as u32 != 0));
+        }
+    }
+    Ok(None)
+}
+
 /// UAC のリンク先（昇格）トークンを複製して返す。リンクが無ければ None。
 pub fn linked_token(token: HANDLE) -> Result<Option<HANDLE>> {
     let mut needed = 0u32;
@@ -440,4 +554,26 @@ pub fn restricted_low_token(base: HANDLE) -> Result<HANDLE> {
         return Err(PsexecRsError::win32("SetTokenInformation(TokenIntegrityLevel)"));
     }
     Ok(restricted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decide_elevation_covers_all_three_types() {
+        assert_eq!(decide_elevation(ELEVATION_FULL), TokenChoice::Linked);
+        assert_eq!(decide_elevation(ELEVATION_LIMITED), TokenChoice::AsIs);
+        assert_eq!(decide_elevation(ELEVATION_DEFAULT), TokenChoice::AsIs);
+        // 未知値は「そのまま使う」に倒す（リンクトークンを試さない）。
+        assert_eq!(decide_elevation(99), TokenChoice::AsIs);
+    }
+
+    #[test]
+    fn elevation_name_maps_known_values() {
+        assert_eq!(elevation_name(ELEVATION_FULL), "Full");
+        assert_eq!(elevation_name(ELEVATION_LIMITED), "Limited");
+        assert_eq!(elevation_name(ELEVATION_DEFAULT), "Default");
+        assert_eq!(elevation_name(99), "Unknown");
+    }
 }

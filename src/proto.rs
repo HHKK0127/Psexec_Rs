@@ -8,6 +8,8 @@ pub const MSGID_EXIT_CODE: u16 = 7;
 pub const MSGID_STOP: u16 = 8;
 pub const MSGID_STARTED: u16 = 9;
 pub const MSGID_WARNING: u16 = 10;
+/// 助言（`[info]` で stderr に出す）。終了コードは変えない。
+pub const MSGID_INFO: u16 = 11;
 
 const HEADER_FIXED: usize = 2 + 4 + 4; // msg_id + process_id + payload_len
 const MAX_PAYLOAD: usize = 1 << 20;

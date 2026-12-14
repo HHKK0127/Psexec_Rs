@@ -104,7 +104,12 @@ psexec_rs \\host -s -i -d explorer.exe "shell:AppsFolder\Microsoft.WindowsNotepa
 - コンソールセッションが無い、または**あってもログオン画面のまま（ユーザー未ログオン）**ならセッション 0 で `DISABLE_MAX_PRIVILEGE` のみ（Administrators は deny-only にならない）。このときは警告を 1 行出します
   - ログオン画面のままだと `WTSGetActiveConsoleSessionId` は ID を返すが `WTSQueryUserToken` が `ERROR_NO_TOKEN`(1008) で失敗する。v0.4.0-6 以前はこれを `-9` にしていた（`docs/VERIFICATION.md`）
 - **ヘッドレスのサーバ（コンソールセッションが無い）では `-l` が degrade します。** deny-only にならないので、`-i <n>` を明示するか、`-l` に頼らず `-i` + 非管理者ユーザーを使ってください
-- deny-only になるかは**セッションユーザーのトークンが昇格済みか**にも依存する。同じユーザーが管理者として昇格した状態でログオンしていると、そのセッションのトークンは昇格済みで Administrators が有効のままになる（別ユーザーで実測: 一方は deny-only、他方は有効のまま）
+- deny-only になるかは**セッションユーザーのトークンが昇格済みか**にも依存する。v0.4.0-5c 以降は
+  `TokenElevationType` を見て、`Full`（昇格済み）なら `TokenLinkedToken` の**フィルタ済みトークン**へ
+  差し替える。差し替え後も deny-only になっていなければ警告を 1 行出す（黙って制限したつもりにしない）
+  - `Limited`（フィルタ済み）はそのまま使う。`Default`（UAC 無効・組込 Administrator）もそのまま使う
+  - どの経路を通ったかは `[info] -l: セッションユーザーのフィルタ済みトークンを使用します` で分かる
+  - 昇格済みでリンクトークンが取れない・種別が不明なときは警告して元トークンで続行する
 - `-i <n>` を明示すればそのセッション、`-s -l` は制限 SYSTEM で起動する
 - 注意: 非対話の呼び出し元（ネットワークログオン）トークンに deny-only を適用すると子が `0xC0000142`（DLL 初期化失敗）になる。ウィンドウステーション / デスクトップの DACL にログオン SID を足し、セッション 0 に固定しても解消しなかった（`docs/VERIFICATION.md`）。そのため `-l` はコンソールセッションへ寄せる方式にした
 - `-h` と併用した場合は `-l` を優先する（`-h` は無視。警告 1 行）
