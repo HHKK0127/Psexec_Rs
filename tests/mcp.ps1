@@ -236,6 +236,26 @@ if ($null -ne $r -and $r.result.isError -ne $true -and (($r.result.content[0].te
 if (-not $script:Proc.HasExited) { Ok 'execute limits: process alive' } else { Bad 'execute limits: process died' }
 Stop-Mcp $script:Proc
 
+# Deadline clamp: a run whose timeout_sec is cut by the script deadline must report
+# exit_code = -14 (not the child's own -10) and timeout_clamped = true.
+if ($NoExec -or -not $isAdmin) {
+    Skip 'execute clamp -> exit_code=-14 (needs SMB)'
+} else {
+    $script:Proc = Start-Mcp -ExtraArgs @('--mcp-time-limit', '4000')
+    $cjs = 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","ping","-n","20","127.0.0.1"],system:true,timeout_sec:60})'
+    $r = Exec-Call 'clamp' $cjs 30
+    if ($null -ne $r -and $r.result.isError -ne $true) {
+        $b = $r.result.content[0].text | ConvertFrom-Json
+        $x = $b.results[0]
+        if ($x.exitCode -eq -14 -and $x.timeout_clamped -eq $true) {
+            Ok "execute clamp -> exit_code=-14 clamped=true (eff=$($x.timeout_effective_ms)ms)"
+        } else {
+            Bad "execute clamp: exit=$($x.exitCode) clamped=$($x.timeout_clamped)"
+        }
+    } else { Bad 'execute clamp: unexpected response' }
+    Stop-Mcp $script:Proc
+}
+
 # --allow-host guard: a disallowed host is rejected before any SMB work (safe in -NoExec)
 Write-Host "=== MCP allow-host guard ===" -ForegroundColor Cyan
 $script:Proc = Start-Mcp -ExtraArgs @('--allow-host', 'other*')
