@@ -108,6 +108,10 @@ psexec_rs \\host -s -i -d explorer.exe "shell:AppsFolder\Microsoft.WindowsNotepa
   `TokenElevationType` を見て、`Full`（昇格済み）なら `TokenLinkedToken` の**フィルタ済みトークン**へ
   差し替える。差し替え後も deny-only になっていなければ警告を 1 行出す（黙って制限したつもりにしない）
   - `Limited`（フィルタ済み）はそのまま使う。`Default`（UAC 無効・組込 Administrator）もそのまま使う
+  - `Full` は**防御的分岐**で、実機ではほぼ到達しない。`WTSQueryUserToken` が返すのは
+    セッションのログオントークンであり、UAC 有効下の管理者は常にフィルタ済み（`Limited`）だから。
+    セッション内で昇格プロセスを起動してもログオントークン自体は変わらない。
+    到達した場合に備えてリンクトークンへ切り替える実装だけ残してある（単体テストで固定）
   - どの経路を通ったかは `[info] -l: セッションユーザーのフィルタ済みトークンを使用します` で分かる
   - 昇格済みでリンクトークンが取れない・種別が不明なときは警告して元トークンで続行する
 - `-i <n>` を明示すればそのセッション、`-s -l` は制限 SYSTEM で起動する
