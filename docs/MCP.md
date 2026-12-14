@@ -141,13 +141,39 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
   `{ok:false, error:{code:"timeout", reason:"deadline"}}`、`runAll` の残り項目も同じ形です
 - `psexec.limits.timeMs` は実効値（`--mcp-time-limit` または `execute.timeout_sec`）です
 
-暴走は**プロセスを殺さず** `isError` で返します。`content[0].text` は `{ "code", "message" }`:
+暴走は**プロセスを殺さず** `isError` で返します。`content[0].text` は構造化 JSON です。
 
-- `timeout` … 時間切れ
-- `oom` … メモリ上限
-- `stack` … 再帰の深さ
-- `too_large` … 入力が `--mcp-max-code` 超え
-- `syntax` / `exception` … 構文エラー / その他の例外
+```json
+{
+  "code": "syntax", "name": "SyntaxError", "message": "unexpected token in expression: ';'",
+  "line": 3, "column": 9, "stack": "  at script:3:9",
+  "source_line": "let c = ;", "caret": "        ^",
+  "value": null,
+  "logs": [], "logs_truncated": false, "logs_dropped": 0
+}
+```
+
+#### `code` は閉じた集合
+
+| `code` | 意味 |
+|---|---|
+| `syntax` | 構文エラー（実行に進まない）。`line`/`column`/`source_line`/`caret` 付き |
+| `error` | 実行時例外（`name` に `TypeError` 等） |
+| `throw` | Error 以外の throw。`value` に JSON（循環・Symbol・BigInt は `[unserializable]`） |
+| `timeout` | 時間切れ（コンパイル中も含む） |
+| `oom` | メモリ上限 |
+| `stack` | スタック超過（`RangeError` + "call stack"） |
+| `too_large` | 入力が `--mcp-max-code` 超え |
+
+`psexec.hosts` が投げる `type` / `win32` / `args` は別系統（ホスト API のエラー）です。
+
+#### 整形の規則
+
+- `name` は 256 バイト、`message` は 4096 バイトで切る
+- `stack` は上位 10 フレーム・合計 8 KiB。`eval_script` は `script`、ホスト関数や rquickjs 内部は `native` と表記
+- `message` / `stack` にホストの実パス（`C:\...` と `/build`）を出さない
+- **エラー時も `logs` を返す**（例外前に出したログを捨てない）
+- 位置が取れない構文エラーは `line`/`column`/`caret` を `null` にし、`syntax` は維持する
 
 成功時の本文には `logs`、`logs_truncated`、`logs_dropped`、`result_truncated` が入ります。
 `psexec.limits` に実効値（`Object.freeze`）を出すので、スクリプト側で分割できます。

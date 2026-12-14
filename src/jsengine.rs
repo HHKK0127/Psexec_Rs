@@ -159,21 +159,98 @@ pub struct Outcome {
 /// 実行エラー。`code` は `timeout` / `oom` / `stack` / `too_large` / `syntax` / `exception`。
 #[derive(Debug)]
 pub struct JsError {
+    /// 閉じた集合: `syntax` / `error` / `throw` / `timeout` / `oom` / `stack` / `too_large`。
     pub code: String,
+    /// 例外の `name`（`Error` / `TypeError` / `RangeError` …）。無ければ None。
+    pub name: Option<String>,
     pub message: String,
     pub line: Option<u32>,
     pub column: Option<u32>,
+    /// 整形済みスタック（上位 10 フレーム・8 KiB 上限・`script` 表記）。
+    pub stack: Option<String>,
+    /// 構文エラー時の該当行（最大 200 文字）。
+    pub source_line: Option<String>,
+    /// 構文エラー時のキャレット行（`   ^`）。
+    pub caret: Option<String>,
+    /// 非 Error の throw の値（JSON 化。失敗時は文字列 `[unserializable]`）。
+    pub value: Option<Value>,
+    /// 例外時も保持するログ。
+    pub logs: Vec<String>,
+    pub logs_truncated: bool,
+    pub logs_dropped: usize,
 }
 
 impl JsError {
     fn new(code: &str, message: impl Into<String>) -> Self {
         JsError {
             code: code.to_string(),
+            name: None,
             message: message.into(),
             line: None,
             column: None,
+            stack: None,
+            source_line: None,
+            caret: None,
+            value: None,
+            logs: Vec::new(),
+            logs_truncated: false,
+            logs_dropped: 0,
         }
     }
+
+    /// 構造化した JSON（`execute` の `isError` 本文）。
+    fn to_json(&self) -> Value {
+        serde_json::json!({
+            "code": self.code,
+            "name": self.name,
+            "message": self.message,
+            "line": self.line,
+            "column": self.column,
+            "stack": self.stack,
+            "source_line": self.source_line,
+            "caret": self.caret,
+            "value": self.value,
+            "logs": self.logs,
+            "logs_truncated": self.logs_truncated,
+            "logs_dropped": self.logs_dropped,
+        })
+    }
+}
+
+/// `execute` の `isError` 本文（構造化エラー）。
+pub fn error_json(e: &JsError) -> Value {
+    e.to_json()
+}
+
+/// `name` は 256 バイト、`message` は 4096 バイトで切る（UTF-8 境界を保つ）。
+fn cap_text(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+/// ホストの実パスを消す（`C:\...` と remap 先の `/build` を `script` に寄せる）。
+fn scrub_paths(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for part in s.split(' ') {
+        // 空白区切りのトークン単位で置換する（スタックの ` at ` を壊さない）。
+        let mut t = part.replace("/build", "");
+        if let Some(i) = t.find("C:\\") {
+            // `C:\...\file.rs` はパス全体を落とす。
+            t.truncate(i);
+        } else if let Some(i) = t.find("C:/") {
+            t.truncate(i);
+        }
+        out.push_str(&t);
+        out.push(' ');
+    }
+    out.pop();
+    out
 }
 
 impl std::fmt::Display for JsError {
@@ -276,13 +353,14 @@ fn run_inner(script: &str, limits: &Limits, api: Arc<dyn PsexecApi>) -> Result<O
     let result = ctx.with(|ctx| {
         install_console(&ctx, &logs, limits)?;
         install_psexec(&ctx, api, limits, &dl)?;
-        // 例外の name/message を取り出す関数は**実行前にコンパイル**しておく。
-        // OOM 後に eval すると、その eval 自体が確保に失敗して message が取れない。
-        let msg_fn: rquickjs::Function = ctx.eval(MSG_FN_SRC).map_err(js_err)?;
+        // 例外を取り出す関数は**実行前にコンパイル**しておく。
+        // OOM 後に eval すると、その eval 自体が確保に失敗して info が取れない。
+        let extract: rquickjs::Function = ctx.eval(EXTRACT_FN_SRC).map_err(js_err)?;
 
         // JS の実行開始時に締切を設定する（ホスト側の準備時間を含めない）。
+        // コンパイル中もハンドラは有効なので、巨大 code のコンパイルでも打ち切れる。
         dl.set(limits.time_ms);
-        let outcome = run_script(&ctx, script, limits, &dl, &msg_fn);
+        let outcome = run_script(&ctx, script, limits, &dl, &extract);
         dl.clear();
         outcome
     });
@@ -290,15 +368,25 @@ fn run_inner(script: &str, limits: &Limits, api: Arc<dyn PsexecApi>) -> Result<O
     // 応答前に必ず外す（次の実行に持ち越さない）。
     rt.set_interrupt_handler(None);
 
-    let mut outcome = result?;
     let (logs, truncated, dropped) = {
         let b = logs.borrow();
         (b.logs.clone(), b.truncated || b.dropped > 0, b.dropped)
     };
-    outcome.logs = logs;
-    outcome.logs_truncated = truncated;
-    outcome.logs_dropped = dropped;
-    Ok(outcome)
+    // 成功・失敗どちらでも logs を返す（失敗時に捨てない）。
+    match result {
+        Ok(mut outcome) => {
+            outcome.logs = logs;
+            outcome.logs_truncated = truncated;
+            outcome.logs_dropped = dropped;
+            Ok(outcome)
+        }
+        Err(mut e) => {
+            e.logs = logs;
+            e.logs_truncated = truncated;
+            e.logs_dropped = dropped;
+            Err(e)
+        }
+    }
 }
 
 /// 実際の評価。上限超過は `JsError` に分類して返す。
@@ -307,21 +395,21 @@ fn run_script<'js>(
     script: &str,
     limits: &Limits,
     dl: &Deadline,
-    msg_fn: &rquickjs::Function<'js>,
+    extract: &rquickjs::Function<'js>,
 ) -> Result<Outcome, JsError> {
     let mem_limited = limits.memory_bytes > 0;
     let v: rquickjs::Value = ctx
         .eval(script.as_bytes())
-        .map_err(|e| classify(ctx, e, dl.expired(), msg_fn, mem_limited))?;
+        .map_err(|e| classify(ctx, e, dl.expired(), extract, mem_limited, script))?;
     let value = if v.is_undefined() {
         Value::Null
     } else {
         let stringify: rquickjs::Function = ctx
             .eval("(v) => JSON.stringify(v)")
-            .map_err(|e| classify(ctx, e, dl.expired(), msg_fn, mem_limited))?;
+            .map_err(|e| classify(ctx, e, dl.expired(), extract, mem_limited, script))?;
         let s: String = stringify
             .call((v,))
-            .map_err(|e| classify(ctx, e, dl.expired(), msg_fn, mem_limited))?;
+            .map_err(|e| classify(ctx, e, dl.expired(), extract, mem_limited, script))?;
         serde_json::from_str(&s).unwrap_or(Value::Null)
     };
     let (value, result_truncated) = cap_value(value, limits.max_body);
@@ -556,17 +644,93 @@ fn js_err(e: rquickjs::Error) -> JsError {
 }
 
 /// 例外の name/message を取り出す JS 関数（実行前にコンパイルしておく）。
-const MSG_FN_SRC: &str = "(e) => { const n = (e && e.name) ? String(e.name) : ''; \
-     const m = (e && e.message) ? String(e.message) : String(e); \
-     return n ? (n + ': ' + m) : m; }";
+/// 例外オブジェクトから name/message/stack/値 を取り出す JS 関数（実行前にコンパイル）。
+/// OOM 後の eval は失敗し得るので、必ず事前に作っておく。
+const EXTRACT_FN_SRC: &str = r#"(e) => {
+  var isErr = false;
+  try { isErr = (e instanceof Error); } catch (_) { isErr = false; }
+  var nm = null, msg = null, st = null, v = null;
+  try { if (e && e.name) nm = String(e.name); } catch (_) {}
+  try { if (e && e.message) msg = String(e.message); } catch (_) {}
+  try { if (e && e.stack) st = String(e.stack); } catch (_) {}
+  if (!isErr) {
+    try { var j = JSON.stringify(e); v = (j === undefined) ? null : j; } catch (_) { v = null; }
+  }
+  return JSON.stringify({isError: isErr, name: nm, message: msg, stack: st, value: v});
+}"#;
 
-/// 例外を `code` に分類する。締切超過は QuickJS のメッセージに依らず timeout とする。
+/// スタックを整形する。戻り値は `(整形済みスタック, 最初の位置)`。
+/// - `eval_script` → `script`
+/// - ホスト関数 / rquickjs 内部フレーム → `native`
+/// - 上位 10 フレーム・合計 8 KiB
+fn format_stack(raw: &str) -> (Option<String>, Option<(u32, u32)>) {
+    const MAX_FRAMES: usize = 10;
+    const MAX_BYTES: usize = 8 * 1024;
+    let mut pos: Option<(u32, u32)> = None;
+    let mut frames: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let frame = t.strip_prefix("at ").unwrap_or(t);
+        let (label, loc) = match frame.split_once("eval_script:") {
+            Some((name, tailloc)) => {
+                // tailloc = "LINE:COL" または "LINE:COL)"（`at f (eval_script:1:25)`）
+                let tailloc = tailloc.trim_end_matches(|c: char| c == ')' || c.is_whitespace());
+                let mut it = tailloc.split(':');
+                let l = it.next().and_then(|x| x.trim().parse::<u32>().ok());
+                let c = it.next().and_then(|x| x.trim().parse::<u32>().ok());
+                if let (Some(l), Some(c)) = (l, c) {
+                    if pos.is_none() {
+                        pos = Some((l, c));
+                    }
+                }
+                let name = name.trim().trim_end_matches('(').trim();
+                let name = if name.is_empty() || name == "<eval>" || name == "<anonymous>" {
+                    String::new()
+                } else {
+                    name.to_string()
+                };
+                let loc = format!("script:{}", tailloc);
+                (name, loc)
+            }
+            None => (String::new(), "native".to_string()),
+        };
+        let text = if label.is_empty() {
+            format!("  at {}", loc)
+        } else {
+            format!("  at {} ({})", label, loc)
+        };
+        if frames.len() < MAX_FRAMES {
+            frames.push(text);
+        }
+    }
+    let mut out = String::new();
+    for f in frames {
+        if out.len() + f.len() + 1 > MAX_BYTES {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&f);
+    }
+    if out.is_empty() {
+        (None, pos)
+    } else {
+        (Some(scrub_paths(&out)), pos)
+    }
+}
+
+/// 例外を構造化する。
 fn classify<'js>(
     ctx: &rquickjs::Ctx<'js>,
     e: rquickjs::Error,
     timed_out: bool,
-    msg_fn: &rquickjs::Function<'js>,
+    extract: &rquickjs::Function<'js>,
     mem_limited: bool,
+    script: &str,
 ) -> JsError {
     if timed_out {
         return JsError::new("timeout", "script exceeded the time limit");
@@ -576,33 +740,93 @@ fn classify<'js>(
         let code = if s.to_lowercase().contains("out of memory") {
             "oom"
         } else {
-            "exception"
+            "error"
         };
-        return JsError::new(code, s);
+        return JsError::new(code, cap_text(&scrub_paths(&s), 4096));
     }
     let thrown = ctx.catch();
     // QuickJS の OOM では catch が null を返す（例外値を作る余裕がない）。
     // メモリ上限を設定しているときだけ oom とみなす。
     if mem_limited && (thrown.is_null() || thrown.is_undefined()) {
-        return JsError::new("oom", "out of memory");
+        let mut err = JsError::new("oom", "out of memory");
+        err.stack = None; // stack 抽出は失敗し得る。取れなければ null。
+        return err;
     }
-    let msg = msg_fn
+    let meta_raw = extract
         .call::<_, String>((thrown,))
-        .unwrap_or_else(|_| "exception".to_string());
-    let lower = msg.to_lowercase();
+        .unwrap_or_else(|_| "{}".to_string());
+    let meta: Value = serde_json::from_str(&meta_raw).unwrap_or_else(|_| serde_json::json!({}));
+    let is_error = meta.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
+    let name = meta
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| cap_text(&scrub_paths(s), 256));
+    let message = cap_text(
+        &scrub_paths(meta.get("message").and_then(|v| v.as_str()).unwrap_or("")),
+        4096,
+    );
+    let raw_stack = meta.get("stack").and_then(|v| v.as_str()).unwrap_or("");
+    let (stack, pos) = format_stack(raw_stack);
+
+    if !is_error {
+        // 非 Error の throw。値は JSON。Symbol/BigInt/循環は `[unserializable]`。
+        let value = match meta.get("value").and_then(|v| v.as_str()) {
+            Some(j) => serde_json::from_str(j).unwrap_or(Value::Null),
+            None => Value::String("[unserializable]".to_string()),
+        };
+        let mut err = JsError::new("throw", message_or_value(&value));
+        err.value = Some(value);
+        err.name = name;
+        err.stack = stack;
+        if let Some((l, c)) = pos {
+            err.line = Some(l);
+            err.column = Some(c);
+        }
+        return err;
+    }
+
+    let lower = message.to_lowercase();
+    let name_lower = name.as_deref().unwrap_or("").to_lowercase();
     let code = if lower.contains("out of memory") {
         "oom"
-    } else if lower.contains("stack") {
-        // QuickJS: "RangeError: Maximum call stack size exceeded"
+    } else if name_lower == "syntaxerror" {
+        "syntax"
+    } else if name_lower == "rangeerror" && lower.contains("call stack") {
         "stack"
     } else if lower.contains("interrupted") {
         "timeout"
-    } else if lower.contains("syntaxerror") {
-        "syntax"
     } else {
-        "exception"
+        "error"
     };
-    JsError::new(code, msg)
+    let mut err = JsError::new(code, if message.is_empty() { "error".into() } else { message });
+    err.name = name;
+    err.stack = stack;
+    if let Some((l, c)) = pos {
+        err.line = Some(l);
+        err.column = Some(c);
+    }
+    if code == "syntax" {
+        // 該当行（最大 200 文字）とキャレットを作る。
+        if let Some(l) = err.line {
+            if let Some(line_text) = script.lines().nth((l as usize).saturating_sub(1)) {
+                let truncated: String = line_text.chars().take(200).collect();
+                if let Some(c) = err.column {
+                    let caret_pos = (c as usize).saturating_sub(1).min(truncated.chars().count());
+                    err.caret = Some(format!("{}^", " ".repeat(caret_pos)));
+                }
+                err.source_line = Some(truncated);
+            }
+        }
+    }
+    err
+}
+
+/// throw された値から短い説明を作る。
+fn message_or_value(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -694,9 +918,92 @@ mod tests {
     }
 
     #[test]
+    fn format_stack_parses_position() {
+        let (st, pos) = format_stack("    at eval_script:1:34\n");
+        assert_eq!(pos, Some((1, 34)), "stack={:?}", st);
+        let (st2, pos2) = format_stack("    at g (eval_script:1:25)\n    at eval_script:2:1\n");
+        assert_eq!(pos2, Some((1, 25)), "stack={:?}", st2);
+        assert!(st2.unwrap().contains("at g (script:1:25)"));
+    }
+
+    #[test]
     fn syntax_error_is_reported() {
         let e = run_js("this is not js").unwrap_err();
         assert_eq!(e.code, "syntax");
+    }
+
+    #[test]
+    fn syntax_error_has_line_column_caret_and_no_logs() {
+        // 3 行目の 5 列目が壊れている。
+        let src = "let a = 1;\nlet b = 2;\nlet c = ;\n";
+        let e = run_js(src).unwrap_err();
+        assert_eq!(e.code, "syntax");
+        assert_eq!(e.name.as_deref(), Some("SyntaxError"));
+        assert_eq!(e.line, Some(3), "line was {:?}", e.line);
+        assert_eq!(e.column, Some(9), "column was {:?}", e.column);
+        assert_eq!(e.source_line.as_deref(), Some("let c = ;"));
+        assert_eq!(e.caret.as_deref(), Some("        ^"));
+        assert!(e.logs.is_empty(), "syntax error must not carry logs");
+        assert!(e.stack.is_some());
+    }
+
+    #[test]
+    fn runtime_error_has_error_code_and_stack_frames() {
+        let e = run_js("function f(){ throw new TypeError('boom') } f()").unwrap_err();
+        assert_eq!(e.code, "error");
+        assert_eq!(e.name.as_deref(), Some("TypeError"));
+        assert!(e.message.contains("boom"));
+        let st = e.stack.expect("stack");
+        assert!(st.contains("script:"), "stack was {st}");
+        assert!(st.matches("  at ").count() <= 10, "too many frames: {st}");
+        // ホストパスを出さない。
+        assert!(!st.contains("C:\\") && !st.contains("/build"), "stack was {st}");
+    }
+
+    #[test]
+    fn throw_of_non_error_keeps_value() {
+        let e = run_js("throw 42").unwrap_err();
+        assert_eq!(e.code, "throw");
+        assert_eq!(e.value, Some(serde_json::json!(42)));
+        let e = run_js("throw {a: 1}").unwrap_err();
+        assert_eq!(e.code, "throw");
+        assert_eq!(e.value, Some(serde_json::json!({"a": 1})));
+    }
+
+    #[test]
+    fn throw_of_symbol_and_cycle_is_unserializable() {
+        for src in ["throw Symbol('x')", "const o = {}; o.self = o; throw o"] {
+            let e = run_js(src).unwrap_err();
+            assert_eq!(e.code, "throw", "src={src}");
+            assert_eq!(
+                e.value,
+                Some(serde_json::json!("[unserializable]")),
+                "src={src}"
+            );
+        }
+    }
+
+    #[test]
+    fn long_name_and_message_are_capped() {
+        let e = run_js("const n='n'.repeat(300); const m='m'.repeat(5000); const x = new Error(m); x.name = n; throw x").unwrap_err();
+        assert_eq!(e.code, "error");
+        assert!(e.name.as_deref().unwrap().len() <= 256, "name len {}", e.name.as_deref().unwrap().len());
+        assert!(e.message.len() <= 4096, "message len {}", e.message.len());
+    }
+
+    #[test]
+    fn error_keeps_logs_written_before_it() {
+        let e = run_js("console.log('before'); throw new Error('x')").unwrap_err();
+        assert_eq!(e.code, "error");
+        assert_eq!(e.logs, vec!["before".to_string()]);
+    }
+
+    #[test]
+    fn deep_recursion_stack_is_capped_to_10_frames() {
+        let e = run_js("function f(n){ if (n === 0) throw new Error('bottom'); f(n-1) } f(500)").unwrap_err();
+        let st = e.stack.expect("stack");
+        assert!(st.matches("  at ").count() <= 10, "frames: {}", st.matches("  at ").count());
+        assert!(st.len() <= 8 * 1024, "stack bytes {}", st.len());
     }
 
     #[test]

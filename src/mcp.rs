@@ -324,9 +324,9 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
             ok(id, json!({"content": [{"type": "text", "text": text}]}))
         }
         Err(e) => {
-            // 失敗は `{code, message}` の JSON で返す（`timeout` / `oom` / `stack` /
-            // `too_large` / `syntax` / `exception`）。プロセスは生き残る。
-            let body = json!({"code": e.code, "message": e.message});
+            // 失敗は構造化 JSON（`code` / `name` / `message` / `line` / `column` /
+            // `stack` / `source_line` / `caret` / `value` / `logs`）。プロセスは生き残る。
+            let body = crate::jsengine::error_json(&e);
             ok(
                 id,
                 json!({
