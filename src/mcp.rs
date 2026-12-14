@@ -294,16 +294,16 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
         limits.time_ms = sec.clamp(1, 3600) * 1000;
     }
 
-    let api = std::rc::Rc::new(McpApi {
+    let api = std::sync::Arc::new(McpApi {
         allow: ctx.allow.clone(),
-        results: std::cell::RefCell::new(Vec::new()),
-        swept: std::cell::RefCell::new(std::collections::HashSet::new()),
-        hosts_cache: std::cell::RefCell::new(None),
+        results: std::sync::Mutex::new(Vec::new()),
+        swept: std::sync::Mutex::new(std::collections::HashSet::new()),
+        hosts_cache: std::sync::Mutex::new(None),
     });
     let start = std::time::Instant::now();
     match crate::jsengine::run(script, &limits, api.clone()) {
         Ok(o) => {
-            let results = api.results.borrow().clone();
+            let results = api.results.lock().map(|v| v.clone()).unwrap_or_default();
             let body = json!({
                 "return": o.value,
                 "logs": o.logs,
@@ -335,30 +335,35 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
 /// `execute` の中の `psexec.*` の実体。`psexec.run` の結果を `results` に溜める。
 struct McpApi {
     allow: Option<Vec<String>>,
-    results: std::cell::RefCell<Vec<Value>>,
+    results: std::sync::Mutex<Vec<Value>>,
     /// 残骸の掃除を済ませたホスト（1 スクリプトで 1 ホスト 1 回にまとめる）。
-    swept: std::cell::RefCell<std::collections::HashSet<String>>,
+    swept: std::sync::Mutex<std::collections::HashSet<String>>,
     /// ドメイン列挙の結果（生の全件。`limit` は適用後に掛ける）。
-    hosts_cache: std::cell::RefCell<Option<crate::client::HostEnum>>,
+    hosts_cache: std::sync::Mutex<Option<crate::client::HostEnum>>,
 }
 
 impl McpApi {
     /// このホストで掃除を行うべきか（初回だけ true）。
     fn need_sweep(&self, host: &str) -> bool {
-        self.swept.borrow_mut().insert(host.to_string())
+        self.swept
+            .lock()
+            .map(|mut s| s.insert(host.to_string()))
+            .unwrap_or(true)
     }
 }
 
 impl crate::jsengine::PsexecApi for McpApi {
-    fn run(&self, opts: &Value) -> Value {
+    fn run(&self, opts: &Value, dl: &crate::jsengine::Deadline) -> Value {
         let host = opts.get("host").and_then(|v| v.as_str()).unwrap_or("");
         let sweep = self.need_sweep(host);
-        let r = run_json(opts, &self.allow, sweep);
-        self.results.borrow_mut().push(r.clone());
+        let r = run_json(opts, &self.allow, sweep, Some(dl));
+        if let Ok(mut v) = self.results.lock() {
+            v.push(r.clone());
+        }
         r
     }
 
-    fn run_all(&self, hosts: &[String], opts: &Value) -> Vec<Value> {
+    fn run_all(&self, hosts: &[String], opts: &Value, dl: &crate::jsengine::Deadline) -> Vec<Value> {
         let parallel = opts
             .get("parallel")
             .and_then(|v| v.as_u64())
@@ -368,20 +373,22 @@ impl crate::jsengine::PsexecApi for McpApi {
         let jobs: Vec<(String, bool)> =
             hosts.iter().map(|h| (h.clone(), self.need_sweep(h))).collect();
         let results = if parallel > 1 && jobs.len() > 1 {
-            run_jobs_parallel(&self.allow, &jobs, opts, parallel)
+            run_jobs_parallel(&self.allow, &jobs, opts, parallel, dl)
         } else {
             jobs.iter()
-                .map(|(h, sweep)| run_json(&with_host(opts, h), &self.allow, *sweep))
+                .map(|(h, sweep)| run_json(&with_host(opts, h), &self.allow, *sweep, Some(dl)))
                 .collect()
         };
-        for r in &results {
-            self.results.borrow_mut().push(r.clone());
+        if let Ok(mut v) = self.results.lock() {
+            for r in &results {
+                v.push(r.clone());
+            }
         }
         results
     }
 
-    fn hosts(&self, opts: &Value) -> Result<Value, Value> {
-        hosts_json(opts, &self.hosts_cache)
+    fn hosts(&self, opts: &Value, dl: &crate::jsengine::Deadline) -> Result<Value, Value> {
+        hosts_json(opts, &self.hosts_cache, Some(dl))
     }
 }
 
@@ -398,20 +405,23 @@ fn with_host(opts: &Value, host: &str) -> Value {
 /// 成功時は `{hosts, total, truncated, partial, enum_error}`、失敗時は throw する値。
 fn hosts_json(
     opts: &Value,
-    cache: &std::cell::RefCell<Option<crate::client::HostEnum>>,
+    cache: &std::sync::Mutex<Option<crate::client::HostEnum>>,
+    dl: Option<&crate::jsengine::Deadline>,
 ) -> Result<Value, Value> {
     let limit = parse_limit(opts)?;
     // 生の全件をキャッシュする（`limit` はキャッシュ後に適用する）。
-    let cached = cache.borrow().clone();
+    let cached = cache.lock().ok().and_then(|c| c.clone());
     let found = match cached {
         Some(v) => v,
         None => {
-            let e = enumerate_with_timeout(opts)?;
+            let e = enumerate_with_timeout(opts, dl)?;
             let norm = crate::client::HostEnum {
                 hosts: normalize_hosts_js(&e.hosts),
                 partial: e.partial,
             };
-            *cache.borrow_mut() = Some(norm.clone());
+            if let Ok(mut c) = cache.lock() {
+                *c = Some(norm.clone());
+            }
             norm
         }
     };
@@ -420,11 +430,25 @@ fn hosts_json(
 
 /// 列挙をスレッドに逃がし、`timeoutSec`（既定 60）で打ち切る。
 /// 打ち切ったスレッドはデタッチする（ハンドルはリークするが、結果は捨てるので害はない）。
-fn enumerate_with_timeout(opts: &Value) -> Result<crate::client::HostEnum, Value> {
-    let timeout_sec = opts
+fn enumerate_with_timeout(
+    opts: &Value,
+    dl: Option<&crate::jsengine::Deadline>,
+) -> Result<crate::client::HostEnum, Value> {
+    // スクリプト全体の締切が近ければ、列挙の待ち時間もそこまでに縮める。
+    let remaining = dl.and_then(|d| d.remaining_ms());
+    if remaining == Some(0) {
+        return Err(json!({
+            "code": "timeout", "reason": "deadline",
+            "message": "script deadline reached before enumeration"
+        }));
+    }
+    let mut timeout_sec = opts
         .get("timeoutSec")
         .and_then(|v| v.as_u64())
         .unwrap_or(60);
+    if let Some(rem) = remaining {
+        timeout_sec = timeout_sec.min(rem.div_ceil(1000).max(1));
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(crate::client::enumerate_domain_hosts());
@@ -533,6 +557,7 @@ fn run_jobs_parallel(
     jobs: &[(String, bool)],
     opts: &Value,
     n: usize,
+    dl: &crate::jsengine::Deadline,
 ) -> Vec<Value> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
@@ -547,7 +572,7 @@ fn run_jobs_parallel(
                     break;
                 }
                 let (host, sweep) = &jobs[i];
-                let r = run_json(&with_host(opts, host), allow, *sweep);
+                let r = run_json(&with_host(opts, host), allow, *sweep, Some(dl));
                 out.lock().unwrap()[i] = Some(r);
             });
         }
@@ -561,10 +586,24 @@ fn run_jobs_parallel(
 
 /// `psexec.run` の実体。`{ok, exitCode, stdout, stderr, durationMs, host}` を返す。
 /// 失敗も例外にせず `{ok:false, error}` で返す（`mustRun` だけが throw する）。
-fn run_json(opts: &Value, allow: &Option<Vec<String>>, sweep: bool) -> Value {
+fn run_json(
+    opts: &Value,
+    allow: &Option<Vec<String>>,
+    sweep: bool,
+    dl: Option<&crate::jsengine::Deadline>,
+) -> Value {
     let host = opts.get("host").and_then(|v| v.as_str()).unwrap_or("");
     if host.is_empty() {
         return json!({"ok": false, "error": "host is required"});
+    }
+    // スクリプト全体の締切が来ていたら、ホスト呼び出しを始めない。
+    let remaining = dl.and_then(|d| d.remaining_ms());
+    if remaining == Some(0) {
+        return json!({
+            "ok": false, "host": host,
+            "error": {"code": "timeout", "reason": "deadline",
+                      "message": "script deadline reached before starting"}
+        });
     }
     if !host_allowed(host, allow) {
         return json!({
@@ -573,13 +612,22 @@ fn run_json(opts: &Value, allow: &Option<Vec<String>>, sweep: bool) -> Value {
         });
     }
 
-    let mut timeout = opts.get("timeout_sec").and_then(|v| v.as_u64()).unwrap_or(300);
-    if timeout == 0 {
-        timeout = 300;
-    }
-    if timeout > 3600 {
-        timeout = 3600;
-    }
+    let requested = {
+        let t = opts.get("timeout_sec").and_then(|v| v.as_u64()).unwrap_or(300);
+        if t == 0 { 300 } else { t.min(3600) }
+    };
+    // 残り時間で `timeout_sec` をクランプする（締切より長く待たない）。
+    let (timeout, clamped, effective_ms) = match remaining {
+        Some(rem) => {
+            let cap = rem.div_ceil(1000).max(1);
+            if cap < requested {
+                (cap, true, cap * 1000)
+            } else {
+                (requested, false, requested * 1000)
+            }
+        }
+        None => (requested, false, requested * 1000),
+    };
 
     // password 直指定時のみ一時ファイルへ書き `-p@d` で渡す（argv に載せない）。
     let tmp_password = match opts.get("password").and_then(|v| v.as_str()) {
@@ -608,7 +656,9 @@ fn run_json(opts: &Value, allow: &Option<Vec<String>>, sweep: bool) -> Value {
             "stdout": r.stdout,
             "stderr": r.stderr,
             "durationMs": r.duration_ms,
-            "ok": r.exit_code == 0
+            "ok": r.exit_code == 0,
+            "timeout_clamped": clamped,
+            "timeout_effective_ms": effective_ms
         }),
         Err(e) => json!({
             "ok": false, "host": host,

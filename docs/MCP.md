@@ -133,6 +133,14 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 | `--mcp-max-body` | 1048576 | 戻り値の上限 |
 | `--mcp-max-code` | 262144 | 入力スクリプトの上限 |
 
+**締切はホスト呼び出しにも共有します。** `psexec.run` / `runAll` / `hosts` は開始前に
+残り時間を見て、`timeout_sec` / `timeoutSec` を残り時間までクランプします。
+
+- クランプしたときは結果に `timeout_clamped: true` と `timeout_effective_ms` が入ります
+- 既に締切を過ぎていれば、その呼び出しは始めません。`run` は
+  `{ok:false, error:{code:"timeout", reason:"deadline"}}`、`runAll` の残り項目も同じ形です
+- `psexec.limits.timeMs` は実効値（`--mcp-time-limit` または `execute.timeout_sec`）です
+
 暴走は**プロセスを殺さず** `isError` で返します。`content[0].text` は `{ "code", "message" }`:
 
 - `timeout` … 時間切れ

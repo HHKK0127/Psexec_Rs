@@ -19,15 +19,70 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+/// JS 実行スレッドのスタック。QuickJS の `set_max_stack_size`（既定 2 MiB）より
+/// 十分大きく取り、ホスト側のスタックで先に落ちないようにする。
+const THREAD_STACK: usize = 8 * 1024 * 1024;
+
+/// スクリプト全体の締切。割り込みハンドラとホスト呼び出し（`run` / `hosts` / `runAll`）で
+/// 同じ値を見る。`u64::MAX` は「未設定（無制限）」。
+#[derive(Clone)]
+pub struct Deadline {
+    start: std::time::Instant,
+    limit_ms: Arc<AtomicU64>,
+}
+
+impl Deadline {
+    pub fn new() -> Self {
+        Deadline {
+            start: std::time::Instant::now(),
+            limit_ms: Arc::new(AtomicU64::new(u64::MAX)),
+        }
+    }
+
+    /// 締切を設定する（スクリプトの実行開始時に呼ぶ）。
+    pub fn set(&self, ms: u64) {
+        self.limit_ms.store(ms.max(1), Ordering::Relaxed);
+    }
+
+    /// 締切を解除する（実行終了時に呼ぶ。次の実行へ持ち越さない）。
+    pub fn clear(&self) {
+        self.limit_ms.store(u64::MAX, Ordering::Relaxed);
+    }
+
+    /// 残り時間（ミリ秒）。`None` は無制限。
+    pub fn remaining_ms(&self) -> Option<u64> {
+        let limit = self.limit_ms.load(Ordering::Relaxed);
+        if limit == u64::MAX {
+            return None;
+        }
+        let elapsed = self.start.elapsed().as_millis() as u64;
+        Some(limit.saturating_sub(elapsed))
+    }
+
+    /// 締切を過ぎたか（割り込みハンドラ用）。
+    pub fn expired(&self) -> bool {
+        matches!(self.remaining_ms(), Some(0))
+    }
+}
+
+impl Default for Deadline {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// `execute` から見える `psexec.*` の実体。エンジンから呼ばれる。
-pub trait PsexecApi {
+///
+/// 実装は JS 実行スレッドへ `Arc` で渡すため `Send + Sync` を要求する。
+pub trait PsexecApi: Send + Sync {
     /// `psexec.run(opts)`。`opts` は JSON オブジェクト。
     /// 戻り値はそのまま JS の値になる（`ok` / `exitCode` / `stdout` / `stderr` など）。
-    fn run(&self, opts: &Value) -> Value;
+    /// `dl` はスクリプト全体の締切（残時間で `timeout_sec` をクランプする）。
+    fn run(&self, opts: &Value, dl: &Deadline) -> Value;
 
     /// `psexec.runAll(hosts, opts)`。結果は**入力順**。
     /// 既定は逐次。並列にしたい実装は上書きする（`opts.parallel`）。
-    fn run_all(&self, hosts: &[String], opts: &Value) -> Vec<Value> {
+    fn run_all(&self, hosts: &[String], opts: &Value, dl: &Deadline) -> Vec<Value> {
         hosts
             .iter()
             .map(|h| {
@@ -35,14 +90,14 @@ pub trait PsexecApi {
                 if let Some(obj) = o.as_object_mut() {
                     obj.insert("host".to_string(), Value::String(h.clone()));
                 }
-                self.run(&o)
+                self.run(&o, dl)
             })
             .collect()
     }
 
     /// `psexec.hosts(opts)`。成功時は `{hosts, total, truncated, partial, enum_error}`。
     /// 失敗時は `Err(<throw する値>)`（`win32` / `timeout` / `TypeError`）。
-    fn hosts(&self, _opts: &Value) -> Result<Value, Value> {
+    fn hosts(&self, _opts: &Value, _dl: &Deadline) -> Result<Value, Value> {
         Ok(serde_json::json!({
             "hosts": [], "total": 0, "truncated": false,
             "partial": false, "enum_error": null
@@ -168,7 +223,7 @@ impl LogBuf {
 }
 
 /// スクリプトを同期実行し、最後の式とログを返す。
-pub fn run(script: &str, limits: &Limits, api: Rc<dyn PsexecApi>) -> Result<Outcome, JsError> {
+pub fn run(script: &str, limits: &Limits, api: Arc<dyn PsexecApi>) -> Result<Outcome, JsError> {
     // 入力の大きさは実行前に見る（巨大な code を engine に渡さない）。
     if script.len() > limits.max_code {
         return Err(JsError::new(
@@ -181,6 +236,20 @@ pub fn run(script: &str, limits: &Limits, api: Rc<dyn PsexecApi>) -> Result<Outc
         ));
     }
 
+    let script = script.to_string();
+    let limits = *limits;
+    // Runtime/Context は専用スレッド（スタック 8 MiB）の内側で生成・実行・drop する。
+    std::thread::Builder::new()
+        .name("code-mode".to_string())
+        .stack_size(THREAD_STACK)
+        .spawn(move || run_inner(&script, &limits, api))
+        .map_err(|e| JsError::new("exception", format!("thread: {}", e)))?
+        .join()
+        .unwrap_or_else(|_| Err(JsError::new("exception", "js thread panicked")))
+}
+
+/// 実行スレッドの本体。
+fn run_inner(script: &str, limits: &Limits, api: Arc<dyn PsexecApi>) -> Result<Outcome, JsError> {
     let rt = rquickjs::Runtime::new()
         .map_err(|e| JsError::new("exception", format!("engine init: {}", e)))?;
     // 0 は無制限の意図なので、`set_memory_limit(0)` の挙動（実装依存）に頼らず呼ばない。
@@ -192,16 +261,12 @@ pub fn run(script: &str, limits: &Limits, api: Rc<dyn PsexecApi>) -> Result<Outc
     }
 
     // 割り込みハンドラは `Context::full` の**前**に付ける（`ctx.with` の中で付けると
-    // Runtime 内部の RefCell を再入 borrow して panic する）。締切は JS 実行開始時に
-    // `AtomicU64` で入れる（ホスト側の準備時間を含めない）。
-    let base = std::time::Instant::now();
-    let deadline_ms = Arc::new(AtomicU64::new(u64::MAX)); // u64::MAX = 未設定（無期限）
+    // Runtime 内部の RefCell を再入 borrow して panic する）。締切は `Deadline` で
+    // 一元管理し、ホスト呼び出し（`psexec.run` 等）も同じ値を見る。
+    let dl = Deadline::new();
     {
-        let d = deadline_ms.clone();
-        rt.set_interrupt_handler(Some(Box::new(move || {
-            let t = d.load(Ordering::Relaxed);
-            t != u64::MAX && base.elapsed().as_millis() as u64 >= t
-        })));
+        let d = dl.clone();
+        rt.set_interrupt_handler(Some(Box::new(move || d.expired())));
     }
 
     let ctx = rquickjs::Context::full(&rt)
@@ -210,15 +275,15 @@ pub fn run(script: &str, limits: &Limits, api: Rc<dyn PsexecApi>) -> Result<Outc
     let logs: Rc<RefCell<LogBuf>> = Rc::new(RefCell::new(LogBuf::default()));
     let result = ctx.with(|ctx| {
         install_console(&ctx, &logs, limits)?;
-        install_psexec(&ctx, api, limits)?;
+        install_psexec(&ctx, api, limits, &dl)?;
         // 例外の name/message を取り出す関数は**実行前にコンパイル**しておく。
         // OOM 後に eval すると、その eval 自体が確保に失敗して message が取れない。
         let msg_fn: rquickjs::Function = ctx.eval(MSG_FN_SRC).map_err(js_err)?;
 
-        // JS の実行開始時に締切を設定する。
-        deadline_ms.store(limits.time_ms.max(1), Ordering::Relaxed);
-        let outcome = run_script(&ctx, script, limits, base, &deadline_ms, &msg_fn);
-        deadline_ms.store(u64::MAX, Ordering::Relaxed);
+        // JS の実行開始時に締切を設定する（ホスト側の準備時間を含めない）。
+        dl.set(limits.time_ms);
+        let outcome = run_script(&ctx, script, limits, &dl, &msg_fn);
+        dl.clear();
         outcome
     });
 
@@ -236,33 +301,27 @@ pub fn run(script: &str, limits: &Limits, api: Rc<dyn PsexecApi>) -> Result<Outc
     Ok(outcome)
 }
 
-/// 締切を過ぎたか（未設定なら false）。
-fn timed_out(base: std::time::Instant, d: &AtomicU64) -> bool {
-    let t = d.load(Ordering::Relaxed);
-    t != u64::MAX && base.elapsed().as_millis() as u64 >= t
-}
-
 /// 実際の評価。上限超過は `JsError` に分類して返す。
 fn run_script<'js>(
     ctx: &rquickjs::Ctx<'js>,
     script: &str,
     limits: &Limits,
-    base: std::time::Instant,
-    deadline_ms: &AtomicU64,
+    dl: &Deadline,
     msg_fn: &rquickjs::Function<'js>,
 ) -> Result<Outcome, JsError> {
+    let mem_limited = limits.memory_bytes > 0;
     let v: rquickjs::Value = ctx
         .eval(script.as_bytes())
-        .map_err(|e| classify(ctx, e, timed_out(base, deadline_ms), msg_fn, limits.memory_bytes > 0))?;
+        .map_err(|e| classify(ctx, e, dl.expired(), msg_fn, mem_limited))?;
     let value = if v.is_undefined() {
         Value::Null
     } else {
         let stringify: rquickjs::Function = ctx
             .eval("(v) => JSON.stringify(v)")
-            .map_err(|e| classify(ctx, e, timed_out(base, deadline_ms), msg_fn, limits.memory_bytes > 0))?;
+            .map_err(|e| classify(ctx, e, dl.expired(), msg_fn, mem_limited))?;
         let s: String = stringify
             .call((v,))
-            .map_err(|e| classify(ctx, e, timed_out(base, deadline_ms), msg_fn, limits.memory_bytes > 0))?;
+            .map_err(|e| classify(ctx, e, dl.expired(), msg_fn, mem_limited))?;
         serde_json::from_str(&s).unwrap_or(Value::Null)
     };
     let (value, result_truncated) = cap_value(value, limits.max_body);
@@ -331,19 +390,21 @@ fn install_console<'js>(
 /// `psexec.run` / `psexec.runAll` / `psexec.hosts` / `psexec.limits` を生やす。
 fn install_psexec<'js>(
     ctx: &rquickjs::Ctx<'js>,
-    api: Rc<dyn PsexecApi>,
+    api: Arc<dyn PsexecApi>,
     limits: &Limits,
+    dl: &Deadline,
 ) -> Result<(), JsError> {
     let psexec = rquickjs::Object::new(ctx.clone()).map_err(js_err)?;
 
     let api_run = api.clone();
+    let dl_run = dl.clone();
     let run = rquickjs::Function::new(
         ctx.clone(),
         move |ctx: rquickjs::Ctx<'js>,
               opts: rquickjs::Value<'js>|
               -> Result<rquickjs::Value<'js>, rquickjs::Error> {
             let json = js_to_json(&ctx, opts)?;
-            let result = api_run.run(&json);
+            let result = api_run.run(&json, &dl_run);
             json_to_js(&ctx, &result)
         },
     )
@@ -351,6 +412,7 @@ fn install_psexec<'js>(
     psexec.set("run", run).map_err(js_err)?;
 
     let api_all = api.clone();
+    let dl_all = dl.clone();
     let run_all = rquickjs::Function::new(
         ctx.clone(),
         move |ctx: rquickjs::Ctx<'js>,
@@ -370,7 +432,7 @@ fn install_psexec<'js>(
             if !opts_json.is_object() {
                 opts_json = Value::Object(serde_json::Map::new());
             }
-            let results = api_all.run_all(&host_list, &opts_json);
+            let results = api_all.run_all(&host_list, &opts_json, &dl_all);
             json_to_js(&ctx, &Value::Array(results))
         },
     )
@@ -378,6 +440,7 @@ fn install_psexec<'js>(
     psexec.set("runAll", run_all).map_err(js_err)?;
 
     let api_hosts = api.clone();
+    let dl_hosts = dl.clone();
     let hosts_fn = rquickjs::Function::new(
         ctx.clone(),
         move |ctx: rquickjs::Ctx<'js>,
@@ -404,7 +467,7 @@ fn install_psexec<'js>(
                     }
                 }
             };
-            match api_hosts.hosts(&opts_json) {
+            match api_hosts.hosts(&opts_json, &dl_hosts) {
                 Ok(v) => json_to_js(&ctx, &v),
                 Err(e) => {
                     let js = error_to_js(&ctx, &e)?;
@@ -549,13 +612,13 @@ mod tests {
     /// 何もしない API（エンジン単体テスト用）。
     struct NoApi;
     impl PsexecApi for NoApi {
-        fn run(&self, _opts: &Value) -> Value {
+        fn run(&self, _opts: &Value, _dl: &Deadline) -> Value {
             serde_json::json!({"ok": false, "error": "no api"})
         }
     }
 
     fn run_js(src: &str) -> Result<Outcome, JsError> {
-        run(src, &Limits::default(), Rc::new(NoApi))
+        run(src, &Limits::default(), Arc::new(NoApi))
     }
 
     #[test]
@@ -643,7 +706,7 @@ mod tests {
             ..Limits::default()
         };
         let start = std::time::Instant::now();
-        let r = run("for(;;){}", &limits, Rc::new(NoApi));
+        let r = run("for(;;){}", &limits, Arc::new(NoApi));
         assert!(r.is_err(), "must be interrupted");
         assert_eq!(r.unwrap_err().code, "timeout");
         assert!(start.elapsed().as_secs() < 5);
@@ -651,13 +714,9 @@ mod tests {
 
     #[test]
     fn stack_overflow_is_reported() {
-        // テストスレッドのスタックを溢れさせないよう、上限を小さくして QuickJS の
-        // ガードを先に働かせる（既定 2 MiB は実スレッドのスタックに依存する）。
-        let limits = Limits {
-            stack_bytes: 256 * 1024,
-            ..Limits::default()
-        };
-        let r = run("function f(){f()} f()", &limits, Rc::new(NoApi));
+        // 専用スレッド（8 MiB）の上で、QuickJS の既定 2 MiB 制限が先に効く。
+        // プロセスが落ちずに code=stack で返ることを確認する。
+        let r = run("function f(){f()} f()", &Limits::default(), Arc::new(NoApi));
         let e = r.unwrap_err();
         assert_eq!(e.code, "stack", "message was: {}", e.message);
     }
@@ -671,20 +730,33 @@ mod tests {
         let r = run(
             "let a=[]; while(true) a.push(new Array(100000))",
             &limits,
-            Rc::new(NoApi),
+            Arc::new(NoApi),
         );
         let e = r.unwrap_err();
         assert_eq!(e.code, "oom", "message was: {}", e.message);
     }
 
     #[test]
-    fn huge_code_is_rejected_before_running() {
+    fn huge_code_boundary_is_exact() {
+        // max_code = 5000: 5000 バイトは通り、5001 バイトは弾く。
         let limits = Limits {
-            max_code: 16,
+            max_code: 5000,
             ..Limits::default()
         };
-        let r = run("let x = 1; let y = 2;", &limits, Rc::new(NoApi));
-        assert_eq!(r.unwrap_err().code, "too_large");
+        let ok = format!("1{}", " ".repeat(4999));
+        assert_eq!(ok.len(), 5000);
+        assert_eq!(
+            run(&ok, &limits, Arc::new(NoApi))
+                .expect("5000 bytes must pass")
+                .value,
+            serde_json::json!(1)
+        );
+        let ng = format!("1{}", " ".repeat(5000));
+        assert_eq!(ng.len(), 5001);
+        assert_eq!(
+            run(&ng, &limits, Arc::new(NoApi)).unwrap_err().code,
+            "too_large"
+        );
     }
 
     #[test]
@@ -693,15 +765,16 @@ mod tests {
             max_logs: 5,
             ..Limits::default()
         };
+        // 10000 回呼び、max_logs=5 なら dropped は 9995（捨てた呼び出し回数）。
         let o = run(
-            "for (let i=0;i<20;i++) console.log('x'+i); 1",
+            "for (let i=0;i<10000;i++) console.log('x'+i); 1",
             &limits,
-            Rc::new(NoApi),
+            Arc::new(NoApi),
         )
         .expect("run");
         assert_eq!(o.logs.len(), 5);
         assert!(o.logs_truncated);
-        assert_eq!(o.logs_dropped, 15);
+        assert_eq!(o.logs_dropped, 9995);
     }
 
     #[test]
@@ -710,7 +783,7 @@ mod tests {
             max_body: 64,
             ..Limits::default()
         };
-        let o = run("'a'.repeat(1000)", &limits, Rc::new(NoApi)).expect("run");
+        let o = run("'a'.repeat(1000)", &limits, Arc::new(NoApi)).expect("run");
         assert!(o.result_truncated);
     }
 
@@ -719,6 +792,17 @@ mod tests {
         // 既定 2 MiB のスタックで fib(20) 程度の再帰が通ること。
         let o = run_js("function fib(n){return n<2?n:fib(n-1)+fib(n-2)} fib(20)").expect("run");
         assert_eq!(o.value, serde_json::json!(6765));
+    }
+
+    #[test]
+    fn deadline_remaining_counts_down() {
+        let dl = Deadline::new();
+        assert_eq!(dl.remaining_ms(), None, "unset means unlimited");
+        dl.set(1000);
+        let r = dl.remaining_ms().expect("limited");
+        assert!(r <= 1000 && r > 900, "remaining was {}", r);
+        dl.clear();
+        assert_eq!(dl.remaining_ms(), None);
     }
 
     #[test]

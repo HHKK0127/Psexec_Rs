@@ -1267,12 +1267,16 @@ fn run_host(
         hlog!("[!] 子が DLL 初期化に失敗しました（0xC0000142）。-l を使う場合は -i を併用してください");
     }
 
+    tr.mark("relay-done");
     for h in [control, stdin, stdout, stderr] {
         pipes::disconnect(h);
         pipes::close(h);
     }
+    tr.mark("pipes-closed");
     drop(guard);
+    tr.mark("guard-drop");
     drop(session);
+    tr.total("done");
     // run_host 自身のメッセージを子の stderr の前に置く。
     if !log.is_empty() {
         let mut merged = log;
