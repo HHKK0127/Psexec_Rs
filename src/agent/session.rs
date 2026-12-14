@@ -128,14 +128,17 @@ impl Session {
                                     }
                                 }
                             }
-                            Ok(e)
-                                if e == token::ELEVATION_LIMITED
-                                    || e == token::ELEVATION_DEFAULT =>
-                            {
-                                // Limited: フィルタ済み。Default: UAC 無効/組込 Administrator。
+                            Ok(e) if e == token::ELEVATION_LIMITED => {
+                                // Limited: フィルタ済みトークン。deny-only が成立する。
                                 self.info(
                                     "-l: セッションユーザーのフィルタ済みトークンを使用します",
                                 );
+                                prefetched = Some(t);
+                            }
+                            Ok(e) if e == token::ELEVATION_DEFAULT => {
+                                // Default: UAC 無効または組込 Administrator。フィルタされて
+                                // いないトークンなので「フィルタ済み」とは言わない（[info] も出さない）。
+                                // deny-only の検査で警告が出る。
                                 prefetched = Some(t);
                             }
                             Ok(other) => {
