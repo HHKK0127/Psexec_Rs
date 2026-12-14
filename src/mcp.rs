@@ -303,7 +303,13 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
     let start = std::time::Instant::now();
     match crate::jsengine::run(script, &limits, api.clone()) {
         Ok(o) => {
-            let results = api.results.lock().map(|v| v.clone()).unwrap_or_default();
+            // ロックは push/clone の短い区間だけ。JS スレッドが panic してポイズンしても
+            // 中身は読めるので `into_inner` で受ける（結果を落とさない）。
+            let results = api
+                .results
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             let body = json!({
                 "return": o.value,
                 "logs": o.logs,
@@ -347,8 +353,8 @@ impl McpApi {
     fn need_sweep(&self, host: &str) -> bool {
         self.swept
             .lock()
-            .map(|mut s| s.insert(host.to_string()))
-            .unwrap_or(true)
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(host.to_string())
     }
 }
 
@@ -357,9 +363,10 @@ impl crate::jsengine::PsexecApi for McpApi {
         let host = opts.get("host").and_then(|v| v.as_str()).unwrap_or("");
         let sweep = self.need_sweep(host);
         let r = run_json(opts, &self.allow, sweep, Some(dl));
-        if let Ok(mut v) = self.results.lock() {
-            v.push(r.clone());
-        }
+        self.results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(r.clone());
         r
     }
 
@@ -379,7 +386,8 @@ impl crate::jsengine::PsexecApi for McpApi {
                 .map(|(h, sweep)| run_json(&with_host(opts, h), &self.allow, *sweep, Some(dl)))
                 .collect()
         };
-        if let Ok(mut v) = self.results.lock() {
+        {
+            let mut v = self.results.lock().unwrap_or_else(|e| e.into_inner());
             for r in &results {
                 v.push(r.clone());
             }
@@ -410,7 +418,10 @@ fn hosts_json(
 ) -> Result<Value, Value> {
     let limit = parse_limit(opts)?;
     // 生の全件をキャッシュする（`limit` はキャッシュ後に適用する）。
-    let cached = cache.lock().ok().and_then(|c| c.clone());
+    let cached = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let found = match cached {
         Some(v) => v,
         None => {
@@ -419,9 +430,7 @@ fn hosts_json(
                 hosts: normalize_hosts_js(&e.hosts),
                 partial: e.partial,
             };
-            if let Ok(mut c) = cache.lock() {
-                *c = Some(norm.clone());
-            }
+            *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(norm.clone());
             norm
         }
     };
@@ -650,20 +659,35 @@ fn run_json(
     };
     let run_opts = crate::cli::to_run_options(cli);
     match crate::client::run_host_captured(&run_opts, host, sweep) {
-        Ok(r) => json!({
+        Ok(r) => {
+            // クランプ由来の時間切れは `-14` に寄せる（子の `-10` は「子自身の -t 超過」の
+            // 意味なので、締切のせいで落ちたことを呼び出し側が区別できるようにする）。
+            let code = map_clamped_exit(clamped, r.exit_code);
+            json!({
             "host": host,
-            "exitCode": r.exit_code,
+            "exitCode": code,
             "stdout": r.stdout,
             "stderr": r.stderr,
             "durationMs": r.duration_ms,
             "ok": r.exit_code == 0,
             "timeout_clamped": clamped,
             "timeout_effective_ms": effective_ms
-        }),
+            })
+        }
         Err(e) => json!({
             "ok": false, "host": host,
             "error": e.to_string(), "exitCode": e.code()
         }),
+    }
+}
+
+/// クランプした `timeout_sec` で子が時間切れ（`-10`）になったら `-14` に読み替える。
+/// クランプしていない `-10` は「子自身の `-t` 超過」なのでそのまま残す。
+fn map_clamped_exit(clamped: bool, code: i32) -> i32 {
+    if clamped && code == crate::error::EXIT_TIMEOUT {
+        crate::error::EXIT_MCP_TIMEOUT
+    } else {
+        code
     }
 }
 
@@ -1369,6 +1393,18 @@ mod temp_password_tests {
         // drop で残骸を消す
         drop(t);
         assert!(!path.exists(), "temp file must be removed on drop");
+    }
+
+    #[test]
+    fn clamped_timeout_maps_to_14() {
+        use crate::error::{EXIT_MCP_TIMEOUT, EXIT_TIMEOUT};
+        // クランプ由来の時間切れは -14。
+        assert_eq!(map_clamped_exit(true, EXIT_TIMEOUT), EXIT_MCP_TIMEOUT);
+        // クランプしていない -10 は「子自身の -t 超過」なので残す。
+        assert_eq!(map_clamped_exit(false, EXIT_TIMEOUT), EXIT_TIMEOUT);
+        // それ以外のコードは触らない。
+        assert_eq!(map_clamped_exit(true, 0), 0);
+        assert_eq!(map_clamped_exit(true, -9), -9);
     }
 
     #[test]
