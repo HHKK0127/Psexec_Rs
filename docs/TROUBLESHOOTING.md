@@ -77,6 +77,15 @@ psexec_rs \\host -s -i -d explorer.exe "shell:AppsFolder\Microsoft.WindowsNotepa
 
 初回の実行だけ 20 秒以上かかることがあります。対象機の AV が転送した exe をスキャンするためで、2 回目以降は 1 秒未満になります。
 
+## 出力の日本語が化けて見える
+
+- 症状: 出力を PowerShell の `Get-Content` で読むと `NVIDIA HD オーチE...` のように化ける
+- 原因: **受け側の読み方**。`psexec_rs` は子の出力を UTF-8 に揃えて出す。`Get-Content` は既定で ANSI（日本語環境では CP932）として読むため、UTF-8 のバイト列が化ける。出力そのものは壊れていない
+- 確認: 出力をファイルへリダイレクトし、`[IO.File]::ReadAllBytes` で見ると U+FFFD は 0 件。`Get-Content <file> -Encoding UTF8` で得た行の文字コードは `30aa 30fc 30c7 30a3 30aa`（オーディオ）になる
+- 対処: `Get-Content -Encoding UTF8` を使う。パイプで受けるなら `[Console]::OutputEncoding` を UTF-8 にする
+- 自動判定そのもの: `cmd /c type <CP932 のファイル>`（ASCII ヘッダ + CP932 本文）でも `Cp932` と判定して UTF-8 に変換する。`--encoding auto` のままでよい
+- `--encoding cp932` は、子が CP932 を出し自動判定を待たずに確定したいときの上書き
+
 ## 認証失敗は `-12`
 
 - 症状: 終了コード `-12` で「ユーザー名またはパスワードが正しくありません」
