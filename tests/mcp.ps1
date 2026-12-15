@@ -256,6 +256,181 @@ if ($NoExec -or -not $isAdmin) {
     Stop-Mcp $script:Proc
 }
 
+# ============================================================================
+# execute acceptance suite (v0.4.0-7): A normal, B error shaping, C limits.
+# ASCII only (PowerShell 5.1 reads a BOM-less .ps1 as ANSI).
+# ============================================================================
+function Exec-Body([int]$id, [string]$script, [int]$timeoutMs = 90000, [int]$execTimeoutSec = 0) {
+    $args2 = @{ script = $script }
+    if ($execTimeoutSec -gt 0) { $args2.timeout_sec = $execTimeoutSec }
+    $a = $args2 | ConvertTo-Json -Compress -Depth 6
+    $r = Exchange ("exec-" + $id) ('{"jsonrpc":"2.0","id":' + $id + ',"method":"tools/call","params":{"name":"execute","arguments":' + $a + '}}') $id $timeoutMs
+    if ($null -eq $r) { return $null }
+    $text = $r.result.content[0].text
+    try { $body = $text | ConvertFrom-Json } catch { Bad "exec-$id body is not JSON: $text"; return $null }
+    return @{ isError = ($r.result.isError -eq $true); body = $body; text = $text }
+}
+function Exec-Alive($label) {
+    if ($null -ne $script:Proc -and -not $script:Proc.HasExited) { Ok "$label : process alive" }
+    else { Bad "$label : process died" }
+}
+function Check-HostPaths($label, $text) {
+    if ($text -match 'C:\\' -or $text -match '/build') { Bad "$label : host path leaked" }
+    else { Ok "$label : no host path" }
+}
+
+Write-Host "=== MCP execute acceptance A (normal) ===" -ForegroundColor Cyan
+$script:Proc = Start-Mcp
+# A1: 1+1
+$b = Exec-Body 100 '1+1'
+if ($null -ne $b -and $b.isError -ne $true -and $b.body.return -eq 2) { Ok 'A1 1+1 -> return 2' } else { Bad 'A1 1+1' }
+Exec-Alive 'A1'
+if ($NoExec -or -not $isAdmin) {
+    Skip 'A2..A7 SMB cases (-NoExec or not elevated)'
+} else {
+    # A2: echo hi
+    $b = Exec-Body 101 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","echo hi"]})'
+    $r0 = $b.body.results[0]
+    if ($null -ne $b -and $r0.exitCode -eq 0 -and $r0.stdout -match 'hi') { Ok 'A2 run echo hi -> exitCode 0' } else { Bad "A2 run echo hi: $($b.text)" }
+    Exec-Alive 'A2'
+    # A3: exit 3
+    $b = Exec-Body 102 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","exit 3"]})'
+    $r0 = $b.body.results[0]
+    if ($null -ne $b -and $r0.exitCode -eq 3) { Ok 'A3 run exit 3 -> exitCode 3' } else { Bad "A3 run exit 3: $($b.text)" }
+    # A4: stdout vs stderr separation
+    $b = Exec-Body 103 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","echo o & echo e 1>&2"]})'
+    $r0 = $b.body.results[0]
+    if ($null -ne $b -and $r0.stdout -match 'o' -and $r0.stdout -notmatch 'e' -and $r0.stderr -match 'e' -and $r0.stderr -notmatch 'o') {
+        Ok 'A4 stdout/stderr separated'
+    } else { Bad "A4 stdout/stderr: $($b.text)" }
+    # A5: runAll 2 hosts parallel 2 -> input order, both ok
+    $b = Exec-Body 104 'psexec.runAll(["127.0.0.1","127.0.0.1"], {command:"cmd",args:["/c","echo A"],parallel:2})'
+    $rs = $b.body.results
+    if ($null -ne $b -and $rs.Count -eq 2 -and $rs[0].ok -eq $true -and $rs[1].ok -eq $true -and $rs[0].host -eq '127.0.0.1' -and $rs[1].host -eq '127.0.0.1') {
+        Ok 'A5 runatll 2 hosts in order'
+    } else { Bad "A5 runatll: $($b.text)" }
+    # A7: same host twice in one script (sweep once regression)
+    $b = Exec-Body 105 'const a=psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","echo one"]}); const b=psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","echo two"]}); ({a:a.ok,b:b.ok})'
+    if ($null -ne $b -and $b.body.return.a -eq $true -and $b.body.return.b -eq $true) { Ok 'A7 same host twice ok' } else { Bad "A7 same host twice: $($b.text)" }
+    Exec-Alive 'A7'
+}
+# A6: disallowed host mixed into runAll (separate server with --allow-host 127.0.0.1)
+Stop-Mcp $script:Proc
+$script:Proc = Start-Mcp -ExtraArgs @('--allow-host', '127.0.0.1')
+if ($NoExec -or -not $isAdmin) {
+    Skip 'A6 runAll with disallowed host (-NoExec or not elevated)'
+} else {
+    $b = Exec-Body 106 'psexec.runAll(["127.0.0.1","ANDROMEDA"], {command:"cmd",args:["/c","echo z"],parallel:2})'
+    $rs = $b.body.results
+    if ($null -ne $b -and $rs[0].ok -eq $true -and $rs[1].ok -eq $false -and $rs[1].error) { Ok 'A6 runatll disallowed host only that item' } else { Bad "A6 runatll disallowed: $($b.text)" }
+}
+Stop-Mcp $script:Proc
+$script:Proc = Start-Mcp
+
+# A8: console.log goes to logs, not stdout of the child
+$b = Exec-Body 107 'console.log("log-line-xyz"); "done"'
+if ($null -ne $b -and $b.body.logs.Count -eq 1 -and $b.body.logs[0] -eq 'log-line-xyz' -and $b.body.return -eq 'done') { Ok 'A8 console.log -> logs' } else { Bad "A8 console.log: $($b.text)" }
+# A8b: stdout purity - the raw response line for a logging+failing script is JSON only
+$reqP = '{"jsonrpc":"2.0","id":118,"method":"tools/call","params":{"name":"execute","arguments":{"script":"console.log(\"purity\"); throw new Error(\"e\")"}}}'
+Send-Line $script:Proc $reqP
+$tP = $script:Proc.StandardOutput.ReadLineAsync()
+if ($tP.Wait(10000)) {
+    $rawP = $tP.Result
+    $okP = $false
+    if ($rawP -and $rawP.TrimStart().StartsWith('{')) {
+        try { $null = $rawP | ConvertFrom-Json; $okP = $true } catch { $okP = $false }
+    }
+    if ($okP) { Ok 'A8b stdout JSON purity' } else { Bad "A8b stdout purity: $rawP" }
+} else { Bad 'A8b stdout purity: no response' }
+
+# A9: psexec.limits.timeMs matches execute.timeout_sec
+$b = Exec-Body 108 'psexec.limits.timeMs' 90000 7
+if ($null -ne $b -and $b.body.return -eq 7000) { Ok 'A9 limits.timeMs = timeout_sec*1000' } else { Bad "A9 limits.timeMs: $($b.text)" }
+# A10: unicode escape in code and round trip
+$b = Exec-Body 109 '"\u65e5\u672c\u8a9e"'
+if ($null -ne $b -and $b.body.return -eq [char]0x65E5 + [char]0x672C + [char]0x8A9E) { Ok 'A10 unicode round trip' } else { Bad "A10 unicode: $($b.text)" }
+
+Write-Host "=== MCP execute acceptance B (error shaping) ===" -ForegroundColor Cyan
+# B11: throw new Error('x')
+$b = Exec-Body 110 'throw new Error("x")'
+if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'error' -and $b.body.line -is [int] -and $b.body.column -is [int] -and ($b.body.stack -split "`n").Count -le 10) {
+    Ok "B11 error shape (line=$($b.body.line) col=$($b.body.column))"
+} else { Bad "B11 error shape: $($b.text)" }
+Check-HostPaths 'B11' $b.text
+# B12: syntax error
+$b = Exec-Body 111 "let a = 1;`nlet b = ;"
+if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'syntax' -and $b.body.line -eq 2 -and $b.body.caret -and $b.body.source_line -and $b.body.logs.Count -eq 0) {
+    $cp = $b.body.caret.IndexOf('^')
+    $ch = $b.body.source_line.Substring($cp, 1)
+    if ($ch -eq ';') { Ok "B12 syntax line 2 caret under ';'" } else { Bad "B12 caret char=[$ch] line=$($b.body.line) col=$($b.body.column)" }
+} else { Bad "B12 syntax: $($b.text)" }
+Check-HostPaths 'B12' $b.text
+# B13: throw 42
+$b = Exec-Body 112 'throw 42'
+if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'throw' -and $b.body.value -eq 42) { Ok 'B13 throw 42 -> value 42' } else { Bad "B13 throw 42: $($b.text)" }
+# B14: logs survive an error
+$b = Exec-Body 113 'console.log("before-err"); throw new Error("x")'
+if ($null -ne $b -and $b.isError -eq $true -and $b.body.logs.Count -eq 1 -and $b.body.logs[0] -eq 'before-err') { Ok 'B14 logs kept on error' } else { Bad "B14 logs kept: $($b.text)" }
+# B15: host paths in any error text
+$b = Exec-Body 114 'function f(){f()} f()'
+Check-HostPaths 'B15 stack' $b.text
+if ($null -ne $b -and $b.body.code -eq 'stack') { Ok 'B15 stack error' } else { Bad "B15 stack: $($b.text)" }
+Exec-Alive 'B'
+
+Write-Host "=== MCP execute acceptance C (limits, dedicated server) ===" -ForegroundColor Cyan
+Stop-Mcp $script:Proc
+$script:Proc = Start-Mcp -ExtraArgs @('--mcp-time-limit', '500', '--mcp-max-logs', '5', '--mcp-max-body', '64', '--mcp-max-code', '5000')
+# C16: timeout then recovery
+$b = Exec-Body 120 'while(true){}' 30000
+if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'timeout') { Ok 'C16 timeout' } else { Bad "C16 timeout: $($b.text)" }
+$b = Exec-Body 121 '1+1' 30000
+if ($null -ne $b -and $b.isError -ne $true -and $b.body.return -eq 2) { Ok 'C16 recovery after timeout' } else { Bad 'C16 recovery' }
+Exec-Alive 'C16'
+# C17: clamped run -> -14 and timeout_clamped true (needs SMB)
+if ($NoExec -or -not $isAdmin) {
+    Skip 'C17 clamp -14 (-NoExec or not elevated)'
+    Skip 'C18 deadline (-NoExec or not elevated)'
+} else {
+    $b = Exec-Body 122 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","ping","-n","20","127.0.0.1"],system:true,timeout_sec:60})' 60000 3
+    $x = $b.body.results[0]
+    if ($null -ne $b -and $x.exitCode -eq -14 -and $x.timeout_clamped -eq $true) { Ok "C17 clamp -> exit_code=-14 clamped=true (eff=$($x.timeout_effective_ms))" } else { Bad "C17 clamp: $($b.text)" }
+    Exec-Alive 'C17'
+    $b = Exec-Body 123 'psexec.runAll(["127.0.0.1","127.0.0.1"], {command:"cmd",args:["/c","ping","-n","20","127.0.0.1"],system:true,timeout_sec:60,parallel:1})' 60000 3
+    $rs = $b.body.results
+    if ($null -ne $b -and $rs.Count -eq 2 -and $rs[1].ok -eq $false -and $rs[1].error.code -eq 'timeout' -and $rs[1].error.reason -eq 'deadline') {
+        Ok 'C18 runatll deadline for remaining items'
+    } else { Bad "C18 runatll deadline: $($b.text)" }
+    Exec-Alive 'C18'
+}
+# C19: too_large boundary (5000 ok / 5001 rejected)
+$code5000 = '1' + (' ' * 4999)
+$b = Exec-Body 124 $code5000 30000
+if ($null -ne $b -and $b.isError -ne $true -and $b.body.return -eq 1) { Ok 'C19 5000 bytes ok' } else { Bad "C19 5000 bytes: $($b.text)" }
+$code5001 = '1' + (' ' * 5000)
+$b = Exec-Body 125 $code5001 30000
+if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'too_large') { Ok 'C19 5001 bytes -> too_large' } else { Bad "C19 5001 bytes: $($b.text)" }
+# C20: logs truncated/dropped
+$b = Exec-Body 126 'for(let i=0;i<20;i++) console.log("x"+i); 1' 30000
+if ($null -ne $b -and $b.body.logs_truncated -eq $true -and $b.body.logs_dropped -eq 15) { Ok 'C20 logs_truncated dropped=15' } else { Bad "C20 logs: $($b.text)" }
+# C21: huge result truncated at UTF-8 boundary
+$b = Exec-Body 127 '"a".repeat(1000)' 30000
+if ($null -ne $b -and $b.body.result_truncated -eq $true) {
+    $s = $b.body.return
+    $last = [int][char]$s[$s.Length - 1]
+    if ($last -ne 0xFFFD) { Ok 'C21 result_truncated (no U+FFFD)' } else { Bad 'C21 result_truncated broke UTF-8' }
+} else { Bad "C21 result: $($b.text)" }
+# C22: stack overflow keeps process alive
+$b = Exec-Body 128 'function f(){f()} f()' 30000
+if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'stack') { Ok 'C22 stack' } else { Bad "C22 stack: $($b.text)" }
+Exec-Alive 'C22'
+Stop-Mcp $script:Proc
+
+# Default server still works after group C (no contamination).
+$script:Proc = Start-Mcp
+$b = Exec-Body 129 '1+1'
+if ($null -ne $b -and $b.isError -ne $true -and $b.body.return -eq 2) { Ok 'default server alive after C' } else { Bad 'default server after C' }
+Stop-Mcp $script:Proc
+
 # --allow-host guard: a disallowed host is rejected before any SMB work (safe in -NoExec)
 Write-Host "=== MCP allow-host guard ===" -ForegroundColor Cyan
 $script:Proc = Start-Mcp -ExtraArgs @('--allow-host', 'other*')
