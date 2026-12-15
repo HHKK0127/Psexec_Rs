@@ -212,8 +212,8 @@ fn pid_alive(pid: u32) -> bool {
 /// サービス名ではなく `lpBinaryPathName` に `psexec_rs` を含むかで自ツールのものと
 /// 判定する（`-r` で名前を固定しても効く）。切り離しサービス（パスに `-detach`）は
 /// サービス自身が後始末するため対象外にする。親 PID が死んでいるものだけ削除する。
-pub fn sweep_orphans(host: Option<&str>) {
-    let Ok(scm) = Scm::connect(host) else { return };
+pub fn sweep_orphans(host: Option<&str>) -> std::result::Result<(), String> {
+    let scm = Scm::connect(host).map_err(|e| e.to_string())?;
 
     let mut buf = vec![0u8; 64 * 1024];
     let mut needed = 0u32;
@@ -261,4 +261,5 @@ pub fn sweep_orphans(host: Option<&str>) {
             break;
         }
     }
+    Ok(())
 }

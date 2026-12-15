@@ -75,6 +75,8 @@ psexec_rs \\host -s -i -d explorer.exe "shell:AppsFolder\Microsoft.WindowsNotepa
 [trace] stage=relay ms=51 total=722
 ```
 
+sweep（古い転送ファイルと孤児サービスの掃除）は `connect` 後にスレッドで開始され、`copy` / `scm` と並行します。trace では `stage=orphans-start` の後に `stage=copy`、その後に `stage=orphans-join ms=... sweep_ms=...` が出ます（join は `svc-create` の直前）。sweep が失敗しても実行は続き、`orphans-join` の行に `failed` が付きます。
+
 初回の実行だけ 20 秒以上かかることがあります。対象機の AV が転送した exe をスキャンするためで、2 回目以降は 1 秒未満になります。
 
 ## 出力の日本語が化けて見える

@@ -1095,6 +1095,22 @@ impl Trace {
         );
         self.prev = now;
     }
+
+    /// 並行実行している sweep の join を記録する。失敗しても実行は続ける。
+    fn mark_sweep(&mut self, stage: &str, sweep_ms: u128, failed: bool) {
+        if !self.enabled {
+            return;
+        }
+        let now = std::time::Instant::now();
+        eprintln!(
+            "[trace] stage={} ms={} sweep_ms={}{}",
+            stage,
+            now.duration_since(self.prev).as_millis(),
+            sweep_ms,
+            if failed { " failed" } else { "" }
+        );
+        self.prev = now;
+    }
 }
 
 fn run_host(
@@ -1146,12 +1162,27 @@ fn run_host(
     let session = share::open(host, opts.user.as_deref(), password)?;
     tr.mark("connect");
 
-    // 1 時間より古い転送ファイルを掃除する。これから配置する分を巻き込まないよう、
-    // コピーより前に実行する（コピーは元ファイルの mtime を引き継ぐため）。
+    // 1 時間より古い転送ファイルと孤児サービスの掃除は、コピー・SCM 接続と並行させる。
+    // これから配置する分を巻き込まないよう、掃除はコピー完了前に始める。
+    // join は svc-create の直前（名前空間を掃除し終えてからサービスを作る）。
+    let mut sweep_thread: Option<
+        std::thread::JoinHandle<std::result::Result<(), String>>,
+    > = None;
+    let mut sweep_started: Option<std::time::Instant> = None;
     if sweep {
-        sweep_old_files(host);
+        tr.mark("orphans-start");
+        let h = host.to_string();
+        sweep_started = Some(std::time::Instant::now());
+        sweep_thread = Some(std::thread::spawn(move || {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                sweep_old_files(&h);
+                scm::sweep_orphans(Some(&h))
+            })) {
+                Ok(r) => r,
+                Err(_) => Err("panic".to_string()),
+            }
+        }));
     }
-    tr.mark("sweep");
 
     if !settings.copy_files.is_empty() {
         let src = opts.copy_source.clone().unwrap_or_else(|| settings.app.clone());
@@ -1195,11 +1226,12 @@ fn run_host(
     let scm = Scm::connect(Some(host))?;
     tr.mark("scm");
 
-    // 死んだ親 PID を持つ自ツールの残骸を先に掃除する。
-    if sweep {
-        scm::sweep_orphans(Some(host));
+    // 並行 sweep の完了を待つ（svc-create の直前）。失敗は trace にだけ残して続行する。
+    if let Some(h) = sweep_thread.take() {
+        let failed = !matches!(h.join(), Ok(Ok(())));
+        let sweep_ms = sweep_started.map(|t| t.elapsed().as_millis()).unwrap_or(0);
+        tr.mark_sweep("orphans-join", sweep_ms, failed);
     }
-    tr.mark("orphans");
 
     // -i はサービスを LocalSystem で動かす必要がある（WTSQueryUserToken のため）。
     // -u は ADMIN$ 接続にだけ使う。

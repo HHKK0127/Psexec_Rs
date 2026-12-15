@@ -444,6 +444,39 @@ if ($NoExec -or -not $isAdmin) {
         if ($s.Length -eq 64 -and $s.Length % 4 -eq 0 -and $decLen -eq 48) { Ok "A21 raw maxBody rounded (len=$($s.Length) decoded=$decLen)" }
         else { Bad "A21 raw maxBody: len=$($s.Length) decoded=$decLen return=[$s]" }
     } else { Bad "A21 raw maxBody: $($b.text)" }
+    # A22: raw object return + maxBody 64 -> payload aligned from its start and decodable.
+    $b = Exec-Body 152 '({stdoutBase64: psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","for /l %i in (1,1,300) do @echo 0123456789"],encoding:"raw"}).stdoutBase64})' 90000
+    if ($null -ne $b -and $b.isError -ne $true -and $b.body.resultTruncated -eq $true) {
+        $s = [string]$b.body.return
+        $m = [regex]::Match($s, '"stdoutBase64":"([A-Za-z0-9+/=]*)')
+        $payload = if ($m.Success) { $m.Groups[1].Value } else { '' }
+        $decLen = -1
+        try { $decLen = [Convert]::FromBase64String($payload).Length } catch { $decLen = -1 }
+        if ($payload.Length -gt 0 -and $payload.Length % 4 -eq 0 -and $decLen -eq ($payload.Length / 4 * 3)) {
+            Ok "A22 raw object maxBody payload aligned (payload=$($payload.Length) decoded=$decLen)"
+        } else { Bad "A22 raw object maxBody: payload=$($payload.Length) decoded=$decLen return=[$s]" }
+    } else { Bad "A22 raw object maxBody: $($b.text)" }
+    # A23: trace shows sweep overlaps copy and orphans-join comes before svc-create (2 runs).
+    $traceOk = 0
+    for ($i = 1; $i -le 2; $i++) {
+        $to = Join-Path $env:TEMP ("psexec_trace_" + $i + ".out")
+        $te = Join-Path $env:TEMP ("psexec_trace_" + $i + ".err")
+        $env:PSEXEC_RS_TRACE = '1'
+        $p = Start-Process -FilePath $Exe -ArgumentList @('\\127.0.0.1','-t','30','cmd','/c','echo trace') -NoNewWindow -Wait -PassThru -RedirectStandardOutput $to -RedirectStandardError $te
+        $env:PSEXEC_RS_TRACE = $null
+        $tl = @(Get-Content $te -Encoding UTF8 -ea 0 | Where-Object { $_ -match '^\[trace\] stage=' })
+        $st = @($tl | ForEach-Object { if ($_ -match 'stage=([a-z0-9-]+)') { $Matches[1] } })
+        $iStart = [Array]::IndexOf($st, 'orphans-start')
+        $iCopy = [Array]::IndexOf($st, 'copy')
+        $iJoin = [Array]::IndexOf($st, 'orphans-join')
+        $iSvc = [Array]::IndexOf($st, 'svc-create')
+        $jl = @($tl | Where-Object { $_ -match 'stage=orphans-join' })
+        $swMs = 0
+        if ($jl.Count -ge 1 -and $jl[0] -match 'sweep_ms=(\d+)') { $swMs = [int]$Matches[1] }
+        if ($p.ExitCode -eq 0 -and $iStart -ge 0 -and $iCopy -gt $iStart -and $iJoin -gt $iCopy -and $iSvc -gt $iJoin -and $swMs -gt 0) { $traceOk++ }
+        Remove-Item $to,$te -Force -ea 0
+    }
+    if ($traceOk -eq 2) { Ok 'A23 sweep overlaps copy, join before svc-create (2 runs)' } else { Bad "A23 trace overlap: $traceOk/2" }
 }
 # A6: disallowed host mixed into runAll (separate server with --allow-host 127.0.0.1)
 Stop-Mcp $script:Proc

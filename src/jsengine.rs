@@ -544,17 +544,50 @@ fn cap_value(value: Value, max_body: usize, raw: bool) -> (Value, bool) {
             }
         }
     }
-    let mut end = max_body;
     if raw {
-        while end > 0 && (!s.is_char_boundary(end) || end % 4 != 0) {
-            end -= 1;
-        }
-    } else {
-        while end > 0 && !s.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = raw_cut_aligned(&s, max_body);
+        return (Value::String(s[..end].to_string()), true);
+    }
+    let mut end = max_body;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
     }
     (Value::String(s[..end].to_string()), true)
+}
+
+/// `raw` のオブジェクト等を切り詰める位置を返す。
+///
+/// `stdoutBase64` / `stderrBase64` の payload 開始位置からの相対長が 4 の倍数に
+/// なるよう丸める（`{"stdoutBase64":"` は 17 文字なので、全体の長さだけを 4 の
+/// 倍数にしても payload は 3 mod 4 にずれる）。空の payload は切り詰め対象外。
+/// 直前にシリアライズした文字列から固定のキー表記で位置を探す。
+fn raw_cut_aligned(s: &str, max_body: usize) -> usize {
+    let mut end = max_body;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let markers = ["\"stdoutBase64\":\"", "\"stderrBase64\":\""];
+    let mut payload_start: Option<usize> = None;
+    for m in markers {
+        let mut from = 0usize;
+        while let Some(i) = s[from..].find(m) {
+            let start = from + i + m.len();
+            if start <= end {
+                payload_start = Some(payload_start.map_or(start, |b| b.max(start)));
+            }
+            from += i + m.len();
+        }
+    }
+    if let Some(ps) = payload_start {
+        // このフィールドの payload 終端（閉じ引用符）まで探す。閉じ引用符より後ろで
+        // 切っている場合は、このフィールドは完全に含まれるので丸め不要。
+        let payload_len = s[ps..].find('"').unwrap_or(s.len() - ps);
+        if end <= ps + payload_len {
+            let rel = end - ps;
+            end = ps + rel - (rel % 4);
+        }
+    }
+    end
 }
 
 /// `console.log/warn/error` を `logs` に溜める。子の出力（`psexec.run` の stdout）とは混ぜない。
@@ -1386,17 +1419,30 @@ mod tests {
     }
 
     #[test]
-    fn raw_body_truncation_rounds_to_multiple_of_four() {
-        // raw の結果オブジェクト: JSON 文字列の切り詰め位置が 4 の倍数になる。
-        let big = serde_json::json!({"ok": true, "stdout": null, "stdoutBase64": "A".repeat(1000)});
-        let (v, trunc) = cap_value(big, 101, true);
+    fn raw_body_truncation_aligns_payload_offset() {
+        // オブジェクトの payload は `{"stdoutBase64":"`（17 文字）の後ろ。
+        // 全体を 4 の倍数で切ると payload が 3 mod 4 にずれるので、相対で丸める。
+        let b64 = "QUJD".repeat(100); // 400 文字
+        let (v, trunc) = cap_value(serde_json::json!({"stdoutBase64": b64}), 64, true);
         assert!(trunc);
         let s = v.as_str().expect("string");
-        assert_eq!(s.len() % 4, 0, "len={}", s.len());
-        assert!(s.len() <= 101);
+        let payload = s.strip_prefix("{\"stdoutBase64\":\"").expect("prefix");
+        assert_eq!(payload.len(), 44, "payload aligned from its start");
+        assert_eq!(payload.len() % 4, 0);
+        assert_eq!(s.len(), 61);
+
+        // 2 フィールドあっても、切り詰め位置を含むフィールドの payload が 4 の倍数。
+        let (v, trunc) = cap_value(
+            serde_json::json!({"stdoutBase64": b64, "stderrBase64": "Zm9v".repeat(100)}),
+            64,
+            true,
+        );
+        assert!(trunc);
+        let s = v.as_str().expect("string");
+        let payload = s.strip_prefix("{\"stderrBase64\":\"").expect("stderr prefix");
+        assert_eq!(payload.len() % 4, 0);
 
         // return が base64 文字列そのものなら、引用符を含めず 4 の倍数文字を返す（復号可能）。
-        let b64 = "QUJD".repeat(100); // 400 文字
         let (v, trunc) = cap_value(Value::String(b64), 64, true);
         assert!(trunc);
         let s = v.as_str().expect("string");

@@ -180,7 +180,7 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 - `psexec.runAll` の `opts` も同じ規則です（各要素に適用。`A16`）。`psexec.hosts` に `encoding` はありません。渡すと `TypeError`（`code: "type"`）で拒否します（`A20`）。
 - `raw` + `runAll` で結果配列をそのまま `return` すると、`results[]` と `return`（`maxBody` の枠）の両方に base64 が載って倍になります。`return` には `.length` など小さな値を返してください。
 - `raw` と実行エラー: 子プロセスが時間切れ（`exitCode: -10` / `-14`）しても、そこまでの出力が `stdoutBase64` / `stderrBase64` に残ります（`A19`）。`execute` 自体が `timeout` / `oom` で失敗しても、それまでに集めた `results[]` はエラー JSON に含まれます（`A17` / `A18`）。
-- `maxBody` と `raw`: `resultTruncated: true` のとき、`raw` 使用時は切り詰め位置を 4 の倍数に丸めます。`return` が base64 文字列そのものなら、引用符を含めず 4 の倍数文字の復号可能な base64 を返します（`A21`）。`raw` を使わないスクリプトの切り詰めは従来どおりです。
+- `maxBody` と `raw`: `resultTruncated: true` のとき、`return` は**壊れた JSON 文字列**（パース不可）になります。`raw` 使用時は base64 の payload 開始位置（`"stdoutBase64":"` / `"stderrBase64":"` の直後）からの相対長が 4 の倍数になるよう丸めます。オブジェクトの `return` から `stdoutBase64` を正規表現で抜いた場合も、抜いた長さは 4 の倍数で復号できます（`A22`）。`return` が base64 文字列そのものなら、引用符を含めず 4 の倍数文字の復号可能な base64 を返します（`A21`）。`raw` を使わないスクリプトの切り詰めは従来どおりです。
 
 ### `psexec.runAll(hosts, opts)`
 
@@ -253,7 +253,7 @@ maxLogsTotal / maxBody / maxCode / maxResponse
 | `elapsedMs` | 実行に要したミリ秒 |
 | `resultTruncated` | `return` の JSON が `max_body` を超えて切り詰められたら `true`（`C21`） |
 
-`resultTruncated` が `true` のとき `return` は文字列になり、UTF-8 の文字境界で切られます（壊れた文字 U+FFFD は入りません。`C21`）。
+`resultTruncated` が `true` のとき `return` は文字列になり、UTF-8 の文字境界で切られます（壊れた文字 U+FFFD は入りません。`C21`）。**切り詰められた `return` は JSON として壊れており、そのままではパースできません。** `raw` の `stdoutBase64` / `stderrBase64` を取り出す場合は正規表現（例: `"stdoutBase64":"([A-Za-z0-9+/=]*)`）で抜いてください。オブジェクト側の切り詰めは payload 開始位置からの相対で 4 の倍数に丸めるため、抜いた base64 の長さは 4 の倍数になり `FromBase64String` で復号できます（`A22`）。
 
 ### `psexec_run` の結果
 
@@ -386,9 +386,9 @@ powershell -File tests\mcp.ps1
 powershell -File tests\mcp.ps1 -NoExec
 ```
 
-- `-NoExec` は **SMB を実行するケースを skip** します: `psexec_run exit_code=0`、`A2`〜`A7`、`A2e`、`A11`〜`A14`、`A16`、`C17`、`C18`、および非昇格の `psexec_run` メッセージ。
+- `-NoExec` は **SMB を実行するケースを skip** します: `psexec_run exit_code=0`、`A2`〜`A7`、`A2e`、`A11`〜`A14`、`A16`〜`A19`、`A21`〜`A23`、`C17`、`C18`、および非昇格の `psexec_run` メッセージ。
 - 非管理者で実行した場合も SMB ケースは skip され（失敗にはなりません）、`execute` は非昇格のため skip されます。CI は `-NoExec` で実行します。
-- 実測: フル **pass 80** / `-NoExec` **pass 49**（`ALL OK`）。
+- 実測: フル **pass 82** / `-NoExec` **pass 49**（`ALL OK`）。
 - 各 stdout 行は `ConvertFrom-Json` を通します。非 JSON は即 FAIL（stdout 汚染の検出。`A8b` は `console.log` + 例外時の生応答行が JSON であることを確認）。
 
 ### ケース ID 対応表
@@ -422,6 +422,8 @@ powershell -File tests\mcp.ps1 -NoExec
 | `A19` | `raw` + 子のタイムアウト（`exitCode: -10`）→ 部分的バイトが `stdoutBase64` に残る |
 | `A20` | `psexec.hosts({encoding: "cp932"})` → `code: "type"` |
 | `A21` | `raw` + `--mcp-max-body 64` → `resultTruncated: true`、`return` は 64 文字（4 の倍数）で base64 復号可能（48 バイト） |
+| `A22` | `raw` のオブジェクト `return` + `--mcp-max-body 64` → 壊れた JSON から正規表現で抜いた `stdoutBase64` が 4 の倍数（44 文字）で復号成功 |
+| `A23` | 2 回連続実行の trace で `orphans-start` < `copy` < `orphans-join` < `svc-create`、`sweep_ms > 0` |
 | `B11` | `throw new Error` → `code: "error"`、`line`/`column` が整数、`stack` 10 行以下、ホストパスなし |
 | `B12` | 構文エラー → 2 行目、`caret` が `;` の下、`logs` 空、ホストパスなし |
 | `B13` | `throw 42` → `code: "throw"`、`value: 42` |

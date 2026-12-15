@@ -2,6 +2,21 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.4.3] - 2026-12-16
+
+### 修正
+
+- `raw` の `maxBody` 切り詰めを payload 開始位置からの相対で 4 の倍数に整列した。
+  オブジェクトの `return` でも、正規表現で抜いた `stdoutBase64` / `stderrBase64` の長さが
+  4 の倍数になり、base64 として復号できる（`A22`）
+
+### 変更
+
+- sweep（古い転送ファイルと孤児サービスの掃除）を `connect` 後にスレッドで開始し、
+  `copy` / `scm` と並行させるようにした。`svc-create` の直前に join する。
+  trace に `stage=orphans-start` / `stage=orphans-join`（`sweep_ms` 付き）を出し、
+  失敗時は `failed` を付けて続行する（`A23`）
+
 ## [0.4.2] - 2026-12-15
 
 ### 追加
