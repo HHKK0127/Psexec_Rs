@@ -184,6 +184,7 @@ if (-not $isAdmin) {
             } else {
                 Bad "psexec.hosts unexpected: $($hr.result.content[0].text)"
             }
+            if ($hr.result.content[0].text -notmatch ('"enum' + '_error"')) { Ok 'psexec.hosts keys camelCase' } else { Bad 'psexec.hosts snake_case key' }
         }
     }
 }
@@ -192,7 +193,7 @@ Stop-Mcp $script:Proc
 # execute limits: a server with small limits. Every case must keep the process alive.
 Write-Host "=== MCP execute limits ===" -ForegroundColor Cyan
 $script:Proc = Start-Mcp -ExtraArgs @(
-    '--mcp-time-limit', '500', '--mcp-mem-limit', '8388608', '--mcp-stack-size', '262144',
+    '--mcp-js-time-limit', '500', '--mcp-mem-limit', '8388608', '--mcp-stack-size', '262144',
     '--mcp-max-code', '4096', '--mcp-max-body', '64', '--mcp-max-logs', '5', '--mcp-max-log-bytes', '100'
 )
 function Exec-Call([string]$label, [string]$script, [int]$id) {
@@ -285,6 +286,15 @@ $script:Proc = Start-Mcp
 $b = Exec-Body 100 '1+1'
 if ($null -ne $b -and $b.isError -ne $true -and $b.body.return -eq 2) { Ok 'A1 1+1 -> return 2' } else { Bad 'A1 1+1' }
 Exec-Alive 'A1'
+# A1b: default JS budget is 30s, so an infinite loop must not wait for the 6-minute total.
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$b = Exec-Body 131 'while(true){}' 45000
+$sw.Stop()
+$sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'timeout' -and $sec -lt 35) {
+    Ok "A1b default while(true) -> timeout in ${sec}s"
+} else { Bad "A1b default while(true): $sec s, $($b.text)" }
+Exec-Alive 'A1b'
 if ($NoExec -or -not $isAdmin) {
     Skip 'A2..A7 SMB cases (-NoExec or not elevated)'
 } else {
@@ -300,6 +310,30 @@ if ($NoExec -or -not $isAdmin) {
         Ok "A2b default run not clamped (eff=$($r0.timeoutEffectiveMs)ms)"
     } else { Bad "A2b default run: $($b.text)" }
     Exec-Alive 'A2b'
+    # A2c: a slow host call is NOT cut by the JS budget (1s) when the total allows it.
+    Stop-Mcp $script:Proc
+    $script:Proc = Start-Mcp -ExtraArgs @('--mcp-js-time-limit', '1000', '--mcp-time-limit', '100000')
+    $b = Exec-Body 132 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","ping","-n","4","127.0.0.1"],timeout_sec:90})'
+    $r0 = $b.body.results[0]
+    if ($null -ne $b -and $b.isError -ne $true -and $r0.exitCode -eq 0 -and $r0.timeoutClamped -eq $false -and $r0.timeoutEffectiveMs -eq 90000) {
+        Ok 'A2c slow host call not clamped by the 1s JS budget'
+    } else { Bad "A2c JS budget leaked into host call: $($b.text)" }
+    Exec-Alive 'A2c'
+    Stop-Mcp $script:Proc
+    $script:Proc = Start-Mcp
+    # A2d: response budget replaces huge stdout in results[] but keeps the JSON valid.
+    Stop-Mcp $script:Proc
+    $script:Proc = Start-Mcp -ExtraArgs @('--mcp-max-response', '65536')
+    $b = Exec-Body 133 'psexec.runAll(["127.0.0.1","127.0.0.1","127.0.0.1"], {command:"cmd",args:["/c","for /l %i in (1,1,3000) do @echo 0123456789"],parallel:3}).length'
+    if ($null -ne $b -and $b.isError -ne $true -and $b.body.return -eq 3) {
+        $tr = @($b.body.results | Where-Object { $_.stdoutTruncated -eq $true })
+        if ($tr.Count -ge 1 -and $tr[0].stdout -eq '[... truncated: response budget]') {
+            Ok "A2d response budget (truncated=$($tr.Count)/3, len=$($b.text.Length))"
+        } else { Bad "A2d response budget flags: $($b.text)" }
+    } else { Bad "A2d response cap: $($b.text)" }
+    Exec-Alive 'A2d'
+    Stop-Mcp $script:Proc
+    $script:Proc = Start-Mcp
     # A3: exit 3
     $b = Exec-Body 102 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","exit 3"]})'
     $r0 = $b.body.results[0]
@@ -350,9 +384,9 @@ if ($tP.Wait(10000)) {
     if ($okP) { Ok 'A8b stdout JSON purity' } else { Bad "A8b stdout purity: $rawP" }
 } else { Bad 'A8b stdout purity: no response' }
 
-# A9: psexec.limits.timeMs matches execute.timeout_sec
-$b = Exec-Body 108 'psexec.limits.timeMs' 90000 7
-if ($null -ne $b -and $b.body.return -eq 7000) { Ok 'A9 limits.timeMs = timeout_sec*1000' } else { Bad "A9 limits.timeMs: $($b.text)" }
+# A9: psexec.limits exposes both budgets. execute.timeout_sec overrides the total only.
+$b = Exec-Body 108 'psexec.limits.jsTimeMs + ":" + psexec.limits.totalTimeMs' 90000 7
+if ($null -ne $b -and $b.body.return -eq '30000:7000') { Ok 'A9 limits jsTimeMs=30000 totalTimeMs=7000' } else { Bad "A9 limits: $($b.text)" }
 # A10: unicode escape in code and round trip
 $b = Exec-Body 109 '"\u65e5\u672c\u8a9e"'
 if ($null -ne $b -and $b.body.return -eq [char]0x65E5 + [char]0x672C + [char]0x8A9E) { Ok 'A10 unicode round trip' } else { Bad "A10 unicode: $($b.text)" }
@@ -366,10 +400,11 @@ if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'error' -and $b
 Check-HostPaths 'B11' $b.text
 # B12: syntax error
 $b = Exec-Body 111 "let a = 1;`nlet b = ;"
-if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'syntax' -and $b.body.line -eq 2 -and $b.body.caret -and $b.body.source_line -and $b.body.logs.Count -eq 0) {
+if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'syntax' -and $b.body.line -eq 2 -and $b.body.caret -and $b.body.sourceLine -and $b.body.logs.Count -eq 0) {
     $cp = $b.body.caret.IndexOf('^')
-    $ch = $b.body.source_line.Substring($cp, 1)
+    $ch = $b.body.sourceLine.Substring($cp, 1)
     if ($ch -eq ';') { Ok "B12 syntax line 2 caret under ';'" } else { Bad "B12 caret char=[$ch] line=$($b.body.line) col=$($b.body.column)" }
+    if ($b.text -notmatch ('"source' + '_line"') -and $b.text -notmatch ('"enum' + '_error"')) { Ok 'B12 keys camelCase' } else { Bad 'B12 snake_case key remains' }
 } else { Bad "B12 syntax: $($b.text)" }
 Check-HostPaths 'B12' $b.text
 # B13: throw 42
@@ -386,7 +421,7 @@ Exec-Alive 'B'
 
 Write-Host "=== MCP execute acceptance C (limits, dedicated server) ===" -ForegroundColor Cyan
 Stop-Mcp $script:Proc
-$script:Proc = Start-Mcp -ExtraArgs @('--mcp-time-limit', '500', '--mcp-max-logs', '5', '--mcp-max-body', '64', '--mcp-max-code', '5000')
+$script:Proc = Start-Mcp -ExtraArgs @('--mcp-js-time-limit', '500', '--mcp-max-logs', '5', '--mcp-max-body', '64', '--mcp-max-code', '5000')
 # C16: timeout then recovery
 $b = Exec-Body 120 'while(true){}' 30000
 if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'timeout') { Ok 'C16 timeout' } else { Bad "C16 timeout: $($b.text)" }

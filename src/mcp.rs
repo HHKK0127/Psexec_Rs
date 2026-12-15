@@ -112,7 +112,8 @@ fn parse_limits(args: &[String]) -> Result<crate::jsengine::Limits, String> {
                 .parse()
                 .map_err(|_| format!("{}: invalid number: {}", a, v))?;
             match a {
-                "--mcp-time-limit" => l.time_ms = n,
+                "--mcp-js-time-limit" => l.js_time_ms = n,
+                "--mcp-time-limit" => l.total_time_ms = n,
                 "--mcp-mem-limit" => l.memory_bytes = n as usize,
                 "--mcp-stack-size" => l.stack_bytes = n as usize,
                 "--mcp-max-logs" => l.max_logs = n as usize,
@@ -120,6 +121,7 @@ fn parse_limits(args: &[String]) -> Result<crate::jsengine::Limits, String> {
                 "--mcp-max-logs-total" => l.max_logs_total = n as usize,
                 "--mcp-max-body" => l.max_body = n as usize,
                 "--mcp-max-code" => l.max_code = n as usize,
+                "--mcp-max-response" => l.max_response = n as usize,
                 other => return Err(format!("unknown option: {}", other)),
             }
             i += 2;
@@ -240,7 +242,7 @@ fn tool_defs() -> Value {
                 "type": "object",
                 "properties": {
                     "script": {"type": "string", "description": "JavaScript source"},
-                    "timeout_sec": {"type": "number", "description": "Script wall-clock limit, default 600, max 3600"}
+                    "timeout_sec": {"type": "number", "description": "Total script wall-clock limit (overrides --mcp-time-limit), default 600, max 3600"}
                 },
                 "required": ["script"]
             }
@@ -288,10 +290,11 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
         return ok(id, tool_err_text(ELEVATION_MSG));
     }
 
-    // 時間上限: `execute.timeout_sec` があればそれ（1〜3600 秒）、無ければ `--mcp-time-limit`。
+    // 時間上限: `execute.timeout_sec` があれば**全体予算**をそれ（1〜3600 秒）に上書きする。
+    // JS 予算は `--mcp-js-time-limit`（既定 30 秒）のまま。2 本は別物。
     let mut limits = ctx.limits;
     if let Some(sec) = args.get("timeout_sec").and_then(|v| v.as_u64()) {
-        limits.time_ms = sec.clamp(1, 3600) * 1000;
+        limits.total_time_ms = sec.clamp(1, 3600) * 1000;
     }
 
     let api = std::sync::Arc::new(McpApi {
@@ -305,11 +308,14 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
         Ok(o) => {
             // ロックは push/clone の短い区間だけ。JS スレッドが panic してポイズンしても
             // 中身は読めるので `into_inner` で受ける（結果を落とさない）。
-            let results = api
+            let mut results = api
                 .results
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
+            // レスポンス総量の上限。`results[]` の累積が超えたら stdout/stderr を
+            // 置換して JSON は壊さない（クライアントのパースを守る）。
+            cap_response(&mut results, limits.max_response);
             let body = json!({
                 "return": o.value,
                 "logs": o.logs,
@@ -325,8 +331,7 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
         }
         Err(e) => {
             // 失敗は構造化 JSON（`code` / `name` / `message` / `line` / `column` /
-            // `stack` / `source_line` / `caret` / `value` / `logs`）。プロセスは生き残る。
-            // JSON のキーは camelCase（`source_line` と `enum_error` は既存の契約名）。
+            // `stack` / `sourceLine` / `caret` / `value` / `logs`）。プロセスは生き残る。
             let body = crate::jsengine::error_json(&e);
             ok(
                 id,
@@ -338,6 +343,48 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
         }
     }
 }
+
+/// レスポンス総量（`results[]` の累積）の上限。超えた結果は `stdout` / `stderr` を
+/// 置換し、`stdoutTruncated` / `stderrTruncated` を立てる。JSON の構造は変えない。
+///
+/// `max == 0` は無制限。1 件目が単体で上限を超える場合も、その 1 件を置換して先へ進む
+/// （本文の全体は `maxBody` と `maxLogs*` が別に押さえる）。
+const RESPONSE_BUDGET_MARKER: &str = "[... truncated: response budget]";
+
+fn cap_response(results: &mut [Value], max: usize) {
+    if max == 0 {
+        return;
+    }
+    let mut used = 0usize;
+    for r in results.iter_mut() {
+        let size = serde_json::to_string(r).map(|s| s.len()).unwrap_or(0);
+        if used.saturating_add(size) <= max {
+            used += size;
+            continue;
+        }
+        if let Some(obj) = r.as_object_mut() {
+            let out_len = obj.get("stdout").and_then(|v| v.as_str()).map(str::len).unwrap_or(0);
+            let err_len = obj.get("stderr").and_then(|v| v.as_str()).map(str::len).unwrap_or(0);
+            if out_len > 0 {
+                obj.insert(
+                    "stdout".to_string(),
+                    Value::String(RESPONSE_BUDGET_MARKER.to_string()),
+                );
+            }
+            if err_len > 0 {
+                obj.insert(
+                    "stderr".to_string(),
+                    Value::String(RESPONSE_BUDGET_MARKER.to_string()),
+                );
+            }
+            obj.insert("stdoutTruncated".to_string(), Value::Bool(true));
+            obj.insert("stderrTruncated".to_string(), Value::Bool(true));
+            let new_size = serde_json::to_string(r).map(|s| s.len()).unwrap_or(0);
+            used = used.saturating_add(new_size);
+        }
+    }
+}
+
 
 /// `execute` の中の `psexec.*` の実体。`psexec.run` の結果を `results` に溜める。
 struct McpApi {
@@ -363,7 +410,10 @@ impl crate::jsengine::PsexecApi for McpApi {
     fn run(&self, opts: &Value, dl: &crate::jsengine::Deadline) -> Value {
         let host = opts.get("host").and_then(|v| v.as_str()).unwrap_or("");
         let sweep = self.need_sweep(host);
+        // ホスト呼び出し中は JS 予算を止める（戻ったら 30 秒から張り直す）。
+        dl.pause_js();
         let r = run_json(opts, &self.allow, sweep, Some(dl));
+        dl.resume_js();
         self.results
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -380,6 +430,8 @@ impl crate::jsengine::PsexecApi for McpApi {
         // 掃除の有無は逐次で決める（1 ホスト 1 回）。
         let jobs: Vec<(String, bool)> =
             hosts.iter().map(|h| (h.clone(), self.need_sweep(h))).collect();
+        // 全ホストの実行中は JS を止め、終わったら 30 秒から。
+        dl.pause_js();
         let results = if parallel > 1 && jobs.len() > 1 {
             run_jobs_parallel(&self.allow, &jobs, opts, parallel, dl)
         } else {
@@ -387,6 +439,7 @@ impl crate::jsengine::PsexecApi for McpApi {
                 .map(|(h, sweep)| run_json(&with_host(opts, h), &self.allow, *sweep, Some(dl)))
                 .collect()
         };
+        dl.resume_js();
         {
             let mut v = self.results.lock().unwrap_or_else(|e| e.into_inner());
             for r in &results {
@@ -397,7 +450,10 @@ impl crate::jsengine::PsexecApi for McpApi {
     }
 
     fn hosts(&self, opts: &Value, dl: &crate::jsengine::Deadline) -> Result<Value, Value> {
-        hosts_json(opts, &self.hosts_cache, Some(dl))
+        dl.pause_js();
+        let r = hosts_json(opts, &self.hosts_cache, Some(dl));
+        dl.resume_js();
+        r
     }
 }
 
@@ -411,7 +467,7 @@ fn with_host(opts: &Value, host: &str) -> Value {
 }
 
 /// `psexec.hosts` の実体。列挙は許可リストで絞らない（絞り込みは `runAll` の責務）。
-/// 成功時は `{hosts, total, truncated, partial, enum_error}`、失敗時は throw する値。
+/// 成功時は `{hosts, total, truncated, partial, enumError}`、失敗時は throw する値。
 fn hosts_json(
     opts: &Value,
     cache: &std::sync::Mutex<Option<crate::client::HostEnum>>,
@@ -473,7 +529,7 @@ fn enumerate_with_timeout(
     }
 }
 
-/// 列挙エラーの形（`enum_error` と throw の両方で使う）。
+/// 列挙エラーの形（`enumError` と throw の両方で使う）。
 fn enum_error_json(e: &crate::client::HostEnumError) -> Value {
     match e {
         crate::client::HostEnumError::Win32 {
@@ -487,7 +543,7 @@ fn enum_error_json(e: &crate::client::HostEnumError) -> Value {
     }
 }
 
-/// `HostEnumError` を throw する値へ。DC 不達は `win32` コードと `enum_error` を保つ。
+/// `HostEnumError` を throw する値へ。DC 不達は `win32` コードと `enumError` を保つ。
 fn map_enum_error(e: &crate::client::HostEnumError) -> Value {
     match e {
         crate::client::HostEnumError::NotJoined(m) => json!({"code": "args", "message": m}),
@@ -500,7 +556,7 @@ fn map_enum_error(e: &crate::client::HostEnumError) -> Value {
             "win32": code,
             "context": context,
             "message": format!("{}: {}", context, message),
-            "enum_error": enum_error_json(e),
+            "enumError": enum_error_json(e),
         }),
     }
 }
@@ -543,7 +599,7 @@ fn normalize_hosts_js(list: &[String]) -> Vec<String> {
     out
 }
 
-/// 戻り値 `{hosts, total, truncated, partial, enum_error}` を作る。
+/// 戻り値 `{hosts, total, truncated, partial, enumError}` を作る。
 /// `total` は切り捨て前の件数。`partial` は列挙自体が途中で失敗したときだけ true。
 fn hosts_result(e: &crate::client::HostEnum, limit: usize) -> Value {
     let total = e.hosts.len();
@@ -557,7 +613,7 @@ fn hosts_result(e: &crate::client::HostEnum, limit: usize) -> Value {
         "total": total,
         "truncated": truncated,
         "partial": e.partial.is_some(),
-        "enum_error": e.partial.as_ref().map(enum_error_json),
+        "enumError": e.partial.as_ref().map(enum_error_json),
     })
 }
 
@@ -672,7 +728,9 @@ fn run_json(
             "durationMs": r.duration_ms,
             "ok": r.exit_code == 0,
             "timeoutClamped": clamped,
-            "timeoutEffectiveMs": effective_ms
+            "timeoutEffectiveMs": effective_ms,
+            "stdoutTruncated": r.stdout_truncated,
+            "stderrTruncated": r.stderr_truncated
             })
         }
         Err(e) => json!({
@@ -1434,7 +1492,7 @@ mod temp_password_tests {
         assert_eq!(v["total"], json!(5), "total is the count before truncation");
         assert_eq!(v["truncated"], json!(true));
         assert_eq!(v["partial"], json!(false), "limit truncation is not partial");
-        assert_eq!(v["enum_error"], json!(null));
+        assert_eq!(v["enumError"], json!(null));
         // limit 0 は無制限
         let v0 = hosts_result(&e, 0);
         assert_eq!(v0["hosts"].as_array().unwrap().len(), 5);
@@ -1456,8 +1514,8 @@ mod temp_password_tests {
         let v = hosts_result(&e, 0);
         assert_eq!(v["partial"], json!(true));
         assert_eq!(v["truncated"], json!(false));
-        assert_eq!(v["enum_error"]["context"], json!("NetQueryDisplayInformation"));
-        assert_eq!(v["enum_error"]["win32"], json!(1234));
+        assert_eq!(v["enumError"]["context"], json!("NetQueryDisplayInformation"));
+        assert_eq!(v["enumError"]["win32"], json!(1234));
     }
 
     #[test]

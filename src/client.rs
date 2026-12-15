@@ -27,6 +27,9 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 struct Capture {
     out: Vec<u8>,
     err: Vec<u8>,
+    /// 出力上限（`CAPTURE_LIMIT`）で読み捨てが発生したか。
+    out_truncated: bool,
+    err_truncated: bool,
 }
 
 /// ストリームあたりの取り込み上限。超えたら読み捨てて末尾に注記を付ける。
@@ -278,6 +281,10 @@ pub(crate) struct HostRun {
     pub stdout: String,
     pub stderr: String,
     pub duration_ms: u128,
+    /// stdout が `CAPTURE_LIMIT` を超えて切り捨てられたか。
+    pub stdout_truncated: bool,
+    /// stderr が `CAPTURE_LIMIT` を超えて切り捨てられたか。
+    pub stderr_truncated: bool,
 }
 
 pub(crate) fn run_host_captured(opts: &RunOptions, host: &str, sweep: bool) -> Result<HostRun> {
@@ -324,6 +331,8 @@ pub(crate) fn run_host_captured(opts: &RunOptions, host: &str, sweep: bool) -> R
         stdout: String::from_utf8_lossy(&cap.out).into_owned(),
         stderr: String::from_utf8_lossy(&cap.err).into_owned(),
         duration_ms: start.elapsed().as_millis(),
+        stdout_truncated: cap.out_truncated,
+        stderr_truncated: cap.err_truncated,
     })
 }
 
@@ -849,7 +858,7 @@ fn relay(
         None
     };
     // capture 中はコンソールへ書かず、変換結果を溜めて返す（ホスト間で混ぜない）。
-    let t_out = std::thread::spawn(move || -> Vec<u8> {
+    let t_out = std::thread::spawn(move || -> (Vec<u8>, bool) {
         let stdout = stdout_v as HANDLE;
         let out_h = out_h as HANDLE;
         let mut buf = [0u8; 8192];
@@ -886,9 +895,9 @@ fn relay(
         if capture {
             capture_finish(&mut captured, dropped);
         }
-        captured
+        (captured, full || dropped > 0)
     });
-    let t_err = std::thread::spawn(move || -> Vec<u8> {
+    let t_err = std::thread::spawn(move || -> (Vec<u8>, bool) {
         let stderr = stderr_v as HANDLE;
         let err_h = err_h as HANDLE;
         let mut buf = [0u8; 8192];
@@ -925,7 +934,7 @@ fn relay(
         if capture {
             capture_finish(&mut captured, dropped);
         }
-        captured
+        (captured, full || dropped > 0)
     });
 
     let mut ctrl_err: Vec<u8> = Vec::new();
@@ -989,9 +998,14 @@ fn relay(
     }
     // stdin 中継はコンソール入力待ちでブロックし得るため join しない（プロセス終了で消える）。
     drop(t_in);
-    let out_buf = t_out.join().unwrap_or_default();
-    let err_buf = t_err.join().unwrap_or_default();
-    let mut cap = Capture { out: out_buf, err: err_buf };
+    let (out_buf, out_truncated) = t_out.join().unwrap_or_default();
+    let (err_buf, err_truncated) = t_err.join().unwrap_or_default();
+    let mut cap = Capture {
+        out: out_buf,
+        err: err_buf,
+        out_truncated,
+        err_truncated,
+    };
     if !ctrl_err.is_empty() {
         ctrl_err.extend_from_slice(&cap.err);
         cap.err = ctrl_err;

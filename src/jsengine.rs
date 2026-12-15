@@ -23,45 +23,87 @@ use serde_json::Value;
 /// 十分大きく取り、ホスト側のスタックで先に落ちないようにする。
 const THREAD_STACK: usize = 8 * 1024 * 1024;
 
-/// スクリプト全体の締切。割り込みハンドラとホスト呼び出し（`run` / `hosts` / `runAll`）で
-/// 同じ値を見る。`u64::MAX` は「未設定（無制限）」。
+/// 2 本の予算を管理する。
+///
+/// - **JS 予算**（`--mcp-js-time-limit`）: 割り込みハンドラが JS 実行中だけ見る。
+///   ホスト呼び出し（`psexec.run` 等）の前後で 30 秒から張り直す。
+/// - **全体予算**（`--mcp-time-limit`）: スクリプト開始からの総時間。ホスト呼び出しの
+///   `timeout_sec` のクランプと「もう始めない」判定に使う。減り続ける。
+///
+/// `u64::MAX` は「未設定（無制限）」。`total_start` は `Instant` のコピーで全クローンが
+/// 同じ時点を指すため、`js_deadline_at` を `total_start` からの相対 ms で持てば
+/// 割り込みハンドラのクローンからも同じ値が見える。
 #[derive(Clone)]
 pub struct Deadline {
-    start: std::time::Instant,
-    limit_ms: Arc<AtomicU64>,
+    total_start: std::time::Instant,
+    /// 全体予算（ms）。`u64::MAX` = 無制限。
+    total_limit_ms: Arc<AtomicU64>,
+    /// JS 1 区間の予算（ms）。
+    js_limit_ms: Arc<AtomicU64>,
+    /// 現在の JS 区間の終了時刻（`total_start` からの ms）。`u64::MAX` = 停止中。
+    js_deadline_at: Arc<AtomicU64>,
 }
 
 impl Deadline {
     pub fn new() -> Self {
         Deadline {
-            start: std::time::Instant::now(),
-            limit_ms: Arc::new(AtomicU64::new(u64::MAX)),
+            total_start: std::time::Instant::now(),
+            total_limit_ms: Arc::new(AtomicU64::new(u64::MAX)),
+            js_limit_ms: Arc::new(AtomicU64::new(u64::MAX)),
+            js_deadline_at: Arc::new(AtomicU64::new(u64::MAX)),
         }
     }
 
-    /// 締切を設定する（スクリプトの実行開始時に呼ぶ）。
-    pub fn set(&self, ms: u64) {
-        self.limit_ms.store(ms.max(1), Ordering::Relaxed);
+    /// 2 本の予算を設定する（スクリプトの実行開始時に呼ぶ）。
+    pub fn configure(&self, js_ms: u64, total_ms: u64) {
+        self.js_limit_ms.store(js_ms.max(1), Ordering::Relaxed);
+        self.total_limit_ms.store(total_ms.max(1), Ordering::Relaxed);
     }
 
-    /// 締切を解除する（実行終了時に呼ぶ。次の実行へ持ち越さない）。
-    pub fn clear(&self) {
-        self.limit_ms.store(u64::MAX, Ordering::Relaxed);
+    /// `total_start` からの経過 ms。
+    fn now_ms(&self) -> u64 {
+        self.total_start.elapsed().as_millis() as u64
     }
 
-    /// 残り時間（ミリ秒）。`None` は無制限。
+    /// JS 区間の締切を「今から `js_limit_ms`」で張り直す。
+    pub fn start_js(&self) {
+        let limit = self.js_limit_ms.load(Ordering::Relaxed);
+        let at = self.now_ms().saturating_add(limit);
+        self.js_deadline_at.store(at, Ordering::Relaxed);
+    }
+
+    /// JS 区間の締切を止める（ホスト呼び出し中は割り込まない）。
+    pub fn pause_js(&self) {
+        self.js_deadline_at.store(u64::MAX, Ordering::Relaxed);
+    }
+
+    /// JS 区間の締切を張り直す（ホスト呼び出し後は毎回 30 秒から）。
+    pub fn resume_js(&self) {
+        self.start_js();
+    }
+
+    /// 全体予算の残り（ミリ秒）。`None` は無制限。
     pub fn remaining_ms(&self) -> Option<u64> {
-        let limit = self.limit_ms.load(Ordering::Relaxed);
+        let limit = self.total_limit_ms.load(Ordering::Relaxed);
         if limit == u64::MAX {
             return None;
         }
-        let elapsed = self.start.elapsed().as_millis() as u64;
-        Some(limit.saturating_sub(elapsed))
+        Some(limit.saturating_sub(self.now_ms()))
     }
 
-    /// 締切を過ぎたか（割り込みハンドラ用）。
+    /// JS 区間の締切を過ぎたか（割り込みハンドラ用）。
     pub fn expired(&self) -> bool {
-        matches!(self.remaining_ms(), Some(0))
+        let at = self.js_deadline_at.load(Ordering::Relaxed);
+        if at == u64::MAX {
+            return false;
+        }
+        self.now_ms() >= at
+    }
+
+    /// 予算を解除する（実行終了時に呼ぶ。次の実行へ持ち越さない）。
+    pub fn clear(&self) {
+        self.total_limit_ms.store(u64::MAX, Ordering::Relaxed);
+        self.js_deadline_at.store(u64::MAX, Ordering::Relaxed);
     }
 }
 
@@ -95,12 +137,12 @@ pub trait PsexecApi: Send + Sync {
             .collect()
     }
 
-    /// `psexec.hosts(opts)`。成功時は `{hosts, total, truncated, partial, enum_error}`。
+    /// `psexec.hosts(opts)`。成功時は `{hosts, total, truncated, partial, enumError}`。
     /// 失敗時は `Err(<throw する値>)`（`win32` / `timeout` / `TypeError`）。
     fn hosts(&self, _opts: &Value, _dl: &Deadline) -> Result<Value, Value> {
         Ok(serde_json::json!({
             "hosts": [], "total": 0, "truncated": false,
-            "partial": false, "enum_error": null
+            "partial": false, "enumError": null
         }))
     }
 }
@@ -108,8 +150,10 @@ pub trait PsexecApi: Send + Sync {
 /// 実行の上限。`--mcp-*` で上書きできる（起動時に検証）。
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// JS の実行時間（ミリ秒）。JS の実行開始から測る。
-    pub time_ms: u64,
+    /// JS 1 区間の実行時間（ミリ秒）。ホスト呼び出しのたびにリセットする。
+    pub js_time_ms: u64,
+    /// スクリプト全体（ホスト呼び出し込み）の締切（ミリ秒）。
+    pub total_time_ms: u64,
     /// JS ヒープの上限（バイト）。0 なら無制限（`set_memory_limit` を呼ばない）。
     pub memory_bytes: usize,
     /// スタックの上限（バイト）。
@@ -124,12 +168,15 @@ pub struct Limits {
     pub max_body: usize,
     /// 入力スクリプトの上限。超えたら実行前に弾く。
     pub max_code: usize,
+    /// `results[]` の累積サイズ上限（バイト）。超えた分は stdout/stderr を置換する。
+    pub max_response: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Limits {
-            time_ms: 360_000,
+            js_time_ms: 30_000,
+            total_time_ms: 360_000,
             memory_bytes: 64 * 1024 * 1024,
             stack_bytes: 2 * 1024 * 1024,
             max_logs: 1000,
@@ -137,6 +184,7 @@ impl Default for Limits {
             max_logs_total: 262_144,
             max_body: 1_048_576,
             max_code: 262_144,
+            max_response: 4_194_304,
         }
     }
 }
@@ -207,7 +255,7 @@ impl JsError {
             "line": self.line,
             "column": self.column,
             "stack": self.stack,
-            "source_line": self.source_line,
+            "sourceLine": self.source_line,
             "caret": self.caret,
             "value": self.value,
             "logs": self.logs,
@@ -392,9 +440,10 @@ fn run_inner(script: &str, limits: &Limits, api: Arc<dyn PsexecApi>) -> Result<O
         // OOM 後に eval すると、その eval 自体が確保に失敗して info が取れない。
         let extract: rquickjs::Function = ctx.eval(EXTRACT_FN_SRC).map_err(js_err)?;
 
-        // JS の実行開始時に締切を設定する（ホスト側の準備時間を含めない）。
+        // JS の実行開始時に 2 本の予算を設定する（ホスト側の準備時間を含めない）。
         // コンパイル中もハンドラは有効なので、巨大 code のコンパイルでも打ち切れる。
-        dl.set(limits.time_ms);
+        dl.configure(limits.js_time_ms, limits.total_time_ms);
+        dl.start_js();
         let outcome = run_script(&ctx, script, limits, &dl, &extract);
         dl.clear();
         outcome
@@ -604,8 +653,9 @@ fn install_psexec<'js>(
 
     // `psexec.limits`（読み取り専用）。スクリプトが自主的に分割できるように実効値を出す。
     let limits_obj = rquickjs::Object::new(ctx.clone()).map_err(js_err)?;
-    let pairs: [(&str, u64); 8] = [
-        ("timeMs", limits.time_ms),
+    let pairs: [(&str, u64); 10] = [
+        ("jsTimeMs", limits.js_time_ms),
+        ("totalTimeMs", limits.total_time_ms),
         ("memoryBytes", limits.memory_bytes as u64),
         ("stackBytes", limits.stack_bytes as u64),
         ("maxLogs", limits.max_logs as u64),
@@ -613,6 +663,7 @@ fn install_psexec<'js>(
         ("maxLogsTotal", limits.max_logs_total as u64),
         ("maxBody", limits.max_body as u64),
         ("maxCode", limits.max_code as u64),
+        ("maxResponse", limits.max_response as u64),
     ];
     for (k, v) in pairs {
         limits_obj.set(k, v as f64).map_err(js_err)?;
@@ -963,13 +1014,13 @@ mod tests {
         assert_eq!(o.value["total"], serde_json::json!(0));
         assert_eq!(o.value["partial"], serde_json::json!(false));
         let o = run_js("psexec.hosts()").expect("run");
-        assert_eq!(o.value["enum_error"], serde_json::json!(null));
+        assert_eq!(o.value["enumError"], serde_json::json!(null));
     }
 
     #[test]
     fn psexec_limits_is_exposed_and_frozen() {
-        let o = run_js("psexec.limits.timeMs + ':' + Object.isFrozen(psexec.limits)").expect("run");
-        assert_eq!(o.value, serde_json::json!("360000:true"));
+        let o = run_js("psexec.limits.jsTimeMs + ':' + psexec.limits.totalTimeMs + ':' + Object.isFrozen(psexec.limits)").expect("run");
+        assert_eq!(o.value, serde_json::json!("30000:360000:true"));
     }
 
     #[test]
@@ -1075,7 +1126,7 @@ mod tests {
         let e = run_js(&line).unwrap_err();
         assert_eq!(e.code, "syntax");
         let col = e.column.expect("column") as usize;
-        let src = e.source_line.expect("source_line");
+        let src = e.source_line.expect("source line");
         let caret = e.caret.expect("caret");
         let pos = caret.find('^').unwrap();
         let ch = src.chars().nth(pos).unwrap_or(' ');
@@ -1154,7 +1205,7 @@ mod tests {
     #[test]
     fn infinite_loop_is_interrupted() {
         let limits = Limits {
-            time_ms: 500,
+            js_time_ms: 500,
             ..Limits::default()
         };
         let start = std::time::Instant::now();
@@ -1250,11 +1301,31 @@ mod tests {
     fn deadline_remaining_counts_down() {
         let dl = Deadline::new();
         assert_eq!(dl.remaining_ms(), None, "unset means unlimited");
-        dl.set(1000);
+        dl.configure(1000, 2000);
+        dl.start_js();
         let r = dl.remaining_ms().expect("limited");
-        assert!(r <= 1000 && r > 900, "remaining was {}", r);
+        assert!(r <= 2000 && r > 1900, "remaining was {}", r);
+        assert!(!dl.expired(), "js budget just started");
+        dl.pause_js();
+        assert!(!dl.expired(), "paused js budget never expires");
+        dl.resume_js();
+        assert!(!dl.expired(), "resumed js budget starts over");
         dl.clear();
         assert_eq!(dl.remaining_ms(), None);
+    }
+
+    #[test]
+    fn js_budget_is_separate_from_total() {
+        let dl = Deadline::new();
+        dl.configure(30, 10_000);
+        dl.start_js();
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert!(dl.expired(), "js budget (30ms) must expire");
+        let rem = dl.remaining_ms().expect("total is limited");
+        assert!(rem > 9_000, "total budget must keep counting down slowly: {}", rem);
+        dl.pause_js();
+        assert!(!dl.expired(), "js budget is off during host calls");
+        dl.clear();
     }
 
     #[test]

@@ -18,7 +18,7 @@ DC（`DC01`）復旧後に実施。`#003`（`host: "*"`）と 1.0.0 の条件 2 
 
 | 条件 | 実測 |
 |------|------|
-| `psexec.hosts()` | **659 台**、`partial:false`、`enum_error:null`、`n === total`、ソート済み・重複 0・`\\` なし・自ホスト含む |
+| `psexec.hosts()` | **659 台**、`partial:false`、`enumError:null`、`n === total`、ソート済み・重複 0・`\\` なし・自ホスト含む |
 | `psexec.hosts({limit:2})` | `hosts.length=2`、`truncated:true`、`total:659` |
 | MCP `host:"*"` + `timeout_sec:45` | 打ち切り（v0.4.0-5a 以降は `exit_code=-14`。当時は `-10`）、`duration_ms=45051`、`[*] 659 台` 行・`=== HOST ===` 6 件・打ち切り注記、MCP は rc=0 で生存 |
 | 打ち切り後の残骸 | service / remote exe / pipe なし（`verify_clean` OK） |

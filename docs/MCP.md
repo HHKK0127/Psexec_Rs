@@ -120,10 +120,10 @@ Claude Desktop の `claude_desktop_config.json` の例:
 | 引数 | 型 | 備考 |
 |---|---|---|
 | `script` | string | 必須。JavaScript ソース |
-| `timeout_sec` | number | スクリプトの wall-clock 上限（秒）。1〜3600 にクランプ。省略時は `--mcp-time-limit`（既定 360000 ms = 6 分） |
+| `timeout_sec` | number | **全体予算**の上書き（秒）。1〜3600 にクランプ。省略時は `--mcp-time-limit`（既定 360000 ms = 6 分）。JS 予算（`--mcp-js-time-limit`、既定 30 秒）とは別 |
 
 - スクリプトは**同期実行**です。Promise / `async` はありません。最後の式の値が `return` に入ります（`undefined` は `null`）。
-- `timeout_sec` は `limits.timeMs` を `timeout_sec * 1000` に上書きします（範囲外は 1〜3600 にクランプ）。`A9` で `limits.timeMs === timeout_sec * 1000` を確認しています。
+- `timeout_sec` は**全体予算**（`psexec.limits.totalTimeMs`）を `timeout_sec * 1000` に上書きします（範囲外は 1〜3600 にクランプ）。JS 予算（`psexec.limits.jsTimeMs`）は既定 30 秒のままです。`A9` で `jsTimeMs === 30000` かつ `totalTimeMs === timeout_sec * 1000` を確認しています。
 - `--mcp-max-code` を超える `script` は実行前に `code: "too_large"` で拒否します（`C19`: 5000 バイトは実行、5001 バイトは拒否）。
 
 ```js
@@ -147,6 +147,7 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 | `durationMs` | 所要ミリ秒 |
 | `timeoutClamped` | `timeout_sec` がスクリプトの締切で切り詰められたら `true` |
 | `timeoutEffectiveMs` | 実際に使った `timeout_sec * 1000` |
+| `stdoutTruncated` / `stderrTruncated` | 出力上限（1 ストリーム 4 MiB、または `--mcp-max-response`）で切り詰められたら `true` |
 
 失敗は例外にせず `{ ok: false, ... }` で返します。
 
@@ -175,7 +176,7 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 
 `\\*` と同じドメイン列挙（`DsGetDcNameW` + `NetQueryDisplayInformation`）を行います。**DC が必要**です。
 
-戻り値は必ず `{ hosts, total, truncated, partial, enum_error }` のオブジェクトで、**配列を直接返しません**（無言の切り捨てを防ぐため）。
+戻り値は必ず `{ hosts, total, truncated, partial, enumError }` のオブジェクトで、**配列を直接返しません**（無言の切り捨てを防ぐため）。
 
 | キー | 意味 |
 |---|---|
@@ -183,7 +184,7 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 | `total` | 切り捨て前の件数 |
 | `truncated` | `opts.limit` による切り捨てが起きたら `true` |
 | `partial` | **列挙自体が途中で失敗した**ときだけ `true`（`limit` の切り捨てでは立たない） |
-| `enum_error` | `partial` のときの `{ context, win32, message }`。途中で失敗した API（例: `NetQueryDisplayInformation`） |
+| `enumError` | `partial` のときの `{ context, win32, message }`。途中で失敗した API（例: `NetQueryDisplayInformation`） |
 
 正規化の規則: 先頭の `\\` を除去 → trim → 空を除外 → 大文字小文字を無視して重複排除 → 小文字順にソート。自ホストも含みます。
 
@@ -191,7 +192,7 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 - `opts.limit`（0 または省略で無制限）は正規化・ソートの**後**に適用します。整数以外・負数は `code: "type"`。
 - `opts.timeoutSec`（既定 60 秒）。超過すると `code: "timeout"` を投げます。
 - 列挙の失敗:
-  - DC 不達（例: `ERROR_NO_SUCH_DOMAIN` = 1355）は `code: "win32"`（`win32` コード・`context`・`enum_error` 付き）を投げます
+  - DC 不達（例: `ERROR_NO_SUCH_DOMAIN` = 1355）は `code: "win32"`（`win32` コード・`context`・`enumError` 付き）を投げます
   - 非ドメイン環境は `code: "args"` を投げます
 - 列挙は**許可リストで絞りません**。`psexec.hosts` は全ホストを返し、絞り込みは `runAll` の責務です（許可外は `runAll` 側で `{ok:false}` になる）。
 - 同じ `execute` 内では生の列挙結果をキャッシュします（列挙は 1 回だけ。`limit` はキャッシュ後に適用）。
@@ -204,10 +205,13 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 実効値を持つ `Object.freeze` 済みオブジェクトです。スクリプト側で分割判断に使えます。
 
 ```text
-timeMs / memoryBytes / stackBytes / maxLogs / maxLogBytes / maxLogsTotal / maxBody / maxCode
+jsTimeMs / totalTimeMs / memoryBytes / stackBytes / maxLogs / maxLogBytes /
+maxLogsTotal / maxBody / maxCode / maxResponse
 ```
 
-`timeMs` は `--mcp-time-limit` または `execute.timeout_sec * 1000` の実効値です（`A9`）。
+- `jsTimeMs` は **JS 1 区間**の予算（既定 30000）。ホスト呼び出しのたびにリセットされます
+- `totalTimeMs` は**スクリプト全体**の予算（既定 360000、`execute.timeout_sec` があればその値）。減り続けます
+- `timeMs` は 0.4.1 で削除しました（`totalTimeMs` を使ってください）
 
 ### `console.log` / `console.warn` / `console.error`
 
@@ -256,7 +260,7 @@ duration_ms=2138
 
 | `code` | 意味 | チェック |
 |---|---|---|
-| `syntax` | 構文エラー（実行に進まない）。`line` / `column` / `source_line` / `caret` 付き | `B12` |
+| `syntax` | 構文エラー（実行に進まない）。`line` / `column` / `sourceLine` / `caret` 付き | `B12` |
 | `error` | 実行時例外（`name` に `TypeError` 等） | `B11` |
 | `throw` | Error 以外の throw。`value` に JSON 値 | `B13`（`throw 42` → `value: 42`） |
 | `timeout` | JS の実行時間切れ（コンパイル中も含む） | `C16` |
@@ -264,7 +268,7 @@ duration_ms=2138
 | `stack` | スタック超過（`RangeError` + "call stack"） | `B15` / `C22` |
 | `too_large` | `script` が `--mcp-max-code` 超え | `C19` |
 | `type` | `psexec.hosts` の引数が不正（`TypeError` 相当） | 単体テスト（`hosts(2)` / 第 2 引数 / `limit` 非整数） |
-| `win32` | DC 不達など Win32 エラー（`win32` / `context` / `enum_error`） | `execute psexec.hosts` |
+| `win32` | DC 不達など Win32 エラー（`win32` / `context` / `enumError`） | `execute psexec.hosts` |
 | `args` | 非ドメイン環境（列挙不可） | `execute psexec.hosts` |
 
 - `throw` の `value`: Error 以外の値を JSON 化します。`Symbol` や `BigInt` は `String()` で文字列化し（`10n` → `"10"`）、循環参照は `"[unserializable]"` になります。
@@ -277,7 +281,7 @@ duration_ms=2138
 {
   "code": "syntax", "name": "SyntaxError", "message": "unexpected token in expression: ';'",
   "line": 3, "column": 9, "stack": "  at script:3:9",
-  "source_line": "let c = ;", "caret": "        ^",
+  "sourceLine": "let c = ;", "caret": "        ^",
   "value": null,
   "logs": [], "logsTruncated": false, "logsDropped": 0
 }
@@ -285,8 +289,8 @@ duration_ms=2138
 
 整形の規則:
 
-- 位置は **1 始まりの行・列**（`line` / `column`）。構文エラーには `source_line`（該当行）と `caret`（`^` を行内の位置に置いた行）が付きます。`B12` は 2 行目の `;` の下に `^` が来ることを確認しています。
-- 長い行の `source_line` は 200 文字の窓に切り、窓の外は `…` で示します（列が窓の外なら左へずらす）。
+- 位置は **1 始まりの行・列**（`line` / `column`）。構文エラーには `sourceLine`（該当行）と `caret`（`^` を行内の位置に置いた行）が付きます。`B12` は 2 行目の `;` の下に `^` が来ることを確認しています。
+- 長い行の `sourceLine` は 200 文字の窓に切り、窓の外は `…` で示します（列が窓の外なら左へずらす）。
 - `name` は 256 バイト、`message` は 4096 バイトで切り、切ったときは末尾に `…` を付けます。
 - `stack` は上位 10 フレーム・合計 8 KiB。`eval_script` は `script`、ホスト関数や rquickjs 内部は `native` と表記します（`B11`: 10 行以下）。
 - `message` / `stack` にホストの実パス（`C:\...` と `/build`）を出しません（`B11` / `B12` / `B15` で検査）。
@@ -300,7 +304,8 @@ duration_ms=2138
 
 | フラグ | 既定 | 意味 |
 |---|---|---|
-| `--mcp-time-limit` | 360000 | JS の実行時間（ms）。JS 実行開始から測る |
+| `--mcp-js-time-limit` | 30000 | **JS 1 区間**の実行時間（ms）。ホスト呼び出しの前後で張り直す |
+| `--mcp-time-limit` | 360000 | **スクリプト全体**の締切（ms）。クランプと `remaining` 判定に使う |
 | `--mcp-mem-limit` | 67108864 | JS ヒープ（バイト）。`0` で無制限 |
 | `--mcp-stack-size` | 2097152 | スタック（バイト） |
 | `--mcp-max-logs` | 1000 | `console.*` の件数上限 |
@@ -308,15 +313,18 @@ duration_ms=2138
 | `--mcp-max-logs-total` | 262144 | ログ合計バイト |
 | `--mcp-max-body` | 1048576 | 戻り値の上限 |
 | `--mcp-max-code` | 262144 | 入力スクリプトの上限 |
+| `--mcp-max-response` | 4194304 | `execute` 応答の `results[]` 累積上限（バイト）。超えた結果は stdout/stderr を置換 |
 
-- **`execute.timeout_sec` の優先**: `timeout_sec` があれば `limits.time_ms = clamp(timeout_sec, 1, 3600) * 1000`、無ければ `--mcp-time-limit`。`psexec.limits.timeMs` はこの実効値です。
+- **`execute.timeout_sec` の優先**: `timeout_sec` があれば `limits.total_time_ms = clamp(timeout_sec, 1, 3600) * 1000`、無ければ `--mcp-time-limit`。`psexec.limits.totalTimeMs` はこの実効値です。`jsTimeMs` は変わりません。
 - **締切はホスト呼び出しにも共有します。** `psexec.run` / `runAll` / `hosts` は開始前に残り時間を見て、`timeout_sec` / `timeoutSec` を残り時間までクランプします。
   - クランプしたときは結果に `timeoutClamped: true` と `timeoutEffectiveMs` が入ります（`C17`）
   - クランプに由来して子が時間切れ（`-10`）になった場合は `-14` に読み替えます（`C17`）
   - 既に締切を過ぎていれば、その呼び出しは始めません。`run` は `{ok:false, error:{code:"timeout", reason:"deadline"}}`、`runAll` の残り項目も同じ形です（`C18`）
-- **JS の時間制限は子プロセスを切らない**: `--mcp-time-limit` / `timeout_sec` が止めるのは JS スレッド（とホスト呼び出しの待ち時間）です。実行中の子プロセス自体は `psexec.run` に渡した `timeout_sec`（クランプ後は `-t` として渡る）で切れます。JS を打ち切ってもサーバのプロセスは生き続けます（`C16` / `C22`）。
+- **2 本の予算は別物**: `--mcp-js-time-limit`（既定 30 秒）は割り込みハンドラが**JS 実行中だけ**見ます。`psexec.run` / `runAll` / `hosts` の前後で 30 秒から張り直すので、ホスト呼び出しが長くても JS 予算を食いません（`A2c`）。`--mcp-time-limit`（既定 360 秒）は**スクリプト全体**の締切で、`timeout_sec` のクランプと「もう始めない」判定に使います。`while(true){}` は既定で 30 秒で止まり、6 分は待ちません（`A1b`）。
+- **JS の時間制限は子プロセスを切らない**: JS 予算が止めるのは JS スレッドだけです。実行中の子プロセス自体は `psexec.run` に渡した `timeout_sec`（クランプ後は `-t` として渡る）で切れます。JS を打ち切ってもサーバのプロセスは生き続けます（`C16` / `C22`）。
 - **ログの切り詰め**: `--mcp-max-logs 5` で 20 件出した場合、5 件を残して 15 件を捨て、`logsTruncated: true`、`logsDropped: 15` になります（`C20`）。1 件が `--mcp-max-log-bytes` を超えたら末尾 `…` 付きで切り、`logsTruncated: true` になります。
 - **戻り値の切り詰め**: `return` の JSON が `--mcp-max-body` を超えたら文字列として UTF-8 境界で切り、`resultTruncated: true` を付けます（`C21`）。
+- **レスポンス総量の切り詰め**: `results[]` の累積が `--mcp-max-response` を超えたら、その結果の `stdout` / `stderr` を `[... truncated: response budget]` に置換し、`stdoutTruncated` / `stderrTruncated` を `true` にします。JSON の構造と件数は変えないので、クライアントは常にパースできます（`A2d`）。
 - Runtime/Context は**リクエストごとに作り直す**ので、OOM 後も次の実行に影響しません。
 - 暴走は**プロセスを殺さず** `isError` で返します。
 
@@ -359,7 +367,7 @@ powershell -File tests\mcp.ps1 -NoExec
 
 - `-NoExec` は **SMB を実行するケースを skip** します: `psexec_run exit_code=0`、`A2`〜`A7`、`C17`、`C18`、および非昇格の `psexec_run` メッセージ。
 - 非管理者で実行した場合も SMB ケースは skip され（失敗にはなりません）、`execute` は非昇格のため skip されます。CI は `-NoExec` で実行します。
-- 実測: フル **pass 56** / `-NoExec` **pass 42**（`ALL OK`）。
+- 実測: フル **pass 66** / `-NoExec` **pass 46**（`ALL OK`）。
 - 各 stdout 行は `ConvertFrom-Json` を通します。非 JSON は即 FAIL（stdout 汚染の検出。`A8b` は `console.log` + 例外時の生応答行が JSON であることを確認）。
 
 ### ケース ID 対応表
@@ -368,7 +376,10 @@ powershell -File tests\mcp.ps1 -NoExec
 |---|---|
 | `A1` | `1+1` → `return: 2` |
 | `A2` | `psexec.run` で `echo hi` → `exitCode: 0` |
+| `A1b` | 既定のまま `while(true){}` → 35 秒未満で `code: "timeout"`（6 分待たない） |
 | `A2b` | `timeout_sec` 省略の既定 `run` → `timeoutClamped: false`、`timeoutEffectiveMs: 300000` |
+| `A2c` | `--mcp-js-time-limit 1000` でも 3 秒のホスト呼び出しは切られず `timeoutClamped: false` |
+| `A2d` | `--mcp-max-response 65536` + 3 ホスト大出力 → JSON はパース可能、`stdoutTruncated: true` |
 | `A3` | `exit 3` → `exitCode: 3`（`ok: false`） |
 | `A4` | stdout / stderr の分離 |
 | `A5` | `runAll` 2 ホスト `parallel: 2` → 入力順・両方 `ok: true` |
@@ -376,7 +387,7 @@ powershell -File tests\mcp.ps1 -NoExec
 | `A7` | 同じホストを 2 回実行（sweep 1 回の回帰） |
 | `A8` | `console.log` は `logs` へ、子の stdout と混ざらない |
 | `A8b` | `console.log` + 例外時の生応答が JSON のみ |
-| `A9` | `psexec.limits.timeMs === timeout_sec * 1000` |
+| `A9` | `psexec.limits.jsTimeMs === 30000` かつ `totalTimeMs === timeout_sec * 1000` |
 | `A10` | `\uXXXX` の日本語リテラル往復 |
 | `B11` | `throw new Error` → `code: "error"`、`line`/`column` が整数、`stack` 10 行以下、ホストパスなし |
 | `B12` | 構文エラー → 2 行目、`caret` が `;` の下、`logs` 空、ホストパスなし |
@@ -384,11 +395,11 @@ powershell -File tests\mcp.ps1 -NoExec
 | `B14` | 例外前に出したログが残る |
 | `B15` | スタック超過 → `code: "stack"`、ホストパスなし |
 | `C16` | タイムアウト → `code: "timeout"`、続けて `1+1` が通る、プロセス生存 |
-| `C17` | `--mcp-time-limit 4000` + `timeout_sec: 3` → クランプされ `-14`、`timeoutClamped: true` |
+| `C17` | `--mcp-time-limit 4000` + `timeout_sec: 60` → クランプされ `-14`、`timeoutClamped: true` |
 | `C18` | `runAll` の締切切れ残り要素 → `error.code: "timeout"`、`reason: "deadline"` |
 | `C19` | `--mcp-max-code 5000`: 5000 バイトは実行、5001 バイトは `too_large` |
 | `C20` | ログ 20 件 → `logsTruncated: true`、`logsDropped: 15` |
 | `C21` | 巨大な `return` → `resultTruncated: true`、U+FFFD なし |
 | `C22` | スタック超過後もプロセス生存 |
 
-`tests/mcp.ps1` の `=== MCP execute limits ===`（別サーバ、小さい上限）は `timeout` / `stack` / `oom` / `too_large` / ログ切り詰め / `resultTruncated` / エラー後の復帰を確認します。`=== MCP protocol ===` は initialize / tools/list / ping 相当の通知無視 / unknown method / parse error / `psexec_run` / `psexec.hosts` / allow-host ガードを確認します。
+`tests/mcp.ps1` の `=== MCP execute limits ===`（別サーバ、`--mcp-js-time-limit 500` と小さい上限）は `timeout` / `stack` / `oom` / `too_large` / ログ切り詰め / `resultTruncated` / エラー後の復帰を確認します。`=== MCP protocol ===` は initialize / tools/list / ping 相当の通知無視 / unknown method / parse error / `psexec_run` / `psexec.hosts` / allow-host ガードを確認します。

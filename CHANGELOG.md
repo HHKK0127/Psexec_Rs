@@ -2,6 +2,29 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.4.1] - 2026-12-15
+
+**破壊的変更を含む。** 0.4.0 の公開直後だったため、JSON のキー名を同一系列で修正した。
+`v0.4.0` のタグと資産はそのまま残すが、キー名は 0.4.1 以降を使うこと。
+
+### 変更（破壊的）
+
+- JSON のキーを camelCase に統一: `source_line` → `sourceLine`、`enum_error` → `enumError`
+  （`exitCode` / `timeoutClamped` / `timeoutEffectiveMs` / `logsTruncated` / `logsDropped` / `resultTruncated` は 0.4.0 から変更なし）
+- JS の時間予算と全体予算を分離: `--mcp-js-time-limit`（既定 30000 ms。ホスト呼び出しの前後で張り直す）と
+  `--mcp-time-limit`（既定 360000 ms。`timeout_sec` のクランプと `remaining` 判定に使う）。
+  `psexec.limits` は `jsTimeMs` / `totalTimeMs` を返し、`timeMs` は削除した
+
+### 追加
+
+- `--mcp-max-response`（既定 4 MiB）。`results[]` の累積が上限を超えたら、その結果の `stdout` / `stderr` を
+  `[... truncated: response budget]` に置換し、`stdoutTruncated` / `stderrTruncated` を立てる（JSON は壊さない）。
+  1 ストリーム 4 MiB を超えた場合も同じフラグを付ける
+
+### 修正
+
+- 既定のまま `while(true){}` を踏むと 6 分待たされていたのを、JS 予算の 30 秒で打ち切るようにした
+
 ## [0.4.0] - 2026-12-15
 
 MCP に Code Mode（`execute` ツール）を追加した機能版。リモート実行を JavaScript から同期呼び出しできる。
