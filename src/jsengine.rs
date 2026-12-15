@@ -129,7 +129,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Limits {
-            time_ms: 30_000,
+            time_ms: 360_000,
             memory_bytes: 64 * 1024 * 1024,
             stack_bytes: 2 * 1024 * 1024,
             max_logs: 1000,
@@ -211,8 +211,8 @@ impl JsError {
             "caret": self.caret,
             "value": self.value,
             "logs": self.logs,
-            "logs_truncated": self.logs_truncated,
-            "logs_dropped": self.logs_dropped,
+            "logsTruncated": self.logs_truncated,
+            "logsDropped": self.logs_dropped,
         })
     }
 }
@@ -969,7 +969,7 @@ mod tests {
     #[test]
     fn psexec_limits_is_exposed_and_frozen() {
         let o = run_js("psexec.limits.timeMs + ':' + Object.isFrozen(psexec.limits)").expect("run");
-        assert_eq!(o.value, serde_json::json!("30000:true"));
+        assert_eq!(o.value, serde_json::json!("360000:true"));
     }
 
     #[test]

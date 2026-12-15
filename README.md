@@ -154,7 +154,7 @@ const r = psexec.run({ host: "127.0.0.1", command: "cmd", args: ["/c", "hostname
 
 ドメイン全体に流す場合は `psexec.hosts()` で列挙し、その `hosts` を `psexec.runAll(h.hosts, {...})` に渡します（DC が必要。列挙は許可リストで絞られないため、絞り込みは `runAll` 側の責務です）。`runAll` の `parallel` は 1〜16（既定 1）です。
 
-JS の既定上限は時間 30 秒・メモリ 64 MiB・ログ 1000 件・戻り値 1 MiB で、`--mcp-*` と `execute.timeout_sec` で変更できます。クライアント設定、API、`code` の閉集合、終了コードは [docs/MCP.md](docs/MCP.md) を参照してください。
+JS の既定上限は時間 6 分・メモリ 64 MiB・ログ 1000 件・戻り値 1 MiB で、`--mcp-*` と `execute.timeout_sec` で変更できます。クライアント設定、API、`code` の閉集合、終了コードは [docs/MCP.md](docs/MCP.md) を参照してください。
 
 `mcp` と `cred` は予約語です。同名のローカルプログラムを実行する場合は `.\mcp` のようにパスで指定してください。
 

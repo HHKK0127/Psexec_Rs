@@ -120,7 +120,7 @@ Claude Desktop の `claude_desktop_config.json` の例:
 | 引数 | 型 | 備考 |
 |---|---|---|
 | `script` | string | 必須。JavaScript ソース |
-| `timeout_sec` | number | スクリプトの wall-clock 上限（秒）。1〜3600 にクランプ。省略時は `--mcp-time-limit`（既定 30000 ms） |
+| `timeout_sec` | number | スクリプトの wall-clock 上限（秒）。1〜3600 にクランプ。省略時は `--mcp-time-limit`（既定 360000 ms = 6 分） |
 
 - スクリプトは**同期実行**です。Promise / `async` はありません。最後の式の値が `return` に入ります（`undefined` は `null`）。
 - `timeout_sec` は `limits.timeMs` を `timeout_sec * 1000` に上書きします（範囲外は 1〜3600 にクランプ）。`A9` で `limits.timeMs === timeout_sec * 1000` を確認しています。
@@ -145,8 +145,8 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 | `exitCode` | 終了コード（負値はツール自身のエラー。[終了コード表](#終了コード表) を参照） |
 | `stdout` / `stderr` | 子プロセスの出力（stdout と stderr は分離。`A4`） |
 | `durationMs` | 所要ミリ秒 |
-| `timeout_clamped` | `timeout_sec` がスクリプトの締切で切り詰められたら `true` |
-| `timeout_effective_ms` | 実際に使った `timeout_sec * 1000` |
+| `timeoutClamped` | `timeout_sec` がスクリプトの締切で切り詰められたら `true` |
+| `timeoutEffectiveMs` | 実際に使った `timeout_sec * 1000` |
 
 失敗は例外にせず `{ ok: false, ... }` で返します。
 
@@ -157,7 +157,9 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 
 例: `psexec.run({host: "127.0.0.1", command: "cmd", args: ["/c", "echo hi"]})`（`A2`）、終了コード 3 は `exitCode: 3`（`A3`）、stdout/stderr 分離（`A4`）、`timeout_sec` クランプは `C17`。
 
-`opts.timeout_sec` は既定 300 秒、上限 3600、`0` は 300 扱い。スクリプトの残り時間より長ければ残り時間へクランプします（`timeout_clamped: true`、`timeout_effective_ms` に実効値）。
+`opts.timeout_sec` は既定 300 秒、上限 3600、`0` は 300 扱い。スクリプトの残り時間より長ければ残り時間へクランプします（`timeoutClamped: true`、`timeoutEffectiveMs` に実効値）。
+
+既定の `--mcp-time-limit` は 360000 ms（6 分）なので、`timeout_sec` を省略した 1 回の `run`（300 秒）はクランプされません（`A2b`: `timeoutClamped: false`、`timeoutEffectiveMs: 300000`）。
 
 ### `psexec.runAll(hosts, opts)`
 
@@ -221,13 +223,13 @@ timeMs / memoryBytes / stackBytes / maxLogs / maxLogBytes / maxLogsTotal / maxBo
 |---|---|
 | `return` | スクリプト最後の式の値（`undefined` は `null`） |
 | `logs` | `console.*` の出力（文字列の配列） |
-| `logs_truncated` | ログが 1 件の上限を超えたか、捨てたログがあるとき `true` |
-| `logs_dropped` | 上限（件数・合計バイト）で捨てたログの件数 |
+| `logsTruncated` | ログが 1 件の上限を超えたか、捨てたログがあるとき `true` |
+| `logsDropped` | 上限（件数・合計バイト）で捨てたログの件数 |
 | `results` | スクリプト中で `psexec.run` / `runAll` が返した結果を呼び出し順に溜めた配列（`A2`〜`A7`、`C17`、`C18` は `results[0]` 等を検査） |
 | `elapsedMs` | 実行に要したミリ秒 |
-| `result_truncated` | `return` の JSON が `max_body` を超えて切り詰められたら `true`（`C21`） |
+| `resultTruncated` | `return` の JSON が `max_body` を超えて切り詰められたら `true`（`C21`） |
 
-`result_truncated` が `true` のとき `return` は文字列になり、UTF-8 の文字境界で切られます（壊れた文字 U+FFFD は入りません。`C21`）。
+`resultTruncated` が `true` のとき `return` は文字列になり、UTF-8 の文字境界で切られます（壊れた文字 U+FFFD は入りません。`C21`）。
 
 ### `psexec_run` の結果
 
@@ -277,7 +279,7 @@ duration_ms=2138
   "line": 3, "column": 9, "stack": "  at script:3:9",
   "source_line": "let c = ;", "caret": "        ^",
   "value": null,
-  "logs": [], "logs_truncated": false, "logs_dropped": 0
+  "logs": [], "logsTruncated": false, "logsDropped": 0
 }
 ```
 
@@ -298,7 +300,7 @@ duration_ms=2138
 
 | フラグ | 既定 | 意味 |
 |---|---|---|
-| `--mcp-time-limit` | 30000 | JS の実行時間（ms）。JS 実行開始から測る |
+| `--mcp-time-limit` | 360000 | JS の実行時間（ms）。JS 実行開始から測る |
 | `--mcp-mem-limit` | 67108864 | JS ヒープ（バイト）。`0` で無制限 |
 | `--mcp-stack-size` | 2097152 | スタック（バイト） |
 | `--mcp-max-logs` | 1000 | `console.*` の件数上限 |
@@ -309,12 +311,12 @@ duration_ms=2138
 
 - **`execute.timeout_sec` の優先**: `timeout_sec` があれば `limits.time_ms = clamp(timeout_sec, 1, 3600) * 1000`、無ければ `--mcp-time-limit`。`psexec.limits.timeMs` はこの実効値です。
 - **締切はホスト呼び出しにも共有します。** `psexec.run` / `runAll` / `hosts` は開始前に残り時間を見て、`timeout_sec` / `timeoutSec` を残り時間までクランプします。
-  - クランプしたときは結果に `timeout_clamped: true` と `timeout_effective_ms` が入ります（`C17`）
+  - クランプしたときは結果に `timeoutClamped: true` と `timeoutEffectiveMs` が入ります（`C17`）
   - クランプに由来して子が時間切れ（`-10`）になった場合は `-14` に読み替えます（`C17`）
   - 既に締切を過ぎていれば、その呼び出しは始めません。`run` は `{ok:false, error:{code:"timeout", reason:"deadline"}}`、`runAll` の残り項目も同じ形です（`C18`）
 - **JS の時間制限は子プロセスを切らない**: `--mcp-time-limit` / `timeout_sec` が止めるのは JS スレッド（とホスト呼び出しの待ち時間）です。実行中の子プロセス自体は `psexec.run` に渡した `timeout_sec`（クランプ後は `-t` として渡る）で切れます。JS を打ち切ってもサーバのプロセスは生き続けます（`C16` / `C22`）。
-- **ログの切り詰め**: `--mcp-max-logs 5` で 20 件出した場合、5 件を残して 15 件を捨て、`logs_truncated: true`、`logs_dropped: 15` になります（`C20`）。1 件が `--mcp-max-log-bytes` を超えたら末尾 `…` 付きで切り、`logs_truncated: true` になります。
-- **戻り値の切り詰め**: `return` の JSON が `--mcp-max-body` を超えたら文字列として UTF-8 境界で切り、`result_truncated: true` を付けます（`C21`）。
+- **ログの切り詰め**: `--mcp-max-logs 5` で 20 件出した場合、5 件を残して 15 件を捨て、`logsTruncated: true`、`logsDropped: 15` になります（`C20`）。1 件が `--mcp-max-log-bytes` を超えたら末尾 `…` 付きで切り、`logsTruncated: true` になります。
+- **戻り値の切り詰め**: `return` の JSON が `--mcp-max-body` を超えたら文字列として UTF-8 境界で切り、`resultTruncated: true` を付けます（`C21`）。
 - Runtime/Context は**リクエストごとに作り直す**ので、OOM 後も次の実行に影響しません。
 - 暴走は**プロセスを殺さず** `isError` で返します。
 
@@ -331,7 +333,7 @@ MCP 経由で見える終了コードです。`exit_code`（`psexec_run`）／`e
 | `-13` | 非昇格（CLI が接続前に検出。MCP からは `psexec_run` / `execute` の入口で `isError` になる） |
 | `-14` | MCP 側の `timeout_sec`（wall-clock）による打ち切り。クランプ由来の `-10` もここへ寄せる |
 
-`-14` は `-10` と**別の値**です。`-10` は「子自身のタイムアウト（`-t`）で落ちた」、`-14` は「MCP/スクリプトの締切で打ち切った」を意味します。同じ値にすると、呼び出し側が「子が自分でタイムアウトした」のか「呼び出し側が打ち切った」のかを区別できなくなります（`C17` で `-14` と `timeout_clamped: true` を確認）。
+`-14` は `-10` と**別の値**です。`-10` は「子自身のタイムアウト（`-t`）で落ちた」、`-14` は「MCP/スクリプトの締切で打ち切った」を意味します。同じ値にすると、呼び出し側が「子が自分でタイムアウトした」のか「呼び出し側が打ち切った」のかを区別できなくなります（`C17` で `-14` と `timeoutClamped: true` を確認）。
 
 ## 既知の制約
 
@@ -366,6 +368,7 @@ powershell -File tests\mcp.ps1 -NoExec
 |---|---|
 | `A1` | `1+1` → `return: 2` |
 | `A2` | `psexec.run` で `echo hi` → `exitCode: 0` |
+| `A2b` | `timeout_sec` 省略の既定 `run` → `timeoutClamped: false`、`timeoutEffectiveMs: 300000` |
 | `A3` | `exit 3` → `exitCode: 3`（`ok: false`） |
 | `A4` | stdout / stderr の分離 |
 | `A5` | `runAll` 2 ホスト `parallel: 2` → 入力順・両方 `ok: true` |
@@ -381,11 +384,11 @@ powershell -File tests\mcp.ps1 -NoExec
 | `B14` | 例外前に出したログが残る |
 | `B15` | スタック超過 → `code: "stack"`、ホストパスなし |
 | `C16` | タイムアウト → `code: "timeout"`、続けて `1+1` が通る、プロセス生存 |
-| `C17` | `--mcp-time-limit 4000` + `timeout_sec: 3` → クランプされ `-14`、`timeout_clamped: true` |
+| `C17` | `--mcp-time-limit 4000` + `timeout_sec: 3` → クランプされ `-14`、`timeoutClamped: true` |
 | `C18` | `runAll` の締切切れ残り要素 → `error.code: "timeout"`、`reason: "deadline"` |
 | `C19` | `--mcp-max-code 5000`: 5000 バイトは実行、5001 バイトは `too_large` |
-| `C20` | ログ 20 件 → `logs_truncated: true`、`logs_dropped: 15` |
-| `C21` | 巨大な `return` → `result_truncated: true`、U+FFFD なし |
+| `C20` | ログ 20 件 → `logsTruncated: true`、`logsDropped: 15` |
+| `C21` | 巨大な `return` → `resultTruncated: true`、U+FFFD なし |
 | `C22` | スタック超過後もプロセス生存 |
 
-`tests/mcp.ps1` の `=== MCP execute limits ===`（別サーバ、小さい上限）は `timeout` / `stack` / `oom` / `too_large` / ログ切り詰め / `result_truncated` / エラー後の復帰を確認します。`=== MCP protocol ===` は initialize / tools/list / ping 相当の通知無視 / unknown method / parse error / `psexec_run` / `psexec.hosts` / allow-host ガードを確認します。
+`tests/mcp.ps1` の `=== MCP execute limits ===`（別サーバ、小さい上限）は `timeout` / `stack` / `oom` / `too_large` / ログ切り詰め / `resultTruncated` / エラー後の復帰を確認します。`=== MCP protocol ===` は initialize / tools/list / ping 相当の通知無視 / unknown method / parse error / `psexec_run` / `psexec.hosts` / allow-host ガードを確認します。

@@ -217,16 +217,16 @@ if ($c -eq 'too_large') { Ok 'execute too_large -> code=too_large' } else { Bad 
 $r = Exec-Call 'limit-logs' 'for(let i=0;i<20;i++) console.log("x"+i); 1' 24
 if ($null -ne $r -and $r.result.isError -ne $true) {
     $b = $r.result.content[0].text | ConvertFrom-Json
-    if ($b.logs_truncated -eq $true -and $b.logs_dropped -gt 0 -and $b.logs.Count -le 5) {
-        Ok "execute logs_truncated (kept=$($b.logs.Count) dropped=$($b.logs_dropped))"
-    } else { Bad "execute logs: truncated=$($b.logs_truncated) dropped=$($b.logs_dropped)" }
+    if ($b.logsTruncated -eq $true -and $b.logsDropped -gt 0 -and $b.logs.Count -le 5) {
+        Ok "execute logsTruncated (kept=$($b.logs.Count) dropped=$($b.logsDropped))"
+    } else { Bad "execute logs: truncated=$($b.logsTruncated) dropped=$($b.logsDropped)" }
 } else { Bad 'execute logs: unexpected response' }
 # result truncation
 $r = Exec-Call 'limit-result' '"a".repeat(1000)' 25
 if ($null -ne $r -and $r.result.isError -ne $true) {
     $b = $r.result.content[0].text | ConvertFrom-Json
-    if ($b.result_truncated -eq $true) { Ok 'execute result_truncated' }
-    else { Bad "execute result_truncated=$($b.result_truncated)" }
+    if ($b.resultTruncated -eq $true) { Ok 'execute resultTruncated' }
+    else { Bad "execute resultTruncated=$($b.resultTruncated)" }
 } else { Bad 'execute result: unexpected response' }
 # after all the errors, a normal script still works and the process is alive
 $r = Exec-Call 'limit-recover' '1 + 1' 26
@@ -237,7 +237,7 @@ if (-not $script:Proc.HasExited) { Ok 'execute limits: process alive' } else { B
 Stop-Mcp $script:Proc
 
 # Deadline clamp: a run whose timeout_sec is cut by the script deadline must report
-# exit_code = -14 (not the child's own -10) and timeout_clamped = true.
+# exit_code = -14 (not the child's own -10) and timeoutClamped = true.
 if ($NoExec -or -not $isAdmin) {
     Skip 'execute clamp -> exit_code=-14 (needs SMB)'
 } else {
@@ -247,10 +247,10 @@ if ($NoExec -or -not $isAdmin) {
     if ($null -ne $r -and $r.result.isError -ne $true) {
         $b = $r.result.content[0].text | ConvertFrom-Json
         $x = $b.results[0]
-        if ($x.exitCode -eq -14 -and $x.timeout_clamped -eq $true) {
-            Ok "execute clamp -> exit_code=-14 clamped=true (eff=$($x.timeout_effective_ms)ms)"
+        if ($x.exitCode -eq -14 -and $x.timeoutClamped -eq $true) {
+            Ok "execute clamp -> exit_code=-14 clamped=true (eff=$($x.timeoutEffectiveMs)ms)"
         } else {
-            Bad "execute clamp: exit=$($x.exitCode) clamped=$($x.timeout_clamped)"
+            Bad "execute clamp: exit=$($x.exitCode) clamped=$($x.timeoutClamped)"
         }
     } else { Bad 'execute clamp: unexpected response' }
     Stop-Mcp $script:Proc
@@ -293,6 +293,13 @@ if ($NoExec -or -not $isAdmin) {
     $r0 = $b.body.results[0]
     if ($null -ne $b -and $r0.exitCode -eq 0 -and $r0.stdout -match 'hi') { Ok 'A2 run echo hi -> exitCode 0' } else { Bad "A2 run echo hi: $($b.text)" }
     Exec-Alive 'A2'
+    # A2b: default run (no timeout_sec) must not be clamped by the default script limit.
+    $b = Exec-Body 130 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","echo def"]})'
+    $r0 = $b.body.results[0]
+    if ($null -ne $b -and $b.isError -ne $true -and $r0.timeoutClamped -eq $false -and $r0.timeoutEffectiveMs -eq 300000) {
+        Ok "A2b default run not clamped (eff=$($r0.timeoutEffectiveMs)ms)"
+    } else { Bad "A2b default run: $($b.text)" }
+    Exec-Alive 'A2b'
     # A3: exit 3
     $b = Exec-Body 102 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","exit 3"]})'
     $r0 = $b.body.results[0]
@@ -386,14 +393,14 @@ if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'timeout') { Ok
 $b = Exec-Body 121 '1+1' 30000
 if ($null -ne $b -and $b.isError -ne $true -and $b.body.return -eq 2) { Ok 'C16 recovery after timeout' } else { Bad 'C16 recovery' }
 Exec-Alive 'C16'
-# C17: clamped run -> -14 and timeout_clamped true (needs SMB)
+# C17: clamped run -> -14 and timeoutClamped true (needs SMB)
 if ($NoExec -or -not $isAdmin) {
     Skip 'C17 clamp -14 (-NoExec or not elevated)'
     Skip 'C18 deadline (-NoExec or not elevated)'
 } else {
     $b = Exec-Body 122 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","ping","-n","20","127.0.0.1"],system:true,timeout_sec:60})' 60000 3
     $x = $b.body.results[0]
-    if ($null -ne $b -and $x.exitCode -eq -14 -and $x.timeout_clamped -eq $true) { Ok "C17 clamp -> exit_code=-14 clamped=true (eff=$($x.timeout_effective_ms))" } else { Bad "C17 clamp: $($b.text)" }
+    if ($null -ne $b -and $x.exitCode -eq -14 -and $x.timeoutClamped -eq $true) { Ok "C17 clamp -> exit_code=-14 clamped=true (eff=$($x.timeoutEffectiveMs))" } else { Bad "C17 clamp: $($b.text)" }
     Exec-Alive 'C17'
     $b = Exec-Body 123 'psexec.runAll(["127.0.0.1","127.0.0.1"], {command:"cmd",args:["/c","ping","-n","20","127.0.0.1"],system:true,timeout_sec:60,parallel:1})' 60000 3
     $rs = $b.body.results
@@ -411,13 +418,13 @@ $b = Exec-Body 125 $code5001 30000
 if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'too_large') { Ok 'C19 5001 bytes -> too_large' } else { Bad "C19 5001 bytes: $($b.text)" }
 # C20: logs truncated/dropped
 $b = Exec-Body 126 'for(let i=0;i<20;i++) console.log("x"+i); 1' 30000
-if ($null -ne $b -and $b.body.logs_truncated -eq $true -and $b.body.logs_dropped -eq 15) { Ok 'C20 logs_truncated dropped=15' } else { Bad "C20 logs: $($b.text)" }
+if ($null -ne $b -and $b.body.logsTruncated -eq $true -and $b.body.logsDropped -eq 15) { Ok 'C20 logsTruncated dropped=15' } else { Bad "C20 logs: $($b.text)" }
 # C21: huge result truncated at UTF-8 boundary
 $b = Exec-Body 127 '"a".repeat(1000)' 30000
-if ($null -ne $b -and $b.body.result_truncated -eq $true) {
+if ($null -ne $b -and $b.body.resultTruncated -eq $true) {
     $s = $b.body.return
     $last = [int][char]$s[$s.Length - 1]
-    if ($last -ne 0xFFFD) { Ok 'C21 result_truncated (no U+FFFD)' } else { Bad 'C21 result_truncated broke UTF-8' }
+    if ($last -ne 0xFFFD) { Ok 'C21 resultTruncated (no U+FFFD)' } else { Bad 'C21 resultTruncated broke UTF-8' }
 } else { Bad "C21 result: $($b.text)" }
 # C22: stack overflow keeps process alive
 $b = Exec-Body 128 'function f(){f()} f()' 30000

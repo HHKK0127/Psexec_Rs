@@ -313,12 +313,12 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
             let body = json!({
                 "return": o.value,
                 "logs": o.logs,
-                "logs_truncated": o.logs_truncated,
-                "logs_dropped": o.logs_dropped,
+                "logsTruncated": o.logs_truncated,
+                "logsDropped": o.logs_dropped,
                 "results": results,
                 "elapsedMs": start.elapsed().as_millis() as u64,
                 "truncated": false,
-                "result_truncated": o.result_truncated
+                "resultTruncated": o.result_truncated
             });
             let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
             ok(id, json!({"content": [{"type": "text", "text": text}]}))
@@ -326,6 +326,7 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
         Err(e) => {
             // 失敗は構造化 JSON（`code` / `name` / `message` / `line` / `column` /
             // `stack` / `source_line` / `caret` / `value` / `logs`）。プロセスは生き残る。
+            // JSON のキーは camelCase（`source_line` と `enum_error` は既存の契約名）。
             let body = crate::jsengine::error_json(&e);
             ok(
                 id,
@@ -670,8 +671,8 @@ fn run_json(
             "stderr": r.stderr,
             "durationMs": r.duration_ms,
             "ok": r.exit_code == 0,
-            "timeout_clamped": clamped,
-            "timeout_effective_ms": effective_ms
+            "timeoutClamped": clamped,
+            "timeoutEffectiveMs": effective_ms
             })
         }
         Err(e) => json!({
