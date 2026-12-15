@@ -339,9 +339,17 @@ if ($NoExec -or -not $isAdmin) {
         $allNull = (@($rs | Where-Object { $null -ne $_.stdout -or $null -ne $_.stderr }).Count -eq 0)
         $tr = @($rs | Where-Object { $_.stdoutTruncated -eq $true })
         $mk = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('[... truncated: response budget]'))
-        if ($allNull -and $tr.Count -ge 1 -and $tr[0].stdoutBase64 -eq $mk -and $b.text.Length -lt 75000) {
-            Ok "A2e raw response budget (truncated=$($tr.Count)/2, len=$($b.text.Length))"
-        } else { Bad "A2e raw response budget: tr=$($tr.Count) allNull=$allNull len=$($b.text.Length)" }
+        $flagOk = $true
+        foreach ($x in $rs) {
+            if ($x.stdoutBase64 -eq $mk) {
+                if ($x.stdoutTruncated -ne $true -or $x.stderrTruncated -ne $true) { $flagOk = $false }
+            } else {
+                if ($x.stdoutTruncated -ne $false -or $x.stderrTruncated -ne $false) { $flagOk = $false }
+            }
+        }
+        if ($allNull -and $flagOk -and $tr.Count -ge 1 -and $tr[0].stdoutBase64 -eq $mk -and $b.text.Length -lt 75000) {
+            Ok "A2e raw response budget (truncated=$($tr.Count)/2, flags=ok, len=$($b.text.Length))"
+        } else { Bad "A2e raw response budget: tr=$($tr.Count) allNull=$allNull flags=$flagOk len=$($b.text.Length)" }
     } else { Bad "A2e raw response cap: $($b.text)" }
     Exec-Alive 'A2e'
     Stop-Mcp $script:Proc
@@ -397,6 +405,45 @@ if ($NoExec -or -not $isAdmin) {
     $rs = $b.body.results
     if ($null -ne $b -and $rs.Count -eq 2 -and $rs[0].stdout -eq $expJp -and $rs[1].stdout -eq $expJp) { Ok 'A16 runatll encoding cp932' } else { Bad "A16 runatll encoding: $($b.text)" }
     Remove-Item $fCp,$fUt -Force -ea 0
+    # A17/A18: raw + execute timeout / oom keeps partial results[] (stdoutBase64).
+    Stop-Mcp $script:Proc
+    $script:Proc = Start-Mcp -ExtraArgs @('--mcp-js-time-limit', '500', '--mcp-mem-limit', '8388608')
+    $b = Exec-Body 147 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","echo RAW-TIMEOUT"],encoding:"raw"}); while(true){}' 90000
+    if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'timeout' -and $b.body.results.Count -eq 1) {
+        $r0 = $b.body.results[0]
+        $dec = '<bad>'
+        try { $dec = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($r0.stdoutBase64)) } catch { $dec = '<bad>' }
+        if ($null -eq $r0.stdout -and $dec -eq "RAW-TIMEOUT`r`n") { Ok 'A17 raw + timeout keeps partial stdoutBase64' }
+        else { Bad "A17 raw + timeout: dec=[$dec] stdout=$($r0.stdout)" }
+    } else { Bad "A17 raw + timeout: $($b.text)" }
+    $b = Exec-Body 148 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","echo RAW-OOM"],encoding:"raw"}); let a=[]; while(true) a.push(new Array(100000))' 90000
+    if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'oom' -and $b.body.results.Count -eq 1) {
+        $r0 = $b.body.results[0]
+        $dec = '<bad>'
+        try { $dec = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($r0.stdoutBase64)) } catch { $dec = '<bad>' }
+        if ($null -eq $r0.stdout -and $dec -eq "RAW-OOM`r`n") { Ok 'A18 raw + oom keeps partial stdoutBase64' }
+        else { Bad "A18 raw + oom: dec=[$dec] stdout=$($r0.stdout)" }
+    } else { Bad "A18 raw + oom: $($b.text)" }
+    # A19: raw + child timeout (-10) keeps partial bytes in stdoutBase64.
+    $b = Exec-Body 149 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","echo PART & ping -n 20 127.0.0.1"],encoding:"raw",timeout_sec:1})' 90000
+    if ($null -ne $b -and $b.isError -ne $true -and $b.body.results.Count -eq 1) {
+        $r0 = $b.body.results[0]
+        $dec = '<bad>'
+        try { $dec = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($r0.stdoutBase64)) } catch { $dec = '<bad>' }
+        if ($r0.exitCode -eq -10 -and $null -eq $r0.stdout -and $dec -match 'PART') { Ok "A19 raw + child timeout keeps partial bytes (exit=$($r0.exitCode))" }
+        else { Bad "A19 raw + child timeout: exit=$($r0.exitCode) dec=[$dec] stdout=$($r0.stdout)" }
+    } else { Bad "A19 raw + child timeout: $($b.text)" }
+    # A21: raw + maxBody rounds to a multiple of 4 and remains decodable.
+    Stop-Mcp $script:Proc
+    $script:Proc = Start-Mcp -ExtraArgs @('--mcp-max-body', '64')
+    $b = Exec-Body 150 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","for /l %i in (1,1,300) do @echo 0123456789"],encoding:"raw"}).stdoutBase64' 90000
+    if ($null -ne $b -and $b.isError -ne $true -and $b.body.resultTruncated -eq $true) {
+        $s = [string]$b.body.return
+        $decLen = -1
+        try { $decLen = [Convert]::FromBase64String($s).Length } catch { $decLen = -1 }
+        if ($s.Length -eq 64 -and $s.Length % 4 -eq 0 -and $decLen -eq 48) { Ok "A21 raw maxBody rounded (len=$($s.Length) decoded=$decLen)" }
+        else { Bad "A21 raw maxBody: len=$($s.Length) decoded=$decLen return=[$s]" }
+    } else { Bad "A21 raw maxBody: $($b.text)" }
 }
 # A6: disallowed host mixed into runAll (separate server with --allow-host 127.0.0.1)
 Stop-Mcp $script:Proc
@@ -441,6 +488,9 @@ if ($null -ne $b -and $ret -like 'type|*' -and $ret -match 'auto' -and $ret -mat
 } else { Bad "A15 invalid encoding run: $($b.text)" }
 $b = Exec-Body 146 'try { psexec.runAll(["127.0.0.1"], {command:"cmd",encoding:"bogus"}); "nothrow" } catch (e) { e.code }'
 if ($null -ne $b -and $b.body.return -eq 'type') { Ok 'A15 runatll invalid encoding -> code=type' } else { Bad "A15 invalid encoding runAll: $($b.text)" }
+# A20: psexec.hosts rejects encoding with TypeError (code "type").
+$b = Exec-Body 151 'try { psexec.hosts({encoding:"cp932"}); "nothrow" } catch (e) { e.code }'
+if ($null -ne $b -and $b.body.return -eq 'type') { Ok 'A20 hosts encoding -> code=type' } else { Bad "A20 hosts encoding: $($b.text)" }
 
 Write-Host "=== MCP execute acceptance B (error shaping) ===" -ForegroundColor Cyan
 # B11: throw new Error('x')

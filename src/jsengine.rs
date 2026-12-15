@@ -14,7 +14,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -42,6 +42,9 @@ pub struct Deadline {
     js_limit_ms: Arc<AtomicU64>,
     /// 現在の JS 区間の終了時刻（`total_start` からの ms）。`u64::MAX` = 停止中。
     js_deadline_at: Arc<AtomicU64>,
+    /// このスクリプト中に `encoding: "raw"` のホスト呼び出しを行ったか。
+    /// `maxBody` の切り詰めを 4 の倍数境界に丸める判断に使う。
+    raw_used: Arc<AtomicBool>,
 }
 
 impl Deadline {
@@ -51,7 +54,18 @@ impl Deadline {
             total_limit_ms: Arc::new(AtomicU64::new(u64::MAX)),
             js_limit_ms: Arc::new(AtomicU64::new(u64::MAX)),
             js_deadline_at: Arc::new(AtomicU64::new(u64::MAX)),
+            raw_used: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// `encoding: "raw"` の呼び出しがあったことを記録する。
+    pub fn mark_raw(&self) {
+        self.raw_used.store(true, Ordering::Relaxed);
+    }
+
+    /// このスクリプト中に raw を使ったか。
+    pub fn raw_used(&self) -> bool {
+        self.raw_used.load(Ordering::Relaxed)
     }
 
     /// 2 本の予算を設定する（スクリプトの実行開始時に呼ぶ）。
@@ -104,6 +118,7 @@ impl Deadline {
     pub fn clear(&self) {
         self.total_limit_ms.store(u64::MAX, Ordering::Relaxed);
         self.js_deadline_at.store(u64::MAX, Ordering::Relaxed);
+        self.raw_used.store(false, Ordering::Relaxed);
     }
 }
 
@@ -496,7 +511,7 @@ fn run_script<'js>(
             .map_err(|e| classify(ctx, e, dl.expired(), extract, mem_limited, script))?;
         serde_json::from_str(&s).unwrap_or(Value::Null)
     };
-    let (value, result_truncated) = cap_value(value, limits.max_body);
+    let (value, result_truncated) = cap_value(value, limits.max_body, dl.raw_used());
     Ok(Outcome {
         value,
         logs: Vec::new(),
@@ -507,14 +522,37 @@ fn run_script<'js>(
 }
 
 /// 戻り値のシリアライズが `max_body` を超えたら、UTF-8 境界で切って文字列にする。
-fn cap_value(value: Value, max_body: usize) -> (Value, bool) {
+///
+/// `raw` を使ったスクリプトでは base64 が切れて復号できなくなるのを避けるため、
+/// 切り詰め位置を 4 の倍数に丸める。さらに `return` が base64 文字列そのものなら、
+/// 引用符を含めず 4 の倍数文字の base64 を返す（復号可能）。`raw` 以外は従来どおり。
+fn cap_value(value: Value, max_body: usize, raw: bool) -> (Value, bool) {
     let s = serde_json::to_string(&value).unwrap_or_else(|_| "null".to_string());
     if s.len() <= max_body {
         return (value, false);
     }
+    if raw {
+        if let Value::String(sv) = &value {
+            let is_b64 = !sv.is_empty()
+                && sv
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=');
+            if is_b64 {
+                let mut n = sv.len().min(max_body);
+                n -= n % 4;
+                return (Value::String(sv[..n].to_string()), true);
+            }
+        }
+    }
     let mut end = max_body;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
+    if raw {
+        while end > 0 && (!s.is_char_boundary(end) || end % 4 != 0) {
+            end -= 1;
+        }
+    } else {
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
     }
     (Value::String(s[..end].to_string()), true)
 }
@@ -1345,6 +1383,36 @@ mod tests {
         };
         let o = run("'a'.repeat(1000)", &limits, Arc::new(NoApi)).expect("run");
         assert!(o.result_truncated);
+    }
+
+    #[test]
+    fn raw_body_truncation_rounds_to_multiple_of_four() {
+        // raw の結果オブジェクト: JSON 文字列の切り詰め位置が 4 の倍数になる。
+        let big = serde_json::json!({"ok": true, "stdout": null, "stdoutBase64": "A".repeat(1000)});
+        let (v, trunc) = cap_value(big, 101, true);
+        assert!(trunc);
+        let s = v.as_str().expect("string");
+        assert_eq!(s.len() % 4, 0, "len={}", s.len());
+        assert!(s.len() <= 101);
+
+        // return が base64 文字列そのものなら、引用符を含めず 4 の倍数文字を返す（復号可能）。
+        let b64 = "QUJD".repeat(100); // 400 文字
+        let (v, trunc) = cap_value(Value::String(b64), 64, true);
+        assert!(trunc);
+        let s = v.as_str().expect("string");
+        assert_eq!(s.len(), 64);
+        assert_eq!(s.len() % 4, 0);
+        assert!(s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'='));
+
+        // raw 以外は従来どおり（4 の倍数に丸めない）。
+        let (v, trunc) = cap_value(serde_json::json!("X".repeat(100)), 63, false);
+        assert!(trunc);
+        assert_eq!(v.as_str().unwrap().len(), 63);
+
+        // raw でも上限以内なら触らない。
+        let (v, trunc) = cap_value(serde_json::json!({"stdoutBase64": "QUJD"}), 100, true);
+        assert!(!trunc);
+        assert!(v.is_object());
     }
 
     #[test]

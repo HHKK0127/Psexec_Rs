@@ -13,6 +13,13 @@
 - `--mcp-max-response` は base64 後（シリアライズ後）の長さで判定する。`raw` で上限を超えた結果は
   `stdoutBase64` / `stderrBase64` をマーカーの base64 に置換し、`stdoutTruncated` / `stderrTruncated` を立てる
 
+### 修正
+
+- `raw` 使用時の `--mcp-max-body` 切り詰めを 4 の倍数境界に丸める（base64 文字列そのものの `return` は復号可能な 4 の倍数文字）
+- `raw` の応答上限超過で `stdoutTruncated` / `stderrTruncated` が立つことをテストで固定（`A2e`）
+- `raw` + 子のタイムアウトは部分出力を `stdoutBase64` に残し、`execute` の `timeout` / `oom` でも途中の `results[]` をエラー JSON に含める
+- `psexec.hosts({encoding})` は黙って無視せず `TypeError`（`code: "type"`）で拒否する
+
 ### その他
 
 - CI ワークフローに `timeout-minutes: 20` を指定

@@ -177,7 +177,10 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 - 許可値は `"auto"` / `"utf8"` / `"cp932"` / `"raw"`。それ以外（`"sjis"` など）や文字列以外は `TypeError`（`code: "type"`）で、`message` に許可値を列挙します（`A15`）。
 - `encoding: "raw"` のときは `stdout` / `stderr` を `null` にし、`stdoutBase64` / `stderrBase64` に生バイトの標準 base64（パディングあり）を入れます。検出しないので `encodingRecovered` は出しません（`A13`）。
 - `--mcp-max-response` は base64 後のシリアライズ長で判定します。`raw` で上限を超えた結果は `stdoutBase64` / `stderrBase64` を `[... truncated: response budget]` の base64 に置換し、`stdoutTruncated` / `stderrTruncated` を立てます（`A2e`）。
-- `psexec.runAll` の `opts` も同じ規則です（各要素に適用。`A16`）。`psexec.hosts` に `encoding` はありません（列挙は JSON のみ）。
+- `psexec.runAll` の `opts` も同じ規則です（各要素に適用。`A16`）。`psexec.hosts` に `encoding` はありません。渡すと `TypeError`（`code: "type"`）で拒否します（`A20`）。
+- `raw` + `runAll` で結果配列をそのまま `return` すると、`results[]` と `return`（`maxBody` の枠）の両方に base64 が載って倍になります。`return` には `.length` など小さな値を返してください。
+- `raw` と実行エラー: 子プロセスが時間切れ（`exitCode: -10` / `-14`）しても、そこまでの出力が `stdoutBase64` / `stderrBase64` に残ります（`A19`）。`execute` 自体が `timeout` / `oom` で失敗しても、それまでに集めた `results[]` はエラー JSON に含まれます（`A17` / `A18`）。
+- `maxBody` と `raw`: `resultTruncated: true` のとき、`raw` 使用時は切り詰め位置を 4 の倍数に丸めます。`return` が base64 文字列そのものなら、引用符を含めず 4 の倍数文字の復号可能な base64 を返します（`A21`）。`raw` を使わないスクリプトの切り詰めは従来どおりです。
 
 ### `psexec.runAll(hosts, opts)`
 
@@ -300,7 +303,8 @@ duration_ms=2138
   "line": 3, "column": 9, "stack": "  at script:3:9",
   "sourceLine": "let c = ;", "caret": "        ^",
   "value": null,
-  "logs": [], "logsTruncated": false, "logsDropped": 0
+  "logs": [], "logsTruncated": false, "logsDropped": 0,
+  "results": []
 }
 ```
 
@@ -311,7 +315,7 @@ duration_ms=2138
 - `name` は 256 バイト、`message` は 4096 バイトで切り、切ったときは末尾に `…` を付けます。
 - `stack` は上位 10 フレーム・合計 8 KiB。`eval_script` は `script`、ホスト関数や rquickjs 内部は `native` と表記します（`B11`: 10 行以下）。
 - `message` / `stack` にホストの実パス（`C:\...` と `/build`）を出しません（`B11` / `B12` / `B15` で検査）。
-- **エラー時も `logs` を返します**（例外前に出したログを捨てません。`B14`）。
+- **エラー時も `logs` を返します**（例外前に出したログを捨てません。`B14`）。同様に、それまでに集めた `results[]` も返します（`timeout` / `oom` でも途中の `raw` 出力が残ります。`A17` / `A18`）。`--mcp-max-response` の上限はここでも適用されます。
 - 位置が取れない構文エラーは `line` / `column` / `caret` を `null` にし、`code: "syntax"` は維持します。
 - 暴走しても**プロセスは生き残ります**（`C16` のタイムアウト後、`C22` のスタック後、グループ C の後で既定サーバが生存）。
 
@@ -340,7 +344,7 @@ duration_ms=2138
 - **2 本の予算は別物**: `--mcp-js-time-limit`（既定 30 秒）は割り込みハンドラが**JS 実行中だけ**見ます。`psexec.run` / `runAll` / `hosts` の前後で 30 秒から張り直すので、ホスト呼び出しが長くても JS 予算を食いません（`A2c`）。`--mcp-time-limit`（既定 360 秒）は**スクリプト全体**の締切で、`timeout_sec` のクランプと「もう始めない」判定に使います。`while(true){}` は既定で 30 秒で止まり、6 分は待ちません（`A1b`）。
 - **JS の時間制限は子プロセスを切らない**: JS 予算が止めるのは JS スレッドだけです。実行中の子プロセス自体は `psexec.run` に渡した `timeout_sec`（クランプ後は `-t` として渡る）で切れます。JS を打ち切ってもサーバのプロセスは生き続けます（`C16` / `C22`）。
 - **ログの切り詰め**: `--mcp-max-logs 5` で 20 件出した場合、5 件を残して 15 件を捨て、`logsTruncated: true`、`logsDropped: 15` になります（`C20`）。1 件が `--mcp-max-log-bytes` を超えたら末尾 `…` 付きで切り、`logsTruncated: true` になります。
-- **戻り値の切り詰め**: `return` の JSON が `--mcp-max-body` を超えたら文字列として UTF-8 境界で切り、`resultTruncated: true` を付けます（`C21`）。
+- **戻り値の切り詰め**: `return` の JSON が `--mcp-max-body` を超えたら文字列として UTF-8 境界で切り、`resultTruncated: true` を付けます（`C21`）。`raw` 使用時は 4 の倍数境界に丸め、base64 文字列そのものの `return` は 4 の倍数文字の復号可能な base64 を返します（`A21`）。
 - **レスポンス総量の切り詰め**: `results[]` の累積が `--mcp-max-response` を超えたら、その結果の `stdout` / `stderr` を `[... truncated: response budget]` に置換し、`stdoutTruncated` / `stderrTruncated` を `true` にします。JSON の構造と件数は変えないので、クライアントは常にパースできます（`A2d`）。
 - Runtime/Context は**リクエストごとに作り直す**ので、OOM 後も次の実行に影響しません。
 - 暴走は**プロセスを殺さず** `isError` で返します。
@@ -384,7 +388,7 @@ powershell -File tests\mcp.ps1 -NoExec
 
 - `-NoExec` は **SMB を実行するケースを skip** します: `psexec_run exit_code=0`、`A2`〜`A7`、`A2e`、`A11`〜`A14`、`A16`、`C17`、`C18`、および非昇格の `psexec_run` メッセージ。
 - 非管理者で実行した場合も SMB ケースは skip され（失敗にはなりません）、`execute` は非昇格のため skip されます。CI は `-NoExec` で実行します。
-- 実測: フル **pass 75** / `-NoExec` **pass 48**（`ALL OK`）。
+- 実測: フル **pass 80** / `-NoExec` **pass 49**（`ALL OK`）。
 - 各 stdout 行は `ConvertFrom-Json` を通します。非 JSON は即 FAIL（stdout 汚染の検出。`A8b` は `console.log` + 例外時の生応答行が JSON であることを確認）。
 
 ### ケース ID 対応表
@@ -413,6 +417,11 @@ powershell -File tests\mcp.ps1 -NoExec
 | `A14` | `encoding` 省略（`auto`）は従来どおり（CP932 を自動判定） |
 | `A15` | `encoding: "sjis"` / `"bogus"` → `code: "type"`（許容値の列挙を含む） |
 | `A16` | `runAll` の `opts.encoding: "cp932"` が各要素に適用される |
+| `A17` | `raw` + `execute` タイムアウト → エラー JSON の `results[0].stdoutBase64` に途中の出力が残る（`stdout` は `null`） |
+| `A18` | `raw` + `oom` → 同上 |
+| `A19` | `raw` + 子のタイムアウト（`exitCode: -10`）→ 部分的バイトが `stdoutBase64` に残る |
+| `A20` | `psexec.hosts({encoding: "cp932"})` → `code: "type"` |
+| `A21` | `raw` + `--mcp-max-body 64` → `resultTruncated: true`、`return` は 64 文字（4 の倍数）で base64 復号可能（48 バイト） |
 | `B11` | `throw new Error` → `code: "error"`、`line`/`column` が整数、`stack` 10 行以下、ホストパスなし |
 | `B12` | 構文エラー → 2 行目、`caret` が `;` の下、`logs` 空、ホストパスなし |
 | `B13` | `throw 42` → `code: "throw"`、`value: 42` |

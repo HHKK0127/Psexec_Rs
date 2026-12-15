@@ -331,8 +331,18 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
         }
         Err(e) => {
             // 失敗は構造化 JSON（`code` / `name` / `message` / `line` / `column` /
-            // `stack` / `sourceLine` / `caret` / `value` / `logs`）。プロセスは生き残る。
-            let body = crate::jsengine::error_json(&e);
+            // `stack` / `sourceLine` / `caret` / `value` / `logs` / `results`）。
+            // タイムアウト・OOM でも、途中までに集めた results[] を残す（raw の部分出力を含む）。
+            let mut body = crate::jsengine::error_json(&e);
+            let mut results = api
+                .results
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            cap_response(&mut results, limits.max_response);
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("results".to_string(), Value::Array(results));
+            }
             ok(
                 id,
                 json!({
@@ -519,6 +529,15 @@ fn hosts_json(
     cache: &std::sync::Mutex<Option<crate::client::HostEnum>>,
     dl: Option<&crate::jsengine::Deadline>,
 ) -> Result<Value, Value> {
+    // 列挙は JSON のみで出力の文字コード変換を行わないため、`encoding` は受け付けない
+    // （黙って無視せず TypeError で弾く）。
+    if opts.get("encoding").is_some() {
+        return Err(json!({
+            "name": "TypeError",
+            "code": "type",
+            "message": "psexec.hosts does not accept encoding"
+        }));
+    }
     let limit = parse_limit(opts)?;
     // 生の全件をキャッシュする（`limit` はキャッシュ後に適用する）。
     let cached = cache
@@ -725,6 +744,12 @@ fn run_json(
             });
         }
     };
+    if encoding == "raw" {
+        // スクリプトの戻り値切り詰め（maxBody）が base64 を割らないよう、raw 使用を記録する。
+        if let Some(d) = dl {
+            d.mark_raw();
+        }
+    }
     // スクリプト全体の締切が来ていたら、ホスト呼び出しを始めない。
     let remaining = dl.and_then(|d| d.remaining_ms());
     if remaining == Some(0) {
@@ -1663,5 +1688,16 @@ mod temp_password_tests {
         assert_eq!(parse_limit(&json!({"limit": -1})).unwrap_err()["name"], json!("TypeError"));
         assert_eq!(parse_limit(&json!({"limit": 1.5})).unwrap_err()["code"], json!("type"));
         assert_eq!(parse_limit(&json!({"limit": "2"})).unwrap_err()["code"], json!("type"));
+    }
+
+    #[test]
+    fn hosts_rejects_encoding() {
+        let cache = std::sync::Mutex::new(None);
+        let e = hosts_json(&json!({"encoding": "cp932"}), &cache, None).unwrap_err();
+        assert_eq!(e["code"], json!("type"));
+        assert_eq!(e["name"], json!("TypeError"));
+        // 列挙は走らず即座に拒否される（DC が無くても同じ結果）。
+        let e = hosts_json(&json!({"encoding": "auto", "limit": 5}), &cache, None).unwrap_err();
+        assert_eq!(e["code"], json!("type"));
     }
 }
