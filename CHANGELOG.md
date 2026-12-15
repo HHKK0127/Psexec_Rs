@@ -2,6 +2,32 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.4.0] - 2026-12-15
+
+MCP に Code Mode（`execute` ツール）を追加した機能版。リモート実行を JavaScript から同期呼び出しできる。
+
+### 追加
+
+- **MCP Code Mode**: 単一の `execute` ツール。スクリプトから見えるのは `psexec.run` / `psexec.runAll` / `psexec.hosts` / `psexec.limits` と `console.*` だけ（同期のみ。FS・ネットワーク・タイマーは不可）。`psexec.run` は子プロセスを二重に起動せず `run_host` を直接呼ぶ
+- **実行制限**（`--mcp-*`）: 時間（既定 6 分）・メモリ 64 MiB・スタック 2 MiB・ログ 1000 件 / 1 件 4096 B / 合計 256 KiB・戻り値 1 MiB・スクリプト 256 KiB。`execute.timeout_sec`（1〜3600 秒）が優先
+- **例外の構造化**: `code` の閉集合（`syntax` / `error` / `throw` / `timeout` / `oom` / `stack` / `too_large`）。1 始まりの行・列、`source_line`、`caret`、自前スタック（10 フレーム・8 KiB）、ホストパス除去、非 Error の throw、エラー時もログ保持
+- **`psexec.hosts`**: DC からのドメイン列挙。戻り値は `{hosts,total,truncated,partial,enum_error}`。正規化・重複排除・ソート、`limit`、`timeoutSec`。列挙は許可リストで絞らない
+- **`psexec.runAll`**: 入力順、`parallel` は 16 クランプ、許可外はその要素だけ `{ok:false}`、1 ホスト 1 回の sweep
+- **`-14`（`EXIT_MCP_TIMEOUT`）**: MCP の wall-clock 打ち切り。クランプ由来の `-10` も `-14` に読み替える
+- `tests/mcp.ps1` に execute 受け入れ A1〜C22（フル 58 チェック、`-NoExec` 42）
+
+### 変更
+
+- **JSON の面を camelCase に統一**: `exitCode` / `timeoutClamped` / `timeoutEffectiveMs` / `logsTruncated` / `logsDropped` / `resultTruncated`
+- **締切の共有**: `Deadline` をホスト呼び出しにも共有し、`timeout_sec` / `timeoutSec` を残り時間へクランプ。既定の `--mcp-time-limit` は 360000 ms（6 分）にし、`timeout_sec` 省略時の `run`（300 秒）がクランプされないようにした
+- **`-l` の `TokenElevationType` 対応**: `Full` はリンクトークン（フィルタ済み）へ差し替え、`Limited` / `Default` はそのまま使う。Administrators が deny-only にならなければ警告 1 行
+- **ホスト名の匿名化方針**: 検証に使ったホスト名（`K[0-9]{5}`）は資産タグとして残し、DC・ユーザー・ドメイン・氏名・IP は匿名化する（`docs/ROADMAP.md`）
+
+### 修正
+
+- `-l` でログオン画面のまま（`WTSQueryUserToken` が 1008）のときに `-9` になっていたのを、セッション 0 の制限トークンで続行するよう修正
+- `-l` の `Default` 枝で誤って `[info] ... フィルタ済みトークン` を出していたのを修正
+
 ## [0.3.5] - 2026-12-13
 
 読み取り専用コードレビューの所見を反映した安定化の版。機能追加はなし。
