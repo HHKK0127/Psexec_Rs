@@ -351,6 +351,32 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
 /// （本文の全体は `maxBody` と `maxLogs*` が別に押さえる）。
 const RESPONSE_BUDGET_MARKER: &str = "[... truncated: response budget]";
 
+/// 標準の base64（パディングあり、44 文字の英数字+/）で符号化する。
+/// `raw` の出力を JSON に載せるためだけに使う（依存を増やさない）。
+fn b64_encode(input: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            T[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 fn cap_response(results: &mut [Value], max: usize) {
     if max == 0 {
         return;
@@ -363,22 +389,42 @@ fn cap_response(results: &mut [Value], max: usize) {
             continue;
         }
         if let Some(obj) = r.as_object_mut() {
-            let out_len = obj.get("stdout").and_then(|v| v.as_str()).map(str::len).unwrap_or(0);
-            let err_len = obj.get("stderr").and_then(|v| v.as_str()).map(str::len).unwrap_or(0);
-            if out_len > 0 {
-                obj.insert(
-                    "stdout".to_string(),
-                    Value::String(RESPONSE_BUDGET_MARKER.to_string()),
-                );
+            // `raw` は `stdout`/`stderr` が null で、本文は `stdoutBase64`/`stderrBase64` に
+            // ある。判定はこの base64 後の文字列を含むシリアライズ長で行っている。
+            let raw = obj.contains_key("stdoutBase64") || obj.contains_key("stderrBase64");
+            if raw {
+                let b64_marker = b64_encode(RESPONSE_BUDGET_MARKER.as_bytes());
+                for (key, flag) in [
+                    ("stdoutBase64", "stdoutTruncated"),
+                    ("stderrBase64", "stderrTruncated"),
+                ] {
+                    let non_empty = obj
+                        .get(key)
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| !s.is_empty());
+                    if non_empty {
+                        obj.insert(key.to_string(), Value::String(b64_marker.clone()));
+                    }
+                    obj.insert(flag.to_string(), Value::Bool(true));
+                }
+            } else {
+                let out_len = obj.get("stdout").and_then(|v| v.as_str()).map(str::len).unwrap_or(0);
+                let err_len = obj.get("stderr").and_then(|v| v.as_str()).map(str::len).unwrap_or(0);
+                if out_len > 0 {
+                    obj.insert(
+                        "stdout".to_string(),
+                        Value::String(RESPONSE_BUDGET_MARKER.to_string()),
+                    );
+                }
+                if err_len > 0 {
+                    obj.insert(
+                        "stderr".to_string(),
+                        Value::String(RESPONSE_BUDGET_MARKER.to_string()),
+                    );
+                }
+                obj.insert("stdoutTruncated".to_string(), Value::Bool(true));
+                obj.insert("stderrTruncated".to_string(), Value::Bool(true));
             }
-            if err_len > 0 {
-                obj.insert(
-                    "stderr".to_string(),
-                    Value::String(RESPONSE_BUDGET_MARKER.to_string()),
-                );
-            }
-            obj.insert("stdoutTruncated".to_string(), Value::Bool(true));
-            obj.insert("stderrTruncated".to_string(), Value::Bool(true));
             let new_size = serde_json::to_string(r).map(|s| s.len()).unwrap_or(0);
             used = used.saturating_add(new_size);
         }
@@ -662,6 +708,23 @@ fn run_json(
     if host.is_empty() {
         return json!({"ok": false, "error": "host is required"});
     }
+    // 文字コード（`--encoding` と同じ経路）。既定は `auto`。
+    // `raw` は生バイトを base64 で返す（`stdout`/`stderr` は null）。
+    let encoding = match opts.get("encoding") {
+        None => "auto",
+        Some(Value::String(s)) if matches!(s.as_str(), "auto" | "utf8" | "cp932" | "raw") => {
+            s.as_str()
+        }
+        Some(_) => {
+            return json!({
+                "ok": false, "host": host,
+                "error": {
+                    "code": "type",
+                    "message": "encoding must be one of \"auto\", \"utf8\", \"cp932\", \"raw\""
+                }
+            });
+        }
+    };
     // スクリプト全体の締切が来ていたら、ホスト呼び出しを始めない。
     let remaining = dl.and_then(|d| d.remaining_ms());
     if remaining == Some(0) {
@@ -720,18 +783,28 @@ fn run_json(
             // クランプ由来の時間切れは `-14` に寄せる（子の `-10` は「子自身の -t 超過」の
             // 意味なので、締切のせいで落ちたことを呼び出し側が区別できるようにする）。
             let code = map_clamped_exit(clamped, r.exit_code);
-            json!({
-            "host": host,
-            "exitCode": code,
-            "stdout": r.stdout,
-            "stderr": r.stderr,
-            "durationMs": r.duration_ms,
-            "ok": r.exit_code == 0,
-            "timeoutClamped": clamped,
-            "timeoutEffectiveMs": effective_ms,
-            "stdoutTruncated": r.stdout_truncated,
-            "stderrTruncated": r.stderr_truncated
-            })
+            let mut obj = json!({
+                "host": host,
+                "exitCode": code,
+                "durationMs": r.duration_ms,
+                "ok": r.exit_code == 0,
+                "timeoutClamped": clamped,
+                "timeoutEffectiveMs": effective_ms,
+                "stdoutTruncated": r.stdout_truncated,
+                "stderrTruncated": r.stderr_truncated
+            });
+            if encoding == "raw" {
+                // raw は生バイトを base64 で返す。`stdout`/`stderr` は null にして
+                // 二重解釈を防ぐ。検出しないので `encodingRecovered` は出さない。
+                obj["stdout"] = Value::Null;
+                obj["stderr"] = Value::Null;
+                obj["stdoutBase64"] = Value::String(b64_encode(&r.stdout));
+                obj["stderrBase64"] = Value::String(b64_encode(&r.stderr));
+            } else {
+                obj["stdout"] = Value::String(String::from_utf8_lossy(&r.stdout).into_owned());
+                obj["stderr"] = Value::String(String::from_utf8_lossy(&r.stderr).into_owned());
+            }
+            obj
         }
         Err(e) => json!({
             "ok": false, "host": host,
@@ -1259,6 +1332,69 @@ mod tests {
 
     fn argv(v: Value) -> Vec<String> {
         build_argv(&v, 300, None)
+    }
+
+    #[test]
+    fn base64_vectors() {
+        assert_eq!(b64_encode(b""), "");
+        assert_eq!(b64_encode(b"f"), "Zg==");
+        assert_eq!(b64_encode(b"fo"), "Zm8=");
+        assert_eq!(b64_encode(b"foo"), "Zm9v");
+        assert_eq!(b64_encode(b"foobar"), "Zm9vYmFy");
+        // 0x00..=0xFF の全バイト（JSON に直接置けない生バイト）も安全に符号化できる。
+        let all: Vec<u8> = (0u8..=255).collect();
+        let enc = b64_encode(&all);
+        assert_eq!(enc.len(), 344);
+        assert!(enc
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/' || c == b'='));
+    }
+
+    #[test]
+    fn cap_response_handles_raw_base64() {
+        // raw の結果は stdout が null で本文は base64。base64 後の長さで判定する。
+        let big = b64_encode(&vec![b'a'; 300]); // 400 文字
+        let one = json!({
+            "host": "h", "stdout": null, "stderr": null,
+            "stdoutBase64": big, "stderrBase64": "",
+            "stdoutTruncated": false, "stderrTruncated": false
+        });
+        let mut rs = vec![one.clone(), one];
+        cap_response(&mut rs, 700);
+        assert_eq!(rs[0]["stdoutBase64"], Value::String(big));
+        assert_eq!(rs[0]["stdoutTruncated"], Value::Bool(false));
+        assert_eq!(rs[1]["stdout"], Value::Null);
+        assert_eq!(rs[1]["stdoutTruncated"], Value::Bool(true));
+        assert_eq!(rs[1]["stderrTruncated"], Value::Bool(true));
+        // 置換後はマーカーの base64（元の 400 文字より短い）。
+        let replaced = rs[1]["stdoutBase64"].as_str().unwrap();
+        assert_ne!(replaced, b64_encode(&vec![b'a'; 300]));
+        assert_eq!(
+            String::from_utf8_lossy(&b64_decode_for_test(replaced)),
+            RESPONSE_BUDGET_MARKER
+        );
+    }
+
+    /// テスト専用の最小 base64 デコーダ（往復検証用）。
+    fn b64_decode_for_test(s: &str) -> Vec<u8> {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let val = |c: u8| -> Option<u32> { T.iter().position(|&x| x == c).map(|i| i as u32) };
+        let bytes: Vec<u8> = s.bytes().filter(|&c| c != b'=').collect();
+        let mut out = Vec::new();
+        for chunk in bytes.chunks(4) {
+            let mut n = 0u32;
+            for (i, &c) in chunk.iter().enumerate() {
+                n |= val(c).unwrap() << (18 - 6 * i);
+            }
+            out.push((n >> 16) as u8);
+            if chunk.len() > 2 {
+                out.push((n >> 8) as u8);
+            }
+            if chunk.len() > 3 {
+                out.push(n as u8);
+            }
+        }
+        out
     }
 
     #[test]

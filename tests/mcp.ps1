@@ -332,6 +332,18 @@ if ($NoExec -or -not $isAdmin) {
         } else { Bad "A2d response budget flags: $($b.text)" }
     } else { Bad "A2d response cap: $($b.text)" }
     Exec-Alive 'A2d'
+    # A2e: response budget with raw counts the base64-expanded length (runAll parallel 2).
+    $b = Exec-Body 134 'psexec.runAll(["127.0.0.1","127.0.0.1"], {command:"cmd",args:["/c","for /l %i in (1,1,3000) do @echo 0123456789"],parallel:2,encoding:"raw"}).length'
+    if ($null -ne $b -and $b.isError -ne $true -and $b.body.return -eq 2 -and $b.body.results.Count -eq 2) {
+        $rs = $b.body.results
+        $allNull = (@($rs | Where-Object { $null -ne $_.stdout -or $null -ne $_.stderr }).Count -eq 0)
+        $tr = @($rs | Where-Object { $_.stdoutTruncated -eq $true })
+        $mk = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('[... truncated: response budget]'))
+        if ($allNull -and $tr.Count -ge 1 -and $tr[0].stdoutBase64 -eq $mk -and $b.text.Length -lt 75000) {
+            Ok "A2e raw response budget (truncated=$($tr.Count)/2, len=$($b.text.Length))"
+        } else { Bad "A2e raw response budget: tr=$($tr.Count) allNull=$allNull len=$($b.text.Length)" }
+    } else { Bad "A2e raw response cap: $($b.text)" }
+    Exec-Alive 'A2e'
     Stop-Mcp $script:Proc
     $script:Proc = Start-Mcp
     # A3: exit 3
@@ -354,6 +366,37 @@ if ($NoExec -or -not $isAdmin) {
     $b = Exec-Body 105 'const a=psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","echo one"]}); const b=psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","echo two"]}); ({a:a.ok,b:b.ok})'
     if ($null -ne $b -and $b.body.return.a -eq $true -and $b.body.return.b -eq $true) { Ok 'A7 same host twice ok' } else { Bad "A7 same host twice: $($b.text)" }
     Exec-Alive 'A7'
+    # Encoding tests (v0.4.2): A11 cp932, A12 utf8, A13 raw, A14 auto, A16 runAll.
+    $encDir = Join-Path $env:WINDIR 'Temp'
+    $fCp = Join-Path $encDir 'psexec_rs_enc_cp932.txt'
+    $fUt = Join-Path $encDir 'psexec_rs_enc_utf8.txt'
+    $jpBytesCp = [byte[]](0x83,0x65,0x83,0x58,0x83,0x67,0x0d,0x0a)
+    $jpBytesUt = [byte[]](0xE3,0x83,0x86,0xE3,0x82,0xB9,0xE3,0x83,0x88,0x0d,0x0a)
+    [IO.File]::WriteAllBytes($fCp, $jpBytesCp)
+    [IO.File]::WriteAllBytes($fUt, $jpBytesUt)
+    $jp = [string]::Concat([char]0x30C6, [char]0x30B9, [char]0x30C8)
+    $expJp = $jp + "`r`n"
+    $fCpJs = ($fCp | ConvertTo-Json -Compress)
+    $fUtJs = ($fUt | ConvertTo-Json -Compress)
+    $b = Exec-Body 140 ('psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","type",' + $fCpJs + '],encoding:"cp932"})')
+    $r0 = $b.body.results[0]
+    if ($null -ne $b -and $r0.stdout -eq $expJp -and $b.text.IndexOf([char]0xFFFD) -lt 0) { Ok 'A11 encoding cp932 decodes' } else { Bad "A11 encoding cp932: $($b.text)" }
+    $b = Exec-Body 141 ('psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","type",' + $fUtJs + '],encoding:"utf8"})')
+    $r0 = $b.body.results[0]
+    if ($null -ne $b -and $r0.stdout -eq $expJp) { Ok 'A12 encoding utf8 decodes' } else { Bad "A12 encoding utf8: $($b.text)" }
+    $b = Exec-Body 142 ('psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","type",' + $fCpJs + '],encoding:"raw"})')
+    $r0 = $b.body.results[0]
+    $expB64 = [Convert]::ToBase64String($jpBytesCp)
+    if ($null -ne $b -and $null -eq $r0.stdout -and $null -eq $r0.stderr -and $r0.stdoutBase64 -eq $expB64 -and $r0.stderrBase64 -eq '' -and $b.text -notmatch 'encodingRecovered') {
+        Ok 'A13 encoding raw -> stdout null + base64 roundtrip'
+    } else { Bad "A13 encoding raw: $($b.text)" }
+    $b = Exec-Body 143 ('psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","type",' + $fCpJs + ']})')
+    $r0 = $b.body.results[0]
+    if ($null -ne $b -and $r0.stdout -eq $expJp -and $b.text.IndexOf([char]0xFFFD) -lt 0) { Ok 'A14 encoding auto unchanged' } else { Bad "A14 encoding auto: $($b.text)" }
+    $b = Exec-Body 144 ('psexec.runAll(["127.0.0.1","127.0.0.1"], {command:"cmd",args:["/c","type",' + $fCpJs + '],parallel:2,encoding:"cp932"})')
+    $rs = $b.body.results
+    if ($null -ne $b -and $rs.Count -eq 2 -and $rs[0].stdout -eq $expJp -and $rs[1].stdout -eq $expJp) { Ok 'A16 runatll encoding cp932' } else { Bad "A16 runatll encoding: $($b.text)" }
+    Remove-Item $fCp,$fUt -Force -ea 0
 }
 # A6: disallowed host mixed into runAll (separate server with --allow-host 127.0.0.1)
 Stop-Mcp $script:Proc
@@ -390,6 +433,14 @@ if ($null -ne $b -and $b.body.return -eq '30000:7000') { Ok 'A9 limits jsTimeMs=
 # A10: unicode escape in code and round trip
 $b = Exec-Body 109 '"\u65e5\u672c\u8a9e"'
 if ($null -ne $b -and $b.body.return -eq [char]0x65E5 + [char]0x672C + [char]0x8A9E) { Ok 'A10 unicode round trip' } else { Bad "A10 unicode: $($b.text)" }
+# A15: invalid encoding -> TypeError (code "type") with allowed values, for run and runAll.
+$b = Exec-Body 145 'try { psexec.run({host:"127.0.0.1",command:"cmd",encoding:"sjis"}); "nothrow" } catch (e) { e.code + "|" + e.message }'
+$ret = $b.body.return
+if ($null -ne $b -and $ret -like 'type|*' -and $ret -match 'auto' -and $ret -match 'utf8' -and $ret -match 'cp932' -and $ret -match 'raw') {
+    Ok 'A15 invalid encoding -> code=type'
+} else { Bad "A15 invalid encoding run: $($b.text)" }
+$b = Exec-Body 146 'try { psexec.runAll(["127.0.0.1"], {command:"cmd",encoding:"bogus"}); "nothrow" } catch (e) { e.code }'
+if ($null -ne $b -and $b.body.return -eq 'type') { Ok 'A15 runatll invalid encoding -> code=type' } else { Bad "A15 invalid encoding runAll: $($b.text)" }
 
 Write-Host "=== MCP execute acceptance B (error shaping) ===" -ForegroundColor Cyan
 # B11: throw new Error('x')

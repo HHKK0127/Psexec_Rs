@@ -278,8 +278,10 @@ pub fn run(opts: &RunOptions) -> i32 {
 /// 出力は `Capture`（MCP の stdout を汚さない）。パスワードは**プロンプトしない**。
 pub(crate) struct HostRun {
     pub exit_code: i32,
-    pub stdout: String,
-    pub stderr: String,
+    /// デコード後の出力（`--encoding raw` のときは元のバイト列）。
+    /// `psexec.run` 側で `encoding` に応じて文字列か base64 に変換する。
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
     pub duration_ms: u128,
     /// stdout が `CAPTURE_LIMIT` を超えて切り捨てられたか。
     pub stdout_truncated: bool,
@@ -328,8 +330,8 @@ pub(crate) fn run_host_captured(opts: &RunOptions, host: &str, sweep: bool) -> R
     )?;
     Ok(HostRun {
         exit_code,
-        stdout: String::from_utf8_lossy(&cap.out).into_owned(),
-        stderr: String::from_utf8_lossy(&cap.err).into_owned(),
+        stdout: cap.out,
+        stderr: cap.err,
         duration_ms: start.elapsed().as_millis(),
         stdout_truncated: cap.out_truncated,
         stderr_truncated: cap.err_truncated,

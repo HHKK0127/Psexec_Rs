@@ -2,6 +2,21 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.4.2] - 2026-12-15
+
+### 追加
+
+- MCP `psexec.run` / `psexec.runAll` の `opts.encoding`（`"auto"` 既定 / `"utf8"` / `"cp932"` / `"raw"`）。
+  CLI の `--encoding` と同じ経路に渡す。不正値・文字列以外は `TypeError`（`code: "type"`）で許可値を列挙する
+- `encoding: "raw"` では `stdout` / `stderr` を `null` にし、`stdoutBase64` / `stderrBase64` に
+  生バイトの標準 base64 を返す。検出しないので `encodingRecovered` は出さない
+- `--mcp-max-response` は base64 後（シリアライズ後）の長さで判定する。`raw` で上限を超えた結果は
+  `stdoutBase64` / `stderrBase64` をマーカーの base64 に置換し、`stdoutTruncated` / `stderrTruncated` を立てる
+
+### その他
+
+- CI ワークフローに `timeout-minutes: 20` を指定
+
 ## [0.4.1] - 2026-12-15
 
 **破壊的変更を含む。** 0.4.0 の公開直後だったため、JSON のキー名を同一系列で修正した。

@@ -143,7 +143,8 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 | `ok` | `exitCode === 0` のとき `true`。非ゼロ終了は `ok: false`（例外にはしない） |
 | `host` | 対象ホスト |
 | `exitCode` | 終了コード（負値はツール自身のエラー。[終了コード表](#終了コード表) を参照） |
-| `stdout` / `stderr` | 子プロセスの出力（stdout と stderr は分離。`A4`） |
+| `stdout` / `stderr` | 子プロセスの出力（stdout と stderr は分離。`A4`）。`encoding: "raw"` のときは `null` |
+| `stdoutBase64` / `stderrBase64` | `encoding: "raw"` のときだけ入る生バイトの標準 base64（`A13`） |
 | `durationMs` | 所要ミリ秒 |
 | `timeoutClamped` | `timeout_sec` がスクリプトの締切で切り詰められたら `true` |
 | `timeoutEffectiveMs` | 実際に使った `timeout_sec * 1000` |
@@ -161,6 +162,22 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 `opts.timeout_sec` は既定 300 秒、上限 3600、`0` は 300 扱い。スクリプトの残り時間より長ければ残り時間へクランプします（`timeoutClamped: true`、`timeoutEffectiveMs` に実効値）。
 
 既定の `--mcp-time-limit` は 360000 ms（6 分）なので、`timeout_sec` を省略した 1 回の `run`（300 秒）はクランプされません（`A2b`: `timeoutClamped: false`、`timeoutEffectiveMs: 300000`）。
+
+#### `opts.encoding`（文字コード）
+
+`opts.encoding` は CLI の `--encoding` と同じ経路に渡します。既定は `"auto"` です。
+
+| 値 | 意味 |
+|---|---|
+| `"auto"`（既定） | ストリームごとに自動判定（UTF-8 / CP932。`A14`） |
+| `"utf8"` | UTF-8 として扱う（`A12`） |
+| `"cp932"` | CP932 として扱う（`A11`） |
+| `"raw"` | 検出も変換もせず生バイトを返す（`A13`） |
+
+- 許可値は `"auto"` / `"utf8"` / `"cp932"` / `"raw"`。それ以外（`"sjis"` など）や文字列以外は `TypeError`（`code: "type"`）で、`message` に許可値を列挙します（`A15`）。
+- `encoding: "raw"` のときは `stdout` / `stderr` を `null` にし、`stdoutBase64` / `stderrBase64` に生バイトの標準 base64（パディングあり）を入れます。検出しないので `encodingRecovered` は出しません（`A13`）。
+- `--mcp-max-response` は base64 後のシリアライズ長で判定します。`raw` で上限を超えた結果は `stdoutBase64` / `stderrBase64` を `[... truncated: response budget]` の base64 に置換し、`stdoutTruncated` / `stderrTruncated` を立てます（`A2e`）。
+- `psexec.runAll` の `opts` も同じ規則です（各要素に適用。`A16`）。`psexec.hosts` に `encoding` はありません（列挙は JSON のみ）。
 
 ### `psexec.runAll(hosts, opts)`
 
@@ -365,9 +382,9 @@ powershell -File tests\mcp.ps1
 powershell -File tests\mcp.ps1 -NoExec
 ```
 
-- `-NoExec` は **SMB を実行するケースを skip** します: `psexec_run exit_code=0`、`A2`〜`A7`、`C17`、`C18`、および非昇格の `psexec_run` メッセージ。
+- `-NoExec` は **SMB を実行するケースを skip** します: `psexec_run exit_code=0`、`A2`〜`A7`、`A2e`、`A11`〜`A14`、`A16`、`C17`、`C18`、および非昇格の `psexec_run` メッセージ。
 - 非管理者で実行した場合も SMB ケースは skip され（失敗にはなりません）、`execute` は非昇格のため skip されます。CI は `-NoExec` で実行します。
-- 実測: フル **pass 66** / `-NoExec` **pass 46**（`ALL OK`）。
+- 実測: フル **pass 75** / `-NoExec` **pass 48**（`ALL OK`）。
 - 各 stdout 行は `ConvertFrom-Json` を通します。非 JSON は即 FAIL（stdout 汚染の検出。`A8b` は `console.log` + 例外時の生応答行が JSON であることを確認）。
 
 ### ケース ID 対応表
@@ -380,6 +397,7 @@ powershell -File tests\mcp.ps1 -NoExec
 | `A2b` | `timeout_sec` 省略の既定 `run` → `timeoutClamped: false`、`timeoutEffectiveMs: 300000` |
 | `A2c` | `--mcp-js-time-limit 1000` でも 3 秒のホスト呼び出しは切られず `timeoutClamped: false` |
 | `A2d` | `--mcp-max-response 65536` + 3 ホスト大出力 → JSON はパース可能、`stdoutTruncated: true` |
+| `A2e` | `--mcp-max-response 65536` + `raw` 2 ホスト → base64 後の長さで判定され `stdoutBase64` がマーカーの base64 に置換 |
 | `A3` | `exit 3` → `exitCode: 3`（`ok: false`） |
 | `A4` | stdout / stderr の分離 |
 | `A5` | `runAll` 2 ホスト `parallel: 2` → 入力順・両方 `ok: true` |
@@ -389,6 +407,12 @@ powershell -File tests\mcp.ps1 -NoExec
 | `A8b` | `console.log` + 例外時の生応答が JSON のみ |
 | `A9` | `psexec.limits.jsTimeMs === 30000` かつ `totalTimeMs === timeout_sec * 1000` |
 | `A10` | `\uXXXX` の日本語リテラル往復 |
+| `A11` | `encoding: "cp932"` で CP932 を流す → 化けない |
+| `A12` | `encoding: "utf8"` で UTF-8 を流す → 化けない |
+| `A13` | `encoding: "raw"` → `stdout`/`stderr` は `null`、`stdoutBase64` をデコードすると元バイトと一致 |
+| `A14` | `encoding` 省略（`auto`）は従来どおり（CP932 を自動判定） |
+| `A15` | `encoding: "sjis"` / `"bogus"` → `code: "type"`（許容値の列挙を含む） |
+| `A16` | `runAll` の `opts.encoding: "cp932"` が各要素に適用される |
 | `B11` | `throw new Error` → `code: "error"`、`line`/`column` が整数、`stack` 10 行以下、ホストパスなし |
 | `B12` | 構文エラー → 2 行目、`caret` が `;` の下、`logs` 空、ホストパスなし |
 | `B13` | `throw 42` → `code: "throw"`、`value: 42` |

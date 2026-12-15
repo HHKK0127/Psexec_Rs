@@ -576,6 +576,9 @@ fn install_psexec<'js>(
               opts: rquickjs::Value<'js>|
               -> Result<rquickjs::Value<'js>, rquickjs::Error> {
             let json = js_to_json(&ctx, opts)?;
+            if let Some(e) = encoding_type_error(&ctx, &json, "psexec.run")? {
+                return Err(ctx.throw(e));
+            }
             let result = api_run.run(&json, &dl_run);
             json_to_js(&ctx, &result)
         },
@@ -603,6 +606,9 @@ fn install_psexec<'js>(
             let mut opts_json = js_to_json(&ctx, opts)?;
             if !opts_json.is_object() {
                 opts_json = Value::Object(serde_json::Map::new());
+            }
+            if let Some(e) = encoding_type_error(&ctx, &opts_json, "psexec.runAll")? {
+                return Err(ctx.throw(e));
             }
             let results = api_all.run_all(&host_list, &opts_json, &dl_all);
             json_to_js(&ctx, &Value::Array(results))
@@ -692,6 +698,27 @@ fn error_to_js<'js>(
         return Ok(obj.into());
     }
     json_to_js(ctx, e)
+}
+
+/// `opts.encoding` を検証する。未指定は OK。不正なら `TypeError`（`code:"type"`）を返す。
+/// 許容値は `psexec.run` / `psexec.runAll` 共通（`"auto" | "utf8" | "cp932" | "raw"`）。
+fn encoding_type_error<'js>(
+    ctx: &rquickjs::Ctx<'js>,
+    opts: &Value,
+    fname: &str,
+) -> Result<Option<rquickjs::Value<'js>>, rquickjs::Error> {
+    let Some(v) = opts.get("encoding") else {
+        return Ok(None);
+    };
+    if matches!(v.as_str(), Some("auto" | "utf8" | "cp932" | "raw")) {
+        return Ok(None);
+    }
+    let msg = format!(
+        "{}: encoding must be one of \"auto\", \"utf8\", \"cp932\", \"raw\"",
+        fname
+    );
+    let e = throw_type_error(ctx, &msg)?;
+    Ok(Some(e))
 }
 
 /// 本物の `TypeError`（`code:"type"` 付き）を作る。
@@ -949,6 +976,36 @@ mod tests {
 
     fn run_js(src: &str) -> Result<Outcome, JsError> {
         run(src, &Limits::default(), Arc::new(NoApi))
+    }
+
+    #[test]
+    fn invalid_encoding_is_type_error() {
+        let o = run_js(
+            "try { psexec.run({host:'h',command:'cmd',encoding:'sjis'}); 'nothrow' } \
+             catch (e) { e.code + '|' + e.message }",
+        )
+        .expect("run");
+        let s = o.value.as_str().unwrap_or("");
+        assert!(s.starts_with("type|"), "got: {}", s);
+        assert!(s.contains("\"auto\""), "missing allowed values: {}", s);
+        assert!(s.contains("\"utf8\""), "missing allowed values: {}", s);
+        assert!(s.contains("\"cp932\""), "missing allowed values: {}", s);
+        assert!(s.contains("\"raw\""), "missing allowed values: {}", s);
+
+        let o = run_js(
+            "try { psexec.runAll(['h'], {command:'cmd',encoding:'bogus'}); 'nothrow' } \
+             catch (e) { e.code }",
+        )
+        .expect("run");
+        assert_eq!(o.value, serde_json::json!("type"));
+
+        // 有効値は検証を通る（NoApi が {ok:false} を返す）。
+        let o = run_js(
+            "const r = psexec.run({host:'h',command:'cmd',encoding:'auto'}); \
+             r.ok === false ? 'passed' : 'unexpected'",
+        )
+        .expect("run");
+        assert_eq!(o.value, serde_json::json!("passed"));
     }
 
     #[test]
