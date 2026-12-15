@@ -20,11 +20,12 @@ DC（`DC01`）復旧後に実施。`#003`（`host: "*"`）と 1.0.0 の条件 2 
 |------|------|
 | `psexec.hosts()` | **659 台**、`partial:false`、`enum_error:null`、`n === total`、ソート済み・重複 0・`\\` なし・自ホスト含む |
 | `psexec.hosts({limit:2})` | `hosts.length=2`、`truncated:true`、`total:659` |
-| MCP `host:"*"` + `timeout_sec:45` | `exit_code=-10`、`duration_ms=45051`、`[*] 659 台` 行・`=== HOST ===` 6 件・打ち切り注記、MCP は rc=0 で生存 |
+| MCP `host:"*"` + `timeout_sec:45` | 打ち切り（v0.4.0-5a 以降は `exit_code=-14`。当時は `-10`）、`duration_ms=45051`、`[*] 659 台` 行・`=== HOST ===` 6 件・打ち切り注記、MCP は rc=0 で生存 |
 | 打ち切り後の残骸 | service / remote exe / pipe なし（`verify_clean` OK） |
 | 条件 2: `-s -i -d charmap.exe`（`\\K25260`） | rc=0、`tasklist` で **Session# 1 / Console**（`qwinsta` の console 1 と一致） |
-| 条件 2: `-l whoami /groups`（`\\K25100`） | rc=0、Administrators が **deny-only**、Low 整合性 |
+| 条件 2: `-l whoami /groups`（`\\K25100`） | rc=0、`[info] -l: セッションユーザーのフィルタ済みトークンを使用します`、Administrators が **deny-only**、Low 整合性 |
 | `-l`（`\\ANDROMEDA`、ログオンユーザー無し） | 警告 1 行 + セッション 0 で rc=0（v0.4.0-6 で `-9` を修正） |
+| `-l`（`\\K25280`、組込 Administrator のコンソールログオン = **Default** 枝） | rc=0、`[info]` なし、警告 1 行（`[!] -l: セッションユーザーのトークンが昇格済みのため Administrators は deny-only になりません…`）、`BUILTIN\Administrators` は有効のまま、Low 整合性、`whoami /priv` は `SeChangeNotifyPrivilege` のみ有効 |
 | `test_e2e.ps1` + `verify_clean.ps1` | ALL OK（`E2E_EXIT=0`） |
 
 ### v0.3.5（2026-12-13）

@@ -12,6 +12,27 @@
 - 注意: PATH 上の `rustc` が別ツールチェーン（例: scoop の rustc）だと、cargo が渡す `TARGET` と実際のリンカが食い違い、C 依存のリンクが `LNK2019`（`__mingw_*`）で落ちる。根本は `rustup default` を msvc にするか、PATH から外すこと
 - 成果物にビルド環境の実パスを残さないため、`sync_build.sh` は `--remap-path-prefix=<Windows home>=/build` を付ける。panic メッセージのソースパスは `strip` では消えない（`RUSTFLAGS` は WSL から Windows へ渡らないので `WSLENV` に登録する）
 
+## 資格情報の扱い（検証用）
+
+リモートのコンソールセッションにログオンして `-l` の Default 枝（昇格種別 Default）を実測するときの手順。
+
+- **`cmdkey` は使わない。** `cmdkey /add:<host>` は SMB の資格情報キャッシュにも影響し、
+  そのアカウントを後で無効化すると `WNetAddConnection2` が 1331（アカウント無効）で失敗する。
+  `cmdkey /delete:<host>` と `/delete:TERMSRV/<host>` の両方を消しておく
+- 資格情報は **DPAPI で暗号化したファイル**に置く（`ConvertFrom-SecureString` を
+  `%LOCALAPPDATA%\k25280.cred` に `-NoNewline` で保存し、`icacls` で本人のみ R/W にする）。
+  値を表示・ログ出力しない
+- 接続は **`sdl-freerdp.exe`**（FreeRDP nightly の固定ビルド）を `/args-from:stdin` で起動し、
+  引数は**1 行 1 引数**で stdin に書く（1 行にまとめると `/v:` の値に全部吸われる）。
+  `/cert:ignore` を外すと証明書プロンプトが stdin を奪って詰まる
+- `sdl-freerdp.exe` は **セッション 1（ローカルコンソール）で起動する**（セッション 0 では
+  SDL のウィンドウ作成がアクセス拒否になる）。`C:\Tools\frdp` 配下は Users に RX を付ける
+- セッションの確認は `\\<host> -s cmd /c qwinsta`、コンソールへは
+  `\\<host> -s cmd /c tscon <ID> /dest:console`（`-s` = SYSTEM。ドメイン管理者はリモートで
+  SeTcbPrivilege を持たない）
+- **後始末**: `sdl-freerdp` を停止 → `logoff <ID>` → `net user administrator /active:no` →
+  DPAPI ファイル削除 → `qwinsta` で Administrator が残っていないことを確認
+
 ## 昇格実行（psworker）
 
 WSL から昇格コマンドをヘッドレスに実行するための常駐ワーカー。
