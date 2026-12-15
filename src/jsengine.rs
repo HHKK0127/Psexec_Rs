@@ -223,15 +223,50 @@ pub fn error_json(e: &JsError) -> Value {
 }
 
 /// `name` は 256 バイト、`message` は 4096 バイトで切る（UTF-8 境界を保つ）。
+/// 切ったときは末尾に `…` を付ける（切ったかどうかが分かるように）。
 fn cap_text(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }
-    let mut end = max;
+    const ELL: &str = "…";
+    let budget = max.saturating_sub(ELL.len());
+    let mut end = budget;
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;
     }
-    s[..end].to_string()
+    let mut out = String::with_capacity(end + ELL.len());
+    out.push_str(&s[..end]);
+    out.push_str(ELL);
+    out
+}
+
+/// 構文エラーの該当行とキャレットを作る。
+/// 行が長いときは `column` が窓の外に出ないよう、窓を左にずらして `…` を付ける。
+fn syntax_snippet(line: &str, col: Option<u32>) -> (String, Option<String>) {
+    const WIN: usize = 200;
+    let chars: Vec<char> = line.chars().collect();
+    let n = chars.len();
+    let c = col.map(|x| (x as usize).max(1)).unwrap_or(1);
+    let (source, caret_idx): (String, usize) = if n <= WIN {
+        (line.to_string(), (c - 1).min(n))
+    } else if c <= WIN {
+        let mut w: String = chars[..WIN].iter().collect();
+        w.push('…');
+        (w, c - 1)
+    } else {
+        let start = c.saturating_sub(100).max(1); // 1 始まりの列
+        let start0 = start - 1;
+        let end0 = (start0 + WIN).min(n);
+        let mut w = String::from("…");
+        w.extend(chars[start0..end0].iter());
+        if end0 < n {
+            w.push('…');
+        }
+        let idx = (c - 1 - start0) + 1; // 先頭の `…` の分だけ右へ
+        (w, idx)
+    };
+    let caret = col.map(|_| format!("{}^", " ".repeat(caret_idx.min(source.chars().count()))));
+    (source, caret)
 }
 
 /// ホストの実パスを消す（`C:\...` と remap 先の `/build` を `script` に寄せる）。
@@ -649,14 +684,26 @@ fn js_err(e: rquickjs::Error) -> JsError {
 const EXTRACT_FN_SRC: &str = r#"(e) => {
   var isErr = false;
   try { isErr = (e instanceof Error); } catch (_) { isErr = false; }
-  var nm = null, msg = null, st = null, v = null;
+  var nm = null, msg = null, st = null, vkind = null, vtext = null;
   try { if (e && e.name) nm = String(e.name); } catch (_) {}
   try { if (e && e.message) msg = String(e.message); } catch (_) {}
   try { if (e && e.stack) st = String(e.stack); } catch (_) {}
   if (!isErr) {
-    try { var j = JSON.stringify(e); v = (j === undefined) ? null : j; } catch (_) { v = null; }
+    var j, ok = true;
+    try { j = JSON.stringify(e); } catch (_) { ok = false; }
+    if (ok && j !== undefined) { vkind = 'json'; vtext = j; }
+    else {
+      var t = typeof e;
+      if (t === 'symbol' || t === 'bigint' || t === 'undefined' || t === 'function') {
+        try { vtext = String(e); vkind = 'string'; } catch (_) {}
+      }
+      if (vkind === null) {
+        // 循環参照のオブジェクトなど、JSON にもならないもの。
+        vkind = (j === undefined && ok) ? 'unserializable' : 'unserializable';
+      }
+    }
   }
-  return JSON.stringify({isError: isErr, name: nm, message: msg, stack: st, value: v});
+  return JSON.stringify({isError: isErr, name: nm, message: msg, stack: st, valueKind: vkind, valueText: vtext});
 }"#;
 
 /// スタックを整形する。戻り値は `(整形済みスタック, 最初の位置)`。
@@ -769,10 +816,19 @@ fn classify<'js>(
     let (stack, pos) = format_stack(raw_stack);
 
     if !is_error {
-        // 非 Error の throw。値は JSON。Symbol/BigInt/循環は `[unserializable]`。
-        let value = match meta.get("value").and_then(|v| v.as_str()) {
-            Some(j) => serde_json::from_str(j).unwrap_or(Value::Null),
-            None => Value::String("[unserializable]".to_string()),
+        // 非 Error の throw。値は JSON。Symbol/BigInt は String() の文字列、
+        // 循環参照など String() も不能なものは `[unserializable]`。
+        let kind = meta.get("valueKind").and_then(|v| v.as_str()).unwrap_or("");
+        let text = meta.get("valueText").and_then(|v| v.as_str());
+        let value = match kind {
+            "json" => text
+                .and_then(|j| serde_json::from_str(j).ok())
+                .unwrap_or(Value::Null),
+            "string" => match text {
+                Some(t) => Value::String(cap_text(t, 4096)),
+                None => Value::String("[unserializable]".to_string()),
+            },
+            _ => Value::String("[unserializable]".to_string()),
         };
         let mut err = JsError::new("throw", message_or_value(&value));
         err.value = Some(value);
@@ -806,15 +862,12 @@ fn classify<'js>(
         err.column = Some(c);
     }
     if code == "syntax" {
-        // 該当行（最大 200 文字）とキャレットを作る。
+        // 該当行（200 文字の窓）とキャレットを作る。位置が取れなければ null のまま。
         if let Some(l) = err.line {
             if let Some(line_text) = script.lines().nth((l as usize).saturating_sub(1)) {
-                let truncated: String = line_text.chars().take(200).collect();
-                if let Some(c) = err.column {
-                    let caret_pos = (c as usize).saturating_sub(1).min(truncated.chars().count());
-                    err.caret = Some(format!("{}^", " ".repeat(caret_pos)));
-                }
-                err.source_line = Some(truncated);
+                let (source_line, caret) = syntax_snippet(line_text, err.column);
+                err.source_line = Some(source_line);
+                err.caret = caret;
             }
         }
     }
@@ -971,16 +1024,88 @@ mod tests {
     }
 
     #[test]
-    fn throw_of_symbol_and_cycle_is_unserializable() {
-        for src in ["throw Symbol('x')", "const o = {}; o.self = o; throw o"] {
-            let e = run_js(src).unwrap_err();
-            assert_eq!(e.code, "throw", "src={src}");
-            assert_eq!(
-                e.value,
-                Some(serde_json::json!("[unserializable]")),
-                "src={src}"
-            );
-        }
+    fn throw_of_symbol_and_bigint_uses_string() {
+        let e = run_js("throw Symbol('x')").unwrap_err();
+        assert_eq!(e.code, "throw");
+        assert_eq!(e.value, Some(serde_json::json!("Symbol(x)")));
+        // JS の String(10n) は "10"（末尾に n は付かない）。情報は消えない。
+        let e = run_js("throw 10n").unwrap_err();
+        assert_eq!(e.code, "throw");
+        assert_eq!(e.value, Some(serde_json::json!("10")));
+    }
+
+    #[test]
+    fn throw_of_cycle_is_unserializable() {
+        let e = run_js("const o = {}; o.self = o; throw o").unwrap_err();
+        assert_eq!(e.code, "throw");
+        assert_eq!(e.value, Some(serde_json::json!("[unserializable]")));
+    }
+
+    #[test]
+    fn long_line_caret_stays_under_column() {
+        // 400 文字の行の 250 列目（1 始まり）を指すとき、窓を左へずらしてキャレットを合わせる。
+        let line: String = (1..=400).map(|i| if i == 250 { ';' } else { 'a' }).collect();
+        let (src, caret) = syntax_snippet(&line, Some(250));
+        assert!(src.starts_with('…'), "source must start with ellipsis");
+        assert!(src.ends_with('…'), "source must end with ellipsis");
+        let caret_pos = caret.expect("caret").find('^').expect("caret pos");
+        let chars: Vec<char> = src.chars().collect();
+        assert_eq!(chars[caret_pos], ';', "caret must be under ';' (caret_pos={caret_pos}, src={src})");
+        // 窓内に収まっている。
+        assert!(caret_pos < chars.len());
+        // 左端より手前には出ない（左に … の 1 文字があるので 0 にはならない）。
+        assert!(caret_pos >= 1);
+        // 末尾は窓内（column + 100 以内）に収まり、右側にも … が付く。
+        assert!(caret_pos < 200, "caret_pos={caret_pos}");
+        // 300 文字の行（右端まで窓が届く）では右の … が付かない。
+        let short: String = (1..=300).map(|i| if i == 250 { ';' } else { 'a' }).collect();
+        let (s2, _) = syntax_snippet(&short, Some(250));
+        assert!(s2.starts_with('…') && !s2.ends_with('…'), "s2 ends with: {:?}", s2.chars().last());
+    }
+
+    #[test]
+    fn long_line_error_real_run_matches() {
+        // 実際の構文エラーでも、キャレットが指す文字が元の行の column 位置と一致する。
+        let mut line: Vec<char> = (1..=300).map(|i| if i == 250 { ';' } else { 'a' }).collect();
+        line[240] = 'l'; line[241] = 'e'; line[242] = 't'; line[243] = ' ';
+        line[244] = 'c'; line[245] = ' '; line[246] = '='; line[247] = ' ';
+        let line: String = line.into_iter().collect();
+        let e = run_js(&line).unwrap_err();
+        assert_eq!(e.code, "syntax");
+        let col = e.column.expect("column") as usize;
+        let src = e.source_line.expect("source_line");
+        let caret = e.caret.expect("caret");
+        let pos = caret.find('^').unwrap();
+        let ch = src.chars().nth(pos).unwrap_or(' ');
+        let orig = line.chars().nth(col - 1).unwrap_or('?');
+        assert_eq!(ch, orig, "col={col} src={src}");
+        assert!(src.starts_with('…'), "src={src}");
+    }
+
+    #[test]
+    fn truncation_is_marked_with_ellipsis() {
+        let e = run_js("const n='n'.repeat(300); const m='m'.repeat(5000); const x = new Error(m); x.name = n; throw x").unwrap_err();
+        let name = e.name.as_deref().unwrap();
+        assert!(name.len() <= 256 && name.ends_with('…'), "name len {} tail {:?}", name.len(), name.chars().last());
+        assert!(e.message.len() <= 4096 && e.message.ends_with('…'), "message len {}", e.message.len());
+        // ちょうど上限なら印は付かない。
+        let exact = format!("x{}", "y".repeat(4095)); // 4096 バイト
+        assert_eq!(cap_text(&exact, 4096), exact);
+    }
+
+    #[test]
+    fn missing_position_keeps_syntax_and_null_fields() {
+        // `eval_script` 表記が無いスタック → 位置は取れない（null）。
+        let (st, pos) = format_stack("    at native\n    at <native>\n");
+        assert_eq!(pos, None);
+        assert!(st.unwrap().contains("native"));
+        // 位置が無ければキャレットも付けない（source_line は作る）。
+        let (src, caret) = syntax_snippet("let c = ;", None);
+        assert_eq!(src, "let c = ;");
+        assert_eq!(caret, None);
+        let (src, caret) = syntax_snippet("let c = ;", Some(9));
+        assert_eq!(src, "let c = ;");
+        assert_eq!(caret.as_deref(), Some("        ^"));
     }
 
     #[test]
