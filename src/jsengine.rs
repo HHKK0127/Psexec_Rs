@@ -834,10 +834,7 @@ fn classify<'js>(
         err.value = Some(value);
         err.name = name;
         err.stack = stack;
-        if let Some((l, c)) = pos {
-            err.line = Some(l);
-            err.column = Some(c);
-        }
+        attach_position(&mut err, pos);
         return err;
     }
 
@@ -857,10 +854,7 @@ fn classify<'js>(
     let mut err = JsError::new(code, if message.is_empty() { "error".into() } else { message });
     err.name = name;
     err.stack = stack;
-    if let Some((l, c)) = pos {
-        err.line = Some(l);
-        err.column = Some(c);
-    }
+    attach_position(&mut err, pos);
     if code == "syntax" {
         // 該当行（200 文字の窓）とキャレットを作る。位置が取れなければ null のまま。
         if let Some(l) = err.line {
@@ -872,6 +866,14 @@ fn classify<'js>(
         }
     }
     err
+}
+
+/// 位置（行・列）をエラーへ入れる。`None` なら触らない（`line`/`column` は null のまま）。
+fn attach_position(err: &mut JsError, pos: Option<(u32, u32)>) {
+    if let Some((l, c)) = pos {
+        err.line = Some(l);
+        err.column = Some(c);
+    }
 }
 
 /// throw された値から短い説明を作る。
@@ -1091,6 +1093,24 @@ mod tests {
         // ちょうど上限なら印は付かない。
         let exact = format!("x{}", "y".repeat(4095)); // 4096 バイト
         assert_eq!(cap_text(&exact, 4096), exact);
+    }
+
+    #[test]
+    fn missing_position_keeps_code_and_null_fields() {
+        // 位置が取れない例外（スタックに eval_script: が無い）でも code は維持し、
+        // line / column / caret は null のまま（eval_script 名が変わっても静かに死なない）。
+        let mut err = JsError::new("syntax", "unexpected token");
+        err.name = Some("SyntaxError".to_string());
+        attach_position(&mut err, None);
+        assert_eq!(err.code, "syntax");
+        assert_eq!(err.line, None);
+        assert_eq!(err.column, None);
+        assert_eq!(err.caret, None);
+        let (st, pos) = format_stack("    at <native>\n    at f (unknown:1:2)\n");
+        assert_eq!(pos, None, "no eval_script => no position");
+        assert!(st.is_some());
+        attach_position(&mut err, pos);
+        assert_eq!(err.line, None);
     }
 
     #[test]
