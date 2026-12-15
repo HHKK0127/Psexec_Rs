@@ -27,6 +27,11 @@
   `/cert:ignore` を外すと証明書プロンプトが stdin を奪って詰まる
 - `sdl-freerdp.exe` は **セッション 1（ローカルコンソール）で起動する**（セッション 0 では
   SDL のウィンドウ作成がアクセス拒否になる）。`C:\Tools\frdp` 配下は Users に RX を付ける
+- ダウンロード直後の `sdl-freerdp.exe` は Mark-of-the-Web のため実行がアクセス拒否になる。
+  **`Unblock-File` してから使う**（`/help` の確認でも同じ。ACL を付けるだけでは足りない）
+- `/args-from:stdin` は**1 行 1 引数**。1 行にまとめて `WriteLine` すると `/v:` の値に全部吸われるので、
+  `/v:<host>`・`/u:<user>`・`/d:<domain>`・`/cert:ignore`・`/size:...`・`/dynamic-resolution`・`/p:<pw>` を
+  別々の行で書く
 - セッションの確認は `\\<host> -s cmd /c qwinsta`、コンソールへは
   `\\<host> -s cmd /c tscon <ID> /dest:console`（`-s` = SYSTEM。ドメイン管理者はリモートで
   SeTcbPrivilege を持たない）

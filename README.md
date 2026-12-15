@@ -55,6 +55,7 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 | `-13`（非昇格を接続前に検出） | 実装済み |
 | `-c` の完全性検査（コピー後にサイズと SHA-256 を照合） | 実装済み |
 | `mcp`（MCP サーバ、JSON-RPC over stdio） | 実装済み |
+| Code Mode（`execute` ツール。単一スクリプトから `psexec.run` / `runAll` / `hosts` を同期呼び出し） | 実装済み |
 
 旧版の MCP プロトタイプ（`rmcp` / `schemars` ベース）と、`windows` クレート時代の Win32 実装は `docs/removed/` に退避してあります（現行の `mcp` は外部クレートに依存しない自前実装です）。
 
@@ -135,14 +136,25 @@ psexec_rs \\srv01 -r mysvc cmd /c whoami
 
 ## MCP サーバ
 
-`psexec_rs mcp` で MCP サーバとして起動します。LLM クライアントから `psexec_run`（リモート実行）と `psexec_list_hosts`（`\\*` の列挙）を呼べます。パスワードは argv に載せず、Credential Manager に登録して `--profile` で渡すのが安全です。**MCP クライアントは管理者として起動してください**（非昇格では `psexec_run` は子を起動せず `isError` を返します）。
+`psexec_rs mcp` で MCP サーバとして起動します。ツールは `psexec_run`（リモート実行）、`psexec_list_hosts`（`\\*` の列挙）、`execute`（Code Mode: 単一の JavaScript から `psexec.run` / `psexec.runAll` / `psexec.hosts` を同期呼び出し）の 3 つです。パスワードは argv に載せず、Credential Manager に登録して `--profile` で渡すのが安全です。**MCP クライアントは管理者として起動してください**（非昇格では `psexec_run` / `execute` は子を起動せず `isError` を返します）。
+
+**Code Mode はサンドボックスではありません。** JS からファイルシステムやネットワークには触れませんが、`psexec.run` は `--allow-host` に一致する任意のホストで SMB 経由のリモート実行を行います。安全性の境界は許可リストだけです。
 
 ```powershell
 psexec_rs cred set srv01           # パスワードを登録（プロンプト入力）
 psexec_rs mcp --allow-host "srv*"  # サーバ起動（stdio で JSON-RPC）
 ```
 
-クライアント設定の例、ツールの引数、制限は [docs/MCP.md](docs/MCP.md) を参照してください。
+`execute` の例（最後の式が `return` に入り、実行結果は `results` にも溜まる）:
+
+```js
+const r = psexec.run({ host: "127.0.0.1", command: "cmd", args: ["/c", "hostname"] });
+({ ok: r.ok, exit: r.exitCode, out: r.stdout });
+```
+
+ドメイン全体に流す場合は `psexec.hosts()` で列挙し、その `hosts` を `psexec.runAll(h.hosts, {...})` に渡します（DC が必要。列挙は許可リストで絞られないため、絞り込みは `runAll` 側の責務です）。`runAll` の `parallel` は 1〜16（既定 1）です。
+
+JS の既定上限は時間 30 秒・メモリ 64 MiB・ログ 1000 件・戻り値 1 MiB で、`--mcp-*` と `execute.timeout_sec` で変更できます。クライアント設定、API、`code` の閉集合、終了コードは [docs/MCP.md](docs/MCP.md) を参照してください。
 
 `mcp` と `cred` は予約語です。同名のローカルプログラムを実行する場合は `.\mcp` のようにパスで指定してください。
 
@@ -318,4 +330,4 @@ CLI の構文と終了コードの慣習は、Sysinternals PsExec と PowerAdmin
 
 Psexec_rs is a Rust reimplementation of the PsExec CLI for Windows x64. It runs a command on a remote host over SMB by registering a temporary service and relaying stdio through named pipes. The command-line syntax and exit-code conventions follow Sysinternals PsExec and PowerAdmin PAExec; the implementation is independent.
 
-It also ships an MCP server (`psexec_rs mcp`, JSON-RPC 2.0 over stdio) exposing `psexec_run` and `psexec_list_hosts`; see `docs/MCP.md`. The main documentation above is in Japanese. Key files: `docs/ARCHITECTURE.md`, `docs/MCP.md`, `docs/TROUBLESHOOTING.md`. Licensed under MIT OR Apache-2.0.
+It also ships an MCP server (`psexec_rs mcp`, JSON-RPC 2.0 over stdio) exposing `psexec_run`, `psexec_list_hosts`, and `execute` (Code Mode: one synchronous JavaScript script that calls `psexec.run` / `runAll` / `hosts`); see `docs/MCP.md`. The main documentation above is in Japanese. Key files: `docs/ARCHITECTURE.md`, `docs/MCP.md`, `docs/TROUBLESHOOTING.md`. Licensed under MIT OR Apache-2.0.

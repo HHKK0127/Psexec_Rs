@@ -108,6 +108,11 @@ psexec_rs \\host -s -i -d explorer.exe "shell:AppsFolder\Microsoft.WindowsNotepa
   `TokenElevationType` を見て、`Full`（昇格済み）なら `TokenLinkedToken` の**フィルタ済みトークン**へ
   差し替える。差し替え後も deny-only になっていなければ警告を 1 行出す（黙って制限したつもりにしない）
   - `Limited`（フィルタ済み）はそのまま使う。`Default`（UAC 無効・組込 Administrator）もそのまま使う
+  - **`Default` では Administrators が有効のまま Low 整合性だけが付く。** `DISABLE_MAX_PRIVILEGE` が
+    Low IL を付けるためで `-l` が効いていないわけではないが、Low IL は整合性ラベルで書き込みを止める
+    だけで、SACL の無いオブジェクトでは Administrators の DACL 許可が生きるため管理者権限での
+    書き込みが通る。つまり **Limited（フィルタ済み）のときより弱い**（`docs/VERIFICATION.md` の
+    `\\K25280` 実測: 警告 1 行・Administrators 有効・Low 整合性）。「Low だから安全」と誤解しないこと
   - `Full` は**防御的分岐**で、実機ではほぼ到達しない。`WTSQueryUserToken` が返すのは
     セッションのログオントークンであり、UAC 有効下の管理者は常にフィルタ済み（`Limited`）だから。
     セッション内で昇格プロセスを起動してもログオントークン自体は変わらない。
