@@ -23,6 +23,9 @@ struct Ctx {
     eof: Arc<AtomicBool>,
     /// Code Mode（`execute`）の実行上限。`--mcp-*` で上書きする。
     limits: crate::jsengine::Limits,
+    /// stderr の診断描画（`--color` / `--ascii` / `--width` / `--context-lines` /
+    /// `--render-errors`）。
+    render: crate::diag::RenderConfig,
 }
 
 /// `psexec_rs mcp [--allow-host <glob>...]`。
@@ -56,11 +59,25 @@ pub fn main(args: &[String]) -> i32 {
             return 2;
         }
     };
+    let render_opts = match crate::diag::parse_render_options(args) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("[mcp] {}", e);
+            return 2;
+        }
+    };
+    let stderr_tty = crate::diag::stderr_is_tty();
+    let stderr_width = terminal_size::terminal_size_of(std::io::stderr())
+        .map(|(w, _)| w.0 as usize);
+    let render = crate::diag::RenderConfig::resolve(&render_opts, stderr_tty, stderr_width);
+    // stderr の AutoStream は 1 回だけ作る（書き込みごとに色判定を揺らさない）。
+    let mut err_stream = anstream::AutoStream::new(std::io::stderr(), render.color);
     let ctx = Ctx {
         allow: parse_allow_hosts(args),
         elevated: crate::win::is_admin(),
         eof,
         limits,
+        render,
     };
     if !ctx.elevated {
         eprintln!("{}", ELEVATION_MSG);
@@ -72,9 +89,15 @@ pub fn main(args: &[String]) -> i32 {
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(resp) = handle(&line, &ctx) {
+        if let Some((resp, frame)) = handle(&line, &ctx) {
+            // 応答を先に書く。stderr が詰まってもクライアントを待たせない。
             let _ = writeln!(out, "{}", resp);
             let _ = out.flush();
+            if let Some(f) = frame {
+                let text = format!("\n{}\n\n", f.trim_end_matches('\n'));
+                let _ = err_stream.write_all(text.as_bytes());
+                let _ = err_stream.flush();
+            }
         }
     }
     0
@@ -132,17 +155,20 @@ fn parse_limits(args: &[String]) -> Result<crate::jsengine::Limits, String> {
     Ok(l)
 }
 
-fn handle(line: &str, ctx: &Ctx) -> Option<Value> {
+fn handle(line: &str, ctx: &Ctx) -> Option<(Value, Option<String>)> {
     // 一部のクライアント（例: PowerShell の Process.StandardInput）は先頭に
     // UTF-8 BOM を付ける。JSON として解析する前に剥がす。
     let line = line.strip_prefix('\u{feff}').unwrap_or(line);
     let v: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(_) => {
-            return Some(json!({
-                "jsonrpc": "2.0", "id": null,
-                "error": {"code": -32700, "message": "Parse error"}
-            }))
+            return Some((
+                json!({
+                    "jsonrpc": "2.0", "id": null,
+                    "error": {"code": -32700, "message": "Parse error"}
+                }),
+                None,
+            ))
         }
     };
     let id = v.get("id").cloned().unwrap_or(Value::Null);
@@ -159,22 +185,25 @@ fn handle(line: &str, ctx: &Ctx) -> Option<Value> {
             } else {
                 format!("【昇格が必要】{}\n{}", ELEVATION_MSG, BASE_INSTRUCTIONS)
             };
-            Some(ok(
-                id,
-                json!({
-                    "protocolVersion": pv,
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "psexec_rs", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": instructions
-                }),
+            Some((
+                ok(
+                    id,
+                    json!({
+                        "protocolVersion": pv,
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "psexec_rs", "version": env!("CARGO_PKG_VERSION")},
+                        "instructions": instructions
+                    }),
+                ),
+                None,
             ))
         }
         // 通知（id 無し）なので応答しない
         "notifications/initialized" => None,
-        "ping" => Some(ok(id, json!({}))),
-        "tools/list" => Some(ok(id, json!({"tools": tool_defs()}))),
+        "ping" => Some((ok(id, json!({})), None)),
+        "tools/list" => Some((ok(id, json!({"tools": tool_defs()})), None)),
         "tools/call" => Some(tools_call(id, &v, ctx)),
-        _ => Some(err(id, -32601, "Method not found")),
+        _ => Some((err(id, -32601, "Method not found"), None)),
     }
 }
 
@@ -242,7 +271,8 @@ fn tool_defs() -> Value {
                 "type": "object",
                 "properties": {
                     "script": {"type": "string", "description": "JavaScript source"},
-                    "timeout_sec": {"type": "number", "description": "Total script wall-clock limit (overrides --mcp-time-limit), default 600, max 3600"}
+                    "timeout_sec": {"type": "number", "description": "Total script wall-clock limit (overrides --mcp-time-limit), default 600, max 3600"},
+                    "ansi": {"type": "boolean", "description": "Include ANSI-styled codeFrameAnsi in error responses"}
                 },
                 "required": ["script"]
             }
@@ -253,7 +283,7 @@ fn tool_defs() -> Value {
 /// 出力の上限。`--parallel` の取り込みと同じ 4MB。
 const MAX_OUTPUT: usize = crate::client::CAPTURE_LIMIT;
 
-fn tools_call(id: Value, v: &Value, ctx: &Ctx) -> Value {
+fn tools_call(id: Value, v: &Value, ctx: &Ctx) -> (Value, Option<String>) {
     let params = v.get("params");
     let name = params
         .and_then(|p| p.get("name"))
@@ -264,10 +294,10 @@ fn tools_call(id: Value, v: &Value, ctx: &Ctx) -> Value {
         .cloned()
         .unwrap_or_else(|| json!({}));
     match name {
-        "psexec_run" => tool_run(id, &args, ctx),
-        "psexec_list_hosts" => tool_list_hosts(id),
+        "psexec_run" => (tool_run(id, &args, ctx), None),
+        "psexec_list_hosts" => (tool_list_hosts(id), None),
         "execute" => tool_execute(id, &args, ctx),
-        _ => ok(id, tool_err_text(&format!("unknown tool: {}", name))),
+        _ => (ok(id, tool_err_text(&format!("unknown tool: {}", name))), None),
     }
 }
 
@@ -283,11 +313,12 @@ fn tool_list_hosts(id: Value) -> Value {
 ///
 /// スクリプトから見えるのは `psexec.run` と `console.log` だけ。`psexec.run` は
 /// 子プロセスを起動せず `run_host` を直接呼ぶ（二重プロセスを作らない）。
-fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
+fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> (Value, Option<String>) {
     let script = args.get("script").and_then(|v| v.as_str()).unwrap_or("");
+    let ansi = args.get("ansi").and_then(|v| v.as_bool()).unwrap_or(false);
     // 昇格チェックは入口で 1 回だけ。非昇格なら `psexec_run` と同じくここで止める。
     if !ctx.elevated {
-        return ok(id, tool_err_text(ELEVATION_MSG));
+        return (ok(id, tool_err_text(ELEVATION_MSG)), None);
     }
 
     // 時間上限: `execute.timeout_sec` があれば**全体予算**をそれ（1〜3600 秒）に上書きする。
@@ -327,11 +358,15 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
                 "resultTruncated": o.result_truncated
             });
             let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
-            ok(id, json!({"content": [{"type": "text", "text": text}]}))
+            (
+                ok(id, json!({"content": [{"type": "text", "text": text}]})),
+                None,
+            )
         }
         Err(e) => {
             // 失敗は構造化 JSON（`code` / `name` / `message` / `line` / `column` /
-            // `stack` / `sourceLine` / `caret` / `value` / `logs` / `results`）。
+            // `stack` / `sourceLine` / `caret` / `value` / `logs` / `results` /
+            // `codeFrame`（`ansi: true` のときだけ `codeFrameAnsi`））。
             // タイムアウト・OOM でも、途中までに集めた results[] を残す（raw の部分出力を含む）。
             let mut body = crate::jsengine::error_json(&e);
             let mut results = api
@@ -342,13 +377,36 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> Value {
             cap_response(&mut results, limits.max_response);
             if let Some(obj) = body.as_object_mut() {
                 obj.insert("results".to_string(), Value::Array(results));
+                let frame = e
+                    .source_line
+                    .as_deref()
+                    .map(|sl| crate::diag::code_frame(sl, e.caret.as_deref(), e.line));
+                obj.insert(
+                    "codeFrame".to_string(),
+                    frame.map(Value::String).unwrap_or(Value::Null),
+                );
+                if ansi {
+                    let af = crate::diag::code_frame_ansi(&e);
+                    obj.insert(
+                        "codeFrameAnsi".to_string(),
+                        af.map(Value::String).unwrap_or(Value::Null),
+                    );
+                }
             }
-            ok(
-                id,
-                json!({
-                    "content": [{"type": "text", "text": body.to_string()}],
-                    "isError": true
-                }),
+            let stderr_frame = if ctx.render.render_errors {
+                Some(crate::diag::render_cli_frame(script, &e, &ctx.render))
+            } else {
+                None
+            };
+            (
+                ok(
+                    id,
+                    json!({
+                        "content": [{"type": "text", "text": body.to_string()}],
+                        "isError": true
+                    }),
+                ),
+                stderr_frame,
             )
         }
     }
@@ -1526,9 +1584,14 @@ mod tests {
             elevated: true,
             eof: Arc::new(AtomicBool::new(false)),
             limits: crate::jsengine::Limits::default(),
+            render: crate::diag::RenderConfig::resolve(
+                &crate::diag::RenderOptions::default(),
+                false,
+                None,
+            ),
         };
         let line = "\u{feff}{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}";
-        let v = handle(line, &ctx).expect("response");
+        let (v, _) = handle(line, &ctx).expect("response");
         assert_eq!(v["id"], 7);
         assert!(v.get("error").is_none(), "BOM must not cause a parse error");
     }

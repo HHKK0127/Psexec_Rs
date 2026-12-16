@@ -156,6 +156,21 @@ const r = psexec.run({ host: "127.0.0.1", command: "cmd", args: ["/c", "hostname
 
 JS の既定上限は 1 区間 30 秒（ホスト呼び出しのたびにリセット）・全体 6 分・メモリ 64 MiB・ログ 1000 件・戻り値 1 MiB・応答 4 MiB で、`--mcp-*`（`--mcp-js-time-limit` / `--mcp-time-limit` / `--mcp-max-response` など）と `execute.timeout_sec`（全体予算）で変更できます。クライアント設定、API、`code` の閉集合、終了コードは [docs/MCP.md](docs/MCP.md) を参照してください。
 
+### 診断表示（stderr）
+
+`psexec_rs mcp` は `execute` の構文エラー・実行時例外を stderr に枠付きで出せます（既定 `auto` は stderr が TTY のときだけ描画）。応答 JSON を書いてから描画し、stdout は JSON-RPC 専用のままです。
+
+| フラグ | 既定 | 意味 |
+|---|---|---|
+| `--render-errors=auto\|always\|never` | `auto` | stderr への枠描画（`auto` は TTY のときだけ） |
+| `--color=auto\|always\|never` | `auto` | 色（`NO_COLOR` / `CLICOLOR` / `CLICOLOR_FORCE` と TTY を考慮。`--color=always` は環境変数より優先） |
+| `--no-color` | | `--color=never` の別名 |
+| `--ascii` | 無効 | 罫線を ASCII にする（既定は Unicode） |
+| `--width N` | stderr の端末幅（無ければ 120、最小 40） | 枠の最大表示幅 |
+| `--context-lines N` | `1` | エラー行の前後 N 行を文脈に出す（`0` でもキャレット行は出す） |
+
+エラー JSON には ASCII ガターの `codeFrame` が入り、`execute` に `ansi: true` を付けたときだけ `codeFrameAnsi`（ANSI 付き）も入ります。
+
 `mcp` と `cred` は予約語です。同名のローカルプログラムを実行する場合は `.\mcp` のようにパスで指定してください。
 
 ## 動作要件
@@ -295,6 +310,9 @@ powershell -File tests\mcp.ps1 -NoExec
 
 # sweep（孤児掃除）の候補絞り込みと known.txt（管理者権限）
 powershell -File tests\sweep.ps1
+
+# MCP 診断表示のフラグ（--render-errors / --color / --ascii / --width / --context-lines）
+powershell -File tests\diag.ps1
 ```
 
 `test_e2e.ps1` は `-s` で `NT AUTHORITY\SYSTEM`、`-t` の強制終了、`-d` の継続、`-c` の後始末、`-i` の起動、非 exe の起動失敗、残留ゼロを確認します。

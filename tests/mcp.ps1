@@ -261,9 +261,10 @@ if ($NoExec -or -not $isAdmin) {
 # execute acceptance suite (v0.4.0-7): A normal, B error shaping, C limits.
 # ASCII only (PowerShell 5.1 reads a BOM-less .ps1 as ANSI).
 # ============================================================================
-function Exec-Body([int]$id, [string]$script, [int]$timeoutMs = 90000, [int]$execTimeoutSec = 0) {
+function Exec-Body([int]$id, [string]$script, [int]$timeoutMs = 90000, [int]$execTimeoutSec = 0, [bool]$ansi = $false) {
     $args2 = @{ script = $script }
     if ($execTimeoutSec -gt 0) { $args2.timeout_sec = $execTimeoutSec }
+    if ($ansi) { $args2.ansi = $true }
     $a = $args2 | ConvertTo-Json -Compress -Depth 6
     $r = Exchange ("exec-" + $id) ('{"jsonrpc":"2.0","id":' + $id + ',"method":"tools/call","params":{"name":"execute","arguments":' + $a + '}}') $id $timeoutMs
     if ($null -eq $r) { return $null }
@@ -571,6 +572,52 @@ if ($null -ne $b -and $b.isError -eq $true -and $b.body.logs.Count -eq 1 -and $b
 $b = Exec-Body 114 'function f(){f()} f()'
 Check-HostPaths 'B15 stack' $b.text
 if ($null -ne $b -and $b.body.code -eq 'stack') { Ok 'B15 stack error' } else { Bad "B15 stack: $($b.text)" }
+# B16..B18: codeFrame / codeFrameAnsi / fullwidth caret (v0.4.6)
+function Disp-Width([string]$s) {
+    $w = 0
+    foreach ($ch in $s.ToCharArray()) {
+        $c = [int]$ch
+        if (($c -ge 0x1100 -and $c -le 0x115F) -or ($c -ge 0x2E80 -and $c -le 0xA4CF) -or
+            ($c -ge 0xAC00 -and $c -le 0xD7A3) -or ($c -ge 0xF900 -and $c -le 0xFAFF) -or
+            ($c -ge 0xFF00 -and $c -le 0xFF60) -or ($c -ge 0xFFE0 -and $c -le 0xFFE6)) { $w += 2 }
+        else { $w += 1 }
+    }
+    return $w
+}
+$jp = [string]::Concat([char]0x65E5, [char]0x672C)
+$b = Exec-Body 160 "let $jp = ;"
+$frameOk = $false
+if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'syntax') {
+    $cf = [string]$b.body.codeFrame
+    $fl = @($cf -split "`n")
+    $maxW = ($fl | ForEach-Object { Disp-Width $_ } | Measure-Object -Maximum).Maximum
+    $noEsc = ($b.text.IndexOf([char]0x1b) -lt 0)
+    $noAnsiKey = ($b.text -notmatch 'codeFrameAnsi')
+    $fenced = ($fl[0] -eq '```' -and $fl[$fl.Count - 1] -eq '```')
+    $frameOk = ($noEsc -and $noAnsiKey -and $fenced -and $maxW -le 120 -and $cf -match '\|' -and $cf -match '\^')
+    if ($frameOk) { Ok "B16 codeFrame ASCII/no ANSI/maxW=$maxW (no codeFrameAnsi by default)" }
+    else { Bad "B16 codeFrame: maxW=$maxW noEsc=$noEsc noAnsiKey=$noAnsiKey fenced=$fenced frame=[$cf]" }
+} else { Bad "B16 codeFrame unexpected: $($b.text)" }
+if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'syntax') {
+    $colOk = ($b.body.column -eq 10)
+    $caretSp = ([string]$b.body.caret).IndexOf('^')
+    $fl = @(([string]$b.body.codeFrame) -split "`n")
+    $codeLine = @($fl | Where-Object { $_ -match 'let ' })[0]
+    $caretLine = @($fl | Where-Object { $_ -match '\^' })[0]
+    $alignOk = ((Disp-Width $codeLine) -eq (Disp-Width $caretLine))
+    $noEscFields = (([string]$b.body.sourceLine).IndexOf([char]0x1b) -lt 0) -and (([string]$b.body.caret).IndexOf([char]0x1b) -lt 0) -and (([string]$b.body.message).IndexOf([char]0x1b) -lt 0)
+    if ($colOk -and $caretSp -eq 11 -and $alignOk -and $noEscFields) {
+        Ok "B17 fullwidth caret (column=10, caret_spaces=11, widths=$((Disp-Width $codeLine)))"
+    } else { Bad "B17 fullwidth: col=$($b.body.column) caretSp=$caretSp align=$alignOk noEsc=$noEscFields line=[$codeLine] caret=[$caretLine]" }
+} else { Bad 'B17 fullwidth: no syntax response' }
+$b = Exec-Body 161 "let $jp = ;" 90000 0 $true
+if ($null -ne $b -and $b.isError -eq $true -and $b.body.code -eq 'syntax') {
+    $af = [string]$b.body.codeFrameAnsi
+    $hasEsc = ($af.IndexOf([char]0x1b) -ge 0)
+    $fieldsClean = (([string]$b.body.sourceLine).IndexOf([char]0x1b) -lt 0) -and (([string]$b.body.caret).IndexOf([char]0x1b) -lt 0)
+    if ($hasEsc -and $fieldsClean -and $null -ne $b.body.codeFrame) { Ok 'B18 codeFrameAnsi present with ansi:true (ESC), fields clean' }
+    else { Bad "B18 codeFrameAnsi: hasEsc=$hasEsc fieldsClean=$fieldsClean" }
+} else { Bad "B18 codeFrameAnsi unexpected: $($b.text)" }
 Exec-Alive 'B'
 
 Write-Host "=== MCP execute acceptance C (limits, dedicated server) ===" -ForegroundColor Cyan

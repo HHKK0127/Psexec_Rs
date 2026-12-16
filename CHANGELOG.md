@@ -2,6 +2,23 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.4.6] - 2026-12-16
+
+### 追加
+
+- `psexec_rs mcp` の stderr 診断描画: `--render-errors=auto|always|never`（既定 `auto`、TTY のときだけ）、
+  `--color=auto|always|never` / `--no-color`、`--ascii`、`--width N`（既定は stderr の端末幅、無ければ 120、最小 40）、
+  `--context-lines N`（既定 1）。JSON 応答を書いてから枠を描き、空行で区切る
+- エラー JSON に `codeFrame`（ASCII ガター、フェンス 3/5 個、ANSI 無し、120 表示幅以内）。
+  `execute` の `ansi: true` のときだけ `codeFrameAnsi`（annotate-snippets styled）を追加
+- 依存: `anstream` / `anstyle` / `anstyle-query` / `annotate-snippets` / `unicode-width` / `terminal_size`
+- `tests/diag.ps1` と `tests/mcp.ps1` の B16〜B18 を追加
+
+### 修正
+
+- 全角文字を含む行のキャレット位置を表示幅（unicode-width）で計算するようにした。
+  QuickJS の column（UTF-8 バイト位置）を文字位置へ直す。`sourceLine` / `caret` / `message` に ANSI は入れない
+
 ## [0.4.5] - 2026-12-16
 
 ### 修正

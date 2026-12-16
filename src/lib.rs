@@ -3,6 +3,7 @@ pub mod cli;
 pub mod client;
 pub mod consts;
 pub mod cred;
+pub mod diag;
 pub mod encoding;
 pub mod error;
 pub mod jsengine;

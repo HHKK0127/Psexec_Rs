@@ -303,8 +303,22 @@ fn cap_text(s: &str, max: usize) -> String {
     out
 }
 
+/// QuickJS の column（1 始まりの UTF-8 バイト位置）を、文字位置（1 始まり）に直す。
+fn normalize_position(script: &str, line: u32, col: u32) -> (u32, u32) {
+    let Some(text) = script.lines().nth((line as usize).saturating_sub(1)) else {
+        return (line, col);
+    };
+    let mut b = (col as usize).saturating_sub(1).min(text.len());
+    while b > 0 && !text.is_char_boundary(b) {
+        b -= 1;
+    }
+    let chars = text[..b].chars().count() as u32 + 1;
+    (line, chars)
+}
+
 /// 構文エラーの該当行とキャレットを作る。
 /// 行が長いときは `column` が窓の外に出ないよう、窓を左にずらして `…` を付ける。
+/// キャレットの空白は表示幅（全角は 2）で数える。
 fn syntax_snippet(line: &str, col: Option<u32>) -> (String, Option<String>) {
     const WIN: usize = 200;
     let chars: Vec<char> = line.chars().collect();
@@ -328,7 +342,11 @@ fn syntax_snippet(line: &str, col: Option<u32>) -> (String, Option<String>) {
         let idx = (c - 1 - start0) + 1; // 先頭の `…` の分だけ右へ
         (w, idx)
     };
-    let caret = col.map(|_| format!("{}^", " ".repeat(caret_idx.min(source.chars().count()))));
+    let caret = col.map(|_| {
+        let prefix: String = source.chars().take(caret_idx.min(source.chars().count())).collect();
+        let spaces = unicode_width::UnicodeWidthStr::width(prefix.as_str());
+        format!("{}^", " ".repeat(spaces))
+    });
     (source, caret)
 }
 
@@ -963,6 +981,9 @@ fn classify<'js>(
     );
     let raw_stack = meta.get("stack").and_then(|v| v.as_str()).unwrap_or("");
     let (stack, pos) = format_stack(raw_stack);
+    // QuickJS の column は UTF-8 のバイト位置。全角文字を含む行でも位置がずれないよう
+    // 文字（Unicode スカラー）位置へ直す。
+    let pos = pos.map(|(l, c)| normalize_position(script, l, c));
 
     if !is_error {
         // 非 Error の throw。値は JSON。Symbol/BigInt は String() の文字列、
@@ -1220,6 +1241,23 @@ mod tests {
         let e = run_js("const o = {}; o.self = o; throw o").unwrap_err();
         assert_eq!(e.code, "throw");
         assert_eq!(e.value, Some(serde_json::json!("[unserializable]")));
+    }
+
+    #[test]
+    fn fullwidth_column_and_caret_use_chars_and_display_width() {
+        // QuickJS の column は UTF-8 バイト位置（この行では 14）だが、文字位置は 10。
+        let line = "let 日本 = ;";
+        let (src, caret) = syntax_snippet(line, Some(10));
+        assert_eq!(src, line);
+        let caret = caret.expect("caret");
+        // "let 日本 = " の表示幅: 4 + 2 + 2 + 3 = 11。
+        assert_eq!(caret.find('^').unwrap(), 11);
+        // 実際の構文エラーでも、列は文字位置・キャレットは表示幅になる。
+        let e = run_js("let 日本 = ;").unwrap_err();
+        assert_eq!(e.code, "syntax");
+        assert_eq!(e.line, Some(1));
+        assert_eq!(e.column, Some(10), "column must be char-based");
+        assert_eq!(e.caret.expect("caret").find('^').unwrap(), 11);
     }
 
     #[test]

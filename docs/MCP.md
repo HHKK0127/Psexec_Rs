@@ -121,6 +121,7 @@ Claude Desktop の `claude_desktop_config.json` の例:
 |---|---|---|
 | `script` | string | 必須。JavaScript ソース |
 | `timeout_sec` | number | **全体予算**の上書き（秒）。1〜3600 にクランプ。省略時は `--mcp-time-limit`（既定 360000 ms = 6 分）。JS 予算（`--mcp-js-time-limit`、既定 30 秒）とは別 |
+| `ansi` | bool | `true` のときエラー応答に `codeFrameAnsi`（ANSI 付き）を追加する（既定は出さない） |
 
 - スクリプトは**同期実行**です。Promise / `async` はありません。最後の式の値が `return` に入ります（`undefined` は `null`）。
 - `timeout_sec` は**全体予算**（`psexec.limits.totalTimeMs`）を `timeout_sec * 1000` に上書きします（範囲外は 1〜3600 にクランプ）。JS 予算（`psexec.limits.jsTimeMs`）は既定 30 秒のままです。`A9` で `jsTimeMs === 30000` かつ `totalTimeMs === timeout_sec * 1000` を確認しています。
@@ -304,20 +305,42 @@ duration_ms=2138
   "sourceLine": "let c = ;", "caret": "        ^",
   "value": null,
   "logs": [], "logsTruncated": false, "logsDropped": 0,
-  "results": []
+  "results": [],
+  "codeFrame": "```\n  |\n2 | let c = ;\n  |         ^\n```"
 }
 ```
 
 整形の規則:
 
 - 位置は **1 始まりの行・列**（`line` / `column`）。構文エラーには `sourceLine`（該当行）と `caret`（`^` を行内の位置に置いた行）が付きます。`B12` は 2 行目の `;` の下に `^` が来ることを確認しています。
-- 長い行の `sourceLine` は 200 文字の窓に切り、窓の外は `…` で示します（列が窓の外なら左へずらす）。
+- QuickJS の column は UTF-8 バイト位置なので、全角文字を含む行では文字位置に直して `column` に入れます。`caret` の空白は**表示幅**（全角は 2）で数えます（`B17`）。
+- 長い行の `sourceLine` は 200 文字の窓に切り、窓の外は `…` で示します（列が窓の外なら左へずらす）。`sourceLine` / `caret` / `message` に ANSI は入れません。
+- `codeFrame` は `sourceLine` と同じ窓・同じ切り出しを ASCII ガター（`|`）付きで描いたフレームです（手書き、ANSI なし、行番号の桁数は行番号から計算、表示幅 120 以内）。Markdown のコードフェンスで囲み、内容に 3 連以上のバッククォートがあれば 5 個のフェンスに切り替えます（`B16`）。
+- `codeFrameAnsi` は `execute` の `ansi: true` のときだけ入る、annotate-snippets の styled レンダラによる ANSI 付きフレームです（既定はキー自体が出ません。`B18`）。
 - `name` は 256 バイト、`message` は 4096 バイトで切り、切ったときは末尾に `…` を付けます。
 - `stack` は上位 10 フレーム・合計 8 KiB。`eval_script` は `script`、ホスト関数や rquickjs 内部は `native` と表記します（`B11`: 10 行以下）。
 - `message` / `stack` にホストの実パス（`C:\...` と `/build`）を出しません（`B11` / `B12` / `B15` で検査）。
 - **エラー時も `logs` を返します**（例外前に出したログを捨てません。`B14`）。同様に、それまでに集めた `results[]` も返します（`timeout` / `oom` でも途中の `raw` 出力が残ります。`A17` / `A18`）。`--mcp-max-response` の上限はここでも適用されます。
 - 位置が取れない構文エラーは `line` / `column` / `caret` を `null` にし、`code: "syntax"` は維持します。
 - 暴走しても**プロセスは生き残ります**（`C16` のタイムアウト後、`C22` のスタック後、グループ C の後で既定サーバが生存）。
+
+## 診断のローカル描画（stderr）
+
+`execute` が失敗したとき、JSON 応答を**書いた後**に stderr へ枠付きの診断を出せます。stdout は JSON-RPC 専用のままです。
+
+| フラグ | 既定 | 意味 |
+|---|---|---|
+| `--render-errors=auto\|always\|never` | `auto` | stderr に枠を描くか（`auto` は stderr が TTY のときだけ） |
+| `--color=auto\|always\|never` | `auto` | 色。`auto` は `NO_COLOR`（空文字でも設定扱い）/ `CLICOLOR` / `CLICOLOR_FORCE` と TTY 判定。`--color=always` は環境変数より優先 |
+| `--no-color` | | `--color=never` の別名 |
+| `--ascii` | 無効 | 罫線を ASCII にする（既定は Unicode） |
+| `--width N` | stderr の端末幅（取れなければ 120、最小 40） | 枠の最大表示幅（超える場合は表示幅で切り `…`） |
+| `--context-lines N` | `1` | エラー行の前後 N 行を文脈に出す（`0` でもキャレット行は必ず出す） |
+
+- 描画は annotate-snippets（色は anstream の `AutoStream` を stderr に 1 回だけ生成）で行い、タイトル行は出しません。`message` は枠とは別の行に素で出します。
+- 枠の前後に空行を 1 行ずつ置きます（`[trace]` と混ざっても区切れるように）。
+- JSON の `codeFrame` / `sourceLine` / `caret` / `message` には ANSI を入れません（`--color` は stderr 描画だけに効きます）。
+- `tests/diag.ps1` が `--render-errors` 各値・色・ASCII・幅 40・文脈 0 行・全角を確認します。
 
 ## 制限
 
@@ -388,7 +411,7 @@ powershell -File tests\mcp.ps1 -NoExec
 
 - `-NoExec` は **SMB を実行するケースを skip** します: `psexec_run exit_code=0`、`A2`〜`A7`、`A2e`、`A11`〜`A14`、`A16`〜`A19`、`A21`〜`A24`、`C17`、`C18`、および非昇格の `psexec_run` メッセージ。
 - 非管理者で実行した場合も SMB ケースは skip され（失敗にはなりません）、`execute` は非昇格のため skip されます。CI は `-NoExec` で実行します。
-- 実測: フル **pass 83** / `-NoExec` **pass 49**（`ALL OK`）。
+- 実測: フル **pass 86** / `-NoExec` **pass 52**（`ALL OK`）。`tests/diag.ps1` は別途 **pass 10**。
 - 各 stdout 行は `ConvertFrom-Json` を通します。非 JSON は即 FAIL（stdout 汚染の検出。`A8b` は `console.log` + 例外時の生応答行が JSON であることを確認）。
 
 ### ケース ID 対応表
@@ -425,6 +448,9 @@ powershell -File tests\mcp.ps1 -NoExec
 | `A22` | `raw` のオブジェクト `return` + `--mcp-max-body 64` → 壊れた JSON から正規表現で抜いた `stdoutBase64` が 4 の倍数（44 文字）で復号成功 |
 | `A23` | 2 回連続実行の trace で `orphans-start` < `copy` < `svc-create` < `orphans-join` < `svc-start`、`sweep_ms > 0` |
 | `A24` | 既定実行と `-e` の子環境が呼び出し元プロファイル（`$env:USERPROFILE`）を使い、`-s` は `systemprofile` になる |
+| `B16` | `codeFrame` が ASCII・ANSI 無し・フェンス付き・120 表示幅以内（既定で `codeFrameAnsi` 無し） |
+| `B17` | 全角を含む行: `column=10`（文字位置）、`caret` の空白 11（表示幅）、`codeFrame` の桁が一致、各フィールドに ESC 無し |
+| `B18` | `execute` の `ansi: true` で `codeFrameAnsi` が付き ESC を含む（`sourceLine` / `caret` は ANSI 無し） |
 | `B11` | `throw new Error` → `code: "error"`、`line`/`column` が整数、`stack` 10 行以下、ホストパスなし |
 | `B12` | 構文エラー → 2 行目、`caret` が `;` の下、`logs` 空、ホストパスなし |
 | `B13` | `throw 42` → `code: "throw"`、`value: 42` |
