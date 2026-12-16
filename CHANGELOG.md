@@ -2,6 +2,18 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.4.7] - 2026-12-16
+
+### 修正
+
+- `NO_COLOR` は**非空**のときだけ有効にした（`NO_COLOR=""` は未設定扱いで、空文字により色が消えていたのを修正）
+- `FORCE_COLOR` を `CLICOLOR_FORCE` の別名として追加（非空かつ `0` 以外）。色の優先順位を
+  明示フラグ > `NO_COLOR`（非空）> `CLICOLOR_FORCE` / `FORCE_COLOR` > `CLICOLOR=0` > TTY に固定し、
+  単体テストと `tests/diag.ps1` で確認
+- `docs/TEST_ENV.md` の winget 記述を修正: 実行にはそのユーザーの AppX 登録が必要。登録済みなら
+  直接実行できる。登録の無いプロファイルでは `Access denied`（`-ExecutionPolicy Bypass` を付けても同じ）。
+  確認は `-s` で行う
+
 ## [0.4.6] - 2026-12-16
 
 ### 追加

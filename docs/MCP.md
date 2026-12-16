@@ -331,7 +331,7 @@ duration_ms=2138
 | フラグ | 既定 | 意味 |
 |---|---|---|
 | `--render-errors=auto\|always\|never` | `auto` | stderr に枠を描くか（`auto` は stderr が TTY のときだけ） |
-| `--color=auto\|always\|never` | `auto` | 色。`auto` は `NO_COLOR`（空文字でも設定扱い）/ `CLICOLOR` / `CLICOLOR_FORCE` と TTY 判定。`--color=always` は環境変数より優先 |
+| `--color=auto\|always\|never` | `auto` | 色。優先順位: 明示フラグ > `NO_COLOR`（非空）> `CLICOLOR_FORCE` / `FORCE_COLOR`（非空かつ `0` 以外）> `CLICOLOR=0` > TTY と端末能力。`NO_COLOR=""` は未設定扱い |
 | `--no-color` | | `--color=never` の別名 |
 | `--ascii` | 無効 | 罫線を ASCII にする（既定は Unicode） |
 | `--width N` | stderr の端末幅（取れなければ 120、最小 40） | 枠の最大表示幅（超える場合は表示幅で切り `…`） |
@@ -340,7 +340,7 @@ duration_ms=2138
 - 描画は annotate-snippets（色は anstream の `AutoStream` を stderr に 1 回だけ生成）で行い、タイトル行は出しません。`message` は枠とは別の行に素で出します。
 - 枠の前後に空行を 1 行ずつ置きます（`[trace]` と混ざっても区切れるように）。
 - JSON の `codeFrame` / `sourceLine` / `caret` / `message` には ANSI を入れません（`--color` は stderr 描画だけに効きます）。
-- `tests/diag.ps1` が `--render-errors` 各値・色・ASCII・幅 40・文脈 0 行・全角を確認します。
+- `tests/diag.ps1` が `--render-errors` 各値・色（`NO_COLOR` / `FORCE_COLOR` の優先順位）・ASCII・幅 40・文脈 0 行・全角を確認します。
 
 ## 制限
 
@@ -411,7 +411,7 @@ powershell -File tests\mcp.ps1 -NoExec
 
 - `-NoExec` は **SMB を実行するケースを skip** します: `psexec_run exit_code=0`、`A2`〜`A7`、`A2e`、`A11`〜`A14`、`A16`〜`A19`、`A21`〜`A24`、`C17`、`C18`、および非昇格の `psexec_run` メッセージ。
 - 非管理者で実行した場合も SMB ケースは skip され（失敗にはなりません）、`execute` は非昇格のため skip されます。CI は `-NoExec` で実行します。
-- 実測: フル **pass 86** / `-NoExec` **pass 52**（`ALL OK`）。`tests/diag.ps1` は別途 **pass 10**。
+- 実測: フル **pass 86** / `-NoExec` **pass 52**（`ALL OK`）。`tests/diag.ps1` は別途 **pass 15**。
 - 各 stdout 行は `ConvertFrom-Json` を通します。非 JSON は即 FAIL（stdout 汚染の検出。`A8b` は `console.log` + 例外時の生応答行が JSON であることを確認）。
 
 ### ケース ID 対応表

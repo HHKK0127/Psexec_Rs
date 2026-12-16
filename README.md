@@ -163,7 +163,7 @@ JS の既定上限は 1 区間 30 秒（ホスト呼び出しのたびにリセ�
 | フラグ | 既定 | 意味 |
 |---|---|---|
 | `--render-errors=auto\|always\|never` | `auto` | stderr への枠描画（`auto` は TTY のときだけ） |
-| `--color=auto\|always\|never` | `auto` | 色（`NO_COLOR` / `CLICOLOR` / `CLICOLOR_FORCE` と TTY を考慮。`--color=always` は環境変数より優先） |
+| `--color=auto\|always\|never` | `auto` | 色（`NO_COLOR`（非空）> `CLICOLOR_FORCE` / `FORCE_COLOR`（非空かつ `0` 以外）> `CLICOLOR=0` > TTY。`--color=always` は環境変数より優先） |
 | `--no-color` | | `--color=never` の別名 |
 | `--ascii` | 無効 | 罫線を ASCII にする（既定は Unicode） |
 | `--width N` | stderr の端末幅（無ければ 120、最小 40） | 枠の最大表示幅 |

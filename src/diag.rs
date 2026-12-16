@@ -89,28 +89,60 @@ impl RenderConfig {
     }
 }
 
-fn resolve_color(mode: ColorMode, stderr_is_tty: bool) -> ColorChoice {
+/// 色決定に使う環境のスナップショット（単体テストで優先順位を固定するため分離）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ColorEnv {
+    /// NO_COLOR が非空（空文字は未設定扱い）。
+    no_color: bool,
+    /// CLICOLOR_FORCE / FORCE_COLOR のどちらかが非空かつ "0" 以外。
+    force_color: bool,
+    /// CLICOLOR=0。
+    clicolor_off: bool,
+    tty: bool,
+}
+
+fn nonempty_nonzero(v: Option<&std::ffi::OsStr>) -> bool {
+    matches!(v, Some(v) if !v.is_empty() && v != "0")
+}
+
+fn env_nonempty_nonzero(name: &str) -> bool {
+    nonempty_nonzero(std::env::var_os(name).as_deref())
+}
+
+fn color_env(stderr_is_tty: bool) -> ColorEnv {
+    ColorEnv {
+        no_color: anstyle_query::no_color(),
+        force_color: env_nonempty_nonzero("CLICOLOR_FORCE")
+            || env_nonempty_nonzero("FORCE_COLOR"),
+        clicolor_off: anstyle_query::clicolor() == Some(false),
+        tty: stderr_is_tty,
+    }
+}
+
+/// 優先順位: 明示フラグ > NO_COLOR(非空) > CLICOLOR_FORCE/FORCE_COLOR(非空かつ0以外)
+/// > CLICOLOR=0 > TTY と端末能力。
+fn resolve_color_with(mode: ColorMode, env: ColorEnv) -> ColorChoice {
     match mode {
         ColorMode::Always => ColorChoice::Always,
         ColorMode::Never => ColorChoice::Never,
         ColorMode::Auto => {
-            // NO_COLOR は空文字でも「設定済み」として扱う（公式仕様に合わせる）。
-            if std::env::var_os("NO_COLOR").is_some() {
-                return ColorChoice::Never;
-            }
-            if anstyle_query::clicolor_force() {
-                return ColorChoice::Always;
-            }
-            if anstyle_query::clicolor() == Some(false) {
-                return ColorChoice::Never;
-            }
-            if stderr_is_tty {
+            if env.no_color {
+                ColorChoice::Never
+            } else if env.force_color {
+                ColorChoice::Always
+            } else if env.clicolor_off {
+                ColorChoice::Never
+            } else if env.tty {
                 ColorChoice::Auto
             } else {
                 ColorChoice::Never
             }
         }
     }
+}
+
+fn resolve_color(mode: ColorMode, stderr_is_tty: bool) -> ColorChoice {
+    resolve_color_with(mode, color_env(stderr_is_tty))
 }
 
 /// `--color=auto|always|never` 等を読む。それ以外の引数は無視する。
@@ -407,6 +439,42 @@ mod tests {
         assert!(parse_render_options(&["--color=bogus".to_string()]).is_err());
         assert!(parse_render_options(&["--width=abc".to_string()]).is_err());
         assert!(parse_render_options(&["--width=0".to_string()]).is_err());
+    }
+
+    #[test]
+    fn color_priority_order_is_fixed() {
+        let never = ColorChoice::Never;
+        let always = ColorChoice::Always;
+        let auto = ColorChoice::Auto;
+        // 1. 明示フラグは環境変数より優先
+        let env = ColorEnv { no_color: true, force_color: true, clicolor_off: true, tty: true };
+        assert_eq!(resolve_color_with(ColorMode::Always, env), always);
+        assert_eq!(resolve_color_with(ColorMode::Never, env), never);
+        // 2. NO_COLOR（非空）は FORCE より優先
+        let env = ColorEnv { no_color: true, force_color: true, clicolor_off: false, tty: true };
+        assert_eq!(resolve_color_with(ColorMode::Auto, env), never);
+        // 3. FORCE_COLOR / CLICOLOR_FORCE は非 TTY でも有効
+        let env = ColorEnv { force_color: true, tty: false, ..ColorEnv::default() };
+        assert_eq!(resolve_color_with(ColorMode::Auto, env), always);
+        // 4. CLICOLOR=0 は TTY でも無効
+        let env = ColorEnv { clicolor_off: true, tty: true, ..ColorEnv::default() };
+        assert_eq!(resolve_color_with(ColorMode::Auto, env), never);
+        // 5. NO_COLOR=""（未設定扱い）＋ TTY + auto は色あり（Auto）
+        let env = ColorEnv { no_color: false, tty: true, ..ColorEnv::default() };
+        assert_eq!(resolve_color_with(ColorMode::Auto, env), auto);
+        // 非 TTY + auto は無効
+        let env = ColorEnv::default();
+        assert_eq!(resolve_color_with(ColorMode::Auto, env), never);
+    }
+
+    #[test]
+    fn force_color_env_parsing() {
+        use std::ffi::OsStr;
+        assert!(!nonempty_nonzero(None));
+        assert!(!nonempty_nonzero(Some(OsStr::new(""))));
+        assert!(!nonempty_nonzero(Some(OsStr::new("0"))));
+        assert!(nonempty_nonzero(Some(OsStr::new("1"))));
+        assert!(nonempty_nonzero(Some(OsStr::new("yes"))));
     }
 
     #[test]

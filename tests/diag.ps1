@@ -100,8 +100,18 @@ $rN = Run-Diag 'no-color' @('--render-errors=always', '--no-color') $script
 if ($rN.jsonOk -and -not (Has-Esc $rN.stderr)) { Ok '--no-color equals never' } else { Bad '--no-color emitted ESC' }
 $rI = Run-Diag 'color-always-noenv' @('--render-errors=always', '--color=always') $script @{ 'NO_COLOR' = '1' }
 if ($rI.jsonOk -and (Has-Esc $rI.stderr)) { Ok 'color=always overrides NO_COLOR=1' } else { Bad 'color=always did not override NO_COLOR=1' }
-$rE = Run-Diag 'color-auto-env' @('--render-errors=always') $script @{ 'NO_COLOR' = '' }
-if ($rE.jsonOk -and -not (Has-Esc $rE.stderr)) { Ok 'NO_COLOR (empty) disables auto color' } else { Bad 'NO_COLOR empty did not disable color' }
+$rE = Run-Diag 'no-color-env' @('--render-errors=always') $script @{ 'NO_COLOR' = '1' }
+if ($rE.jsonOk -and -not (Has-Esc $rE.stderr)) { Ok 'NO_COLOR=1 disables auto color' } else { Bad 'NO_COLOR=1 did not disable color' }
+$rFC = Run-Diag 'force-color-env' @('--render-errors=always') $script @{ 'FORCE_COLOR' = '1' }
+if ($rFC.jsonOk -and (Has-Esc $rFC.stderr)) { Ok 'FORCE_COLOR=1 forces color on non-TTY' } else { Bad 'FORCE_COLOR=1 did not force color' }
+$rFC0 = Run-Diag 'force-color-zero' @('--render-errors=always') $script @{ 'FORCE_COLOR' = '0' }
+if ($rFC0.jsonOk -and -not (Has-Esc $rFC0.stderr)) { Ok 'FORCE_COLOR=0 is disabled' } else { Bad 'FORCE_COLOR=0 forced color' }
+$rNE = Run-Diag 'force-color-empty' @('--render-errors=always') $script @{ 'FORCE_COLOR' = '' }
+if ($rNE.jsonOk -and -not (Has-Esc $rNE.stderr)) { Ok 'FORCE_COLOR empty is disabled' } else { Bad 'FORCE_COLOR empty forced color' }
+$rEmptyNo = Run-Diag 'nocolor-empty-force' @('--render-errors=always') $script @{ 'NO_COLOR' = ''; 'FORCE_COLOR' = '1' }
+if ($rEmptyNo.jsonOk -and (Has-Esc $rEmptyNo.stderr)) { Ok 'NO_COLOR empty does not suppress FORCE_COLOR' } else { Bad 'NO_COLOR empty suppressed FORCE_COLOR' }
+$rPrio = Run-Diag 'nocolor-priority' @('--render-errors=always') $script @{ 'NO_COLOR' = '1'; 'CLICOLOR_FORCE' = '1' }
+if ($rPrio.jsonOk -and -not (Has-Esc $rPrio.stderr)) { Ok 'NO_COLOR=1 beats CLICOLOR_FORCE=1' } else { Bad 'CLICOLOR_FORCE beat NO_COLOR' }
 
 # 5. context-lines=0 omits the previous line
 $rC = Run-Diag 'ctx0' @('--render-errors=always', '--color=never', '--context-lines=0') $script
