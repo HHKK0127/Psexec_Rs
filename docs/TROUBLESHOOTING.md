@@ -147,6 +147,9 @@ sweep（古い転送ファイルと孤児サービスの掃除）は `connect` �
 - **並列実行では同じ `--log-file` を共有しない**: 実行ごとに切り詰めるため、同じパスで 2 本同時に走らせると後勝ちで消える。ホスト名か PID をファイル名に入れる（例: `k25280-<pid>.log`）。追記したいときは `--log-append` を使う（`--log-max-bytes` の判定は既存ファイルサイズを含む）
 - `-t` / `timeout_sec` の実用下限は **3 秒程度**。サービス起動だけで 700ms 前後かかるため、コールド時の 2 秒未満は子の出力前に時間切れになりやすい
 - MCP `execute` の成功・失敗の結果 JSON に、`--log-file` 指定時は `logFile` を付ける
+- MCP の `[i] run end` は子の生コード `exit=` と MCP 層の読み替え後 `mapped=`、クランプ有無 `clamped=` を両方出す
+  （例: `[i] run end host=127.0.0.1 exit=-10 mapped=-14 clamped=1 ms=4200`）。`info` では `execute` ごとに
+  `[i] exec start` / `[i] exec end code=ok ms=...` も出す（既定 `warn` では出ない）
 - **秘匿**: `-p` の値はログに出さない。子の stdout はログに含めない。
   コマンドラインは `debug` で出すが、**子に渡す引数に秘密が入り得る**ため共有時は注意する
 
@@ -154,6 +157,6 @@ sweep（古い転送ファイルと孤児サービスの掃除）は `connect` �
 |---|---|
 | `error` | 失敗の確定（Win32 コード、終了コードの決定、MCP execute のエラー） |
 | `warn` | 警告（`-l` の deny-only 未成立、孤児掃除の失敗、到達不能/台数の注意） |
-| `info` | 実行開始/終了の 1 行（ホスト、終了コード、所要）、`-d` の投入 |
+| `info` | 実行開始/終了の 1 行（ホスト、`exit`/`mapped`/`clamped`、所要）、`-d` の投入、MCP `execute` の開始/終了（`exec start`/`exec end`） |
 | `debug` | コマンドライン、転送先パス、サービス名、トークン/セッション決定、sweep の候補数/削除数、文字コード判定 |
 | `trace` | 既存の stage 計測（`[trace] stage=... ms=...`） |

@@ -256,10 +256,18 @@ pub fn run(opts: &RunOptions) -> i32 {
                 false,
                 true,
                 true,
+                None,
             ) {
-                Ok((c, _cap)) => {
-                    if c != 0 {
-                        code = c;
+                Ok(o) => {
+                    crate::log_info!(
+                        "[i] run end host={} exit={} mapped={} clamped=0 ms={}",
+                        host,
+                        o.code,
+                        o.code,
+                        o.elapsed_ms
+                    );
+                    if o.code != 0 {
+                        code = o.code;
                     }
                 }
                 Err(e) => {
@@ -286,13 +294,24 @@ pub(crate) struct HostRun {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub duration_ms: u128,
+    /// 子起動までの setup（接続・コピー・サービス作成・sweep 待ち）の所要ミリ秒。
+    pub setup_ms: u64,
+    /// 締切の残時間で `-t` をクランプしたか。
+    pub timeout_clamped: bool,
+    /// 実際に子へ渡した `-t`（ms）。
+    pub timeout_effective_ms: u64,
     /// stdout が `CAPTURE_LIMIT` を超えて切り捨てられたか。
     pub stdout_truncated: bool,
     /// stderr が `CAPTURE_LIMIT` を超えて切り捨てられたか。
     pub stderr_truncated: bool,
 }
 
-pub(crate) fn run_host_captured(opts: &RunOptions, host: &str, sweep: bool) -> Result<HostRun> {
+pub(crate) fn run_host_captured(
+    opts: &RunOptions,
+    host: &str,
+    sweep: bool,
+    dl: Option<&crate::jsengine::Deadline>,
+) -> Result<HostRun> {
     // プロンプトを出さない。`-u` があるのにパスワード源が無ければエラーにする。
     if opts.user.is_some()
         && opts.profile.is_none()
@@ -320,7 +339,7 @@ pub(crate) fn run_host_captured(opts: &RunOptions, host: &str, sweep: bool) -> R
             .and_then(|p| crate::share::sha256_file(&p).ok())
     };
     let start = std::time::Instant::now();
-    let (exit_code, cap) = run_host(
+    let o = run_host(
         opts,
         host.trim_start_matches('\\'),
         &local_exe,
@@ -330,14 +349,18 @@ pub(crate) fn run_host_captured(opts: &RunOptions, host: &str, sweep: bool) -> R
         // in-process: MCP の STDIN は JSON-RPC なので中継しない。
         false,
         sweep,
+        dl,
     )?;
     Ok(HostRun {
-        exit_code,
-        stdout: cap.out,
-        stderr: cap.err,
+        exit_code: o.code,
+        stdout: o.cap.out,
+        stderr: o.cap.err,
         duration_ms: start.elapsed().as_millis(),
-        stdout_truncated: cap.out_truncated,
-        stderr_truncated: cap.err_truncated,
+        setup_ms: o.setup_ms,
+        timeout_clamped: o.clamped,
+        timeout_effective_ms: o.effective_ms,
+        stdout_truncated: o.cap.out_truncated,
+        stderr_truncated: o.cap.err_truncated,
     })
 }
 
@@ -382,8 +405,17 @@ fn run_parallel(
                     break;
                 }
                 let host = hosts[i].trim_start_matches('\\').to_string();
-                let (c, cap) = match run_host(opts, &host, local_exe, password, copy_hash, true, true, true) {
-                    Ok(v) => v,
+                let (c, cap) = match run_host(opts, &host, local_exe, password, copy_hash, true, true, true, None) {
+                    Ok(o) => {
+                        crate::log_info!(
+                            "[i] run end host={} exit={} mapped={} clamped=0 ms={}",
+                            host,
+                            o.code,
+                            o.code,
+                            o.elapsed_ms
+                        );
+                        (o.code, o.cap)
+                    }
                     Err(e) => {
                         let mut cap = Capture::default();
                         cap.err = format!("[!] {}: {}\n", host, e).into_bytes();
@@ -1215,6 +1247,15 @@ impl Trace {
     }
 }
 
+struct RunOutcome {
+    code: i32,
+    cap: Capture,
+    setup_ms: u64,
+    elapsed_ms: u64,
+    clamped: bool,
+    effective_ms: u64,
+}
+
 fn run_host(
     opts: &RunOptions,
     host: &str,
@@ -1226,7 +1267,8 @@ fn run_host(
     // 残骸の掃除（古い転送ファイルと孤児サービス）をこのホストで行うか。
     // `execute` から同じホストを複数回叩くときは 1 回にまとめる。
     sweep: bool,
-) -> Result<(i32, Capture)> {
+    dl: Option<&crate::jsengine::Deadline>,
+) -> Result<RunOutcome> {
     // capture 中は run_host 自身のメッセージも溜める（ホスト間で混ぜない）。
     let mut log: Vec<u8> = Vec::new();
     macro_rules! hlog {
@@ -1433,6 +1475,34 @@ fn run_host(
         }
     }
 
+    // setup 完了後（svc-start 直前）に残時間を測り直して `-t` をクランプする。
+    let setup_ms = run_t0.elapsed().as_millis() as u64;
+    let mut final_timeout = settings.timeout_secs as u64;
+    let mut clamped = false;
+    let mut effective_ms = final_timeout * 1000;
+    if let Some(d) = dl {
+        if let Some(rem) = d.remaining_ms() {
+            // 子には秒単位の `-t` を渡すため、残時間で 1 秒も取れなければ
+            // 子を起動しない（切り上げると締切を必ず踏み越える）。
+            let cap = rem / 1000;
+            if rem == 0 || cap == 0 {
+                // サービスは作成済み。Guard が後始末する（起動せず子も作らない）。
+                return Err(PsexecRsError::Deadline {
+                    message: "script deadline reached before starting child".into(),
+                    setup_ms,
+                });
+            }
+            if cap < final_timeout {
+                final_timeout = cap;
+                clamped = true;
+                effective_ms = cap * 1000;
+            } else {
+                effective_ms = final_timeout * 1000;
+            }
+        }
+    }
+    settings.timeout_secs = final_timeout as u32;
+
     scm::start(service)?;
     tr.mark("svc-start");
     scm::mark_delete(service);
@@ -1479,7 +1549,10 @@ fn run_host(
         drop(session);
         let mut cap = Capture::default();
         cap.err = log;
-        return Ok((started, cap));
+        return Ok(RunOutcome {
+            code: started, cap, setup_ms, elapsed_ms: run_t0.elapsed().as_millis() as u64,
+            clamped, effective_ms,
+        });
     }
 
     if detach {
@@ -1493,7 +1566,10 @@ fn run_host(
         crate::log_info!("[i] -d: submitted host={} service={} ms={}", host, name, run_t0.elapsed().as_millis());
         let mut cap = Capture::default();
         cap.err = log;
-        return Ok((0, cap));
+        return Ok(RunOutcome {
+            code: 0, cap, setup_ms, elapsed_ms: run_t0.elapsed().as_millis() as u64,
+            clamped, effective_ms,
+        });
     }
 
     // stdout / stderr は別々に符号化を判定する（サービスの OEM CP は補助）。
@@ -1528,6 +1604,12 @@ fn run_host(
     } else {
         code
     };
-    crate::log_info!("[i] run end host={} exit={} ms={}", host, final_code, run_t0.elapsed().as_millis());
-    Ok((final_code, cap))
+    Ok(RunOutcome {
+        code: final_code,
+        cap,
+        setup_ms,
+        elapsed_ms: run_t0.elapsed().as_millis() as u64,
+        clamped,
+        effective_ms,
+    })
 }

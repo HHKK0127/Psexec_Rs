@@ -343,6 +343,7 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> (Value, Option<String>) {
         hosts_cache: std::sync::Mutex::new(None),
     });
     let start = std::time::Instant::now();
+    crate::log_info!("[i] exec start");
     match crate::jsengine::run(script, &limits, api.clone()) {
         Ok(o) => {
             // ロックは push/clone の短い区間だけ。JS スレッドが panic してポイズンしても
@@ -371,6 +372,7 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> (Value, Option<String>) {
                 }
             }
             let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
+            crate::log_info!("[i] exec end code=ok ms={}", start.elapsed().as_millis());
             (
                 ok(id, json!({"content": [{"type": "text", "text": text}]})),
                 None,
@@ -410,6 +412,7 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> (Value, Option<String>) {
                 }
             }
             crate::log_error!("[!] exec_err code={} line={:?}", e.code, e.line);
+            crate::log_info!("[i] exec end code={} ms={}", e.code, start.elapsed().as_millis());
             let stderr_frame = if ctx.render.render_errors {
                 Some(crate::diag::render_cli_frame(script, &e, &ctx.render))
             } else {
@@ -845,18 +848,8 @@ fn run_json(
         let t = opts.get("timeout_sec").and_then(|v| v.as_u64()).unwrap_or(300);
         if t == 0 { 300 } else { t.min(3600) }
     };
-    // 残り時間で `timeout_sec` をクランプする（締切より長く待たない）。
-    let (timeout, clamped, effective_ms) = match remaining {
-        Some(rem) => {
-            let cap = rem.div_ceil(1000).max(1);
-            if cap < requested {
-                (cap, true, cap * 1000)
-            } else {
-                (requested, false, requested * 1000)
-            }
-        }
-        None => (requested, false, requested * 1000),
-    };
+    // クランプは run_host の setup 完了後（svc-start 直前）に残時間で行う。
+    let timeout = requested;
 
     // password 直指定時のみ一時ファイルへ書き `-p@d` で渡す（argv に載せない）。
     let tmp_password = match opts.get("password").and_then(|v| v.as_str()) {
@@ -878,18 +871,27 @@ fn run_json(
         Err(e) => return json!({"ok": false, "host": host, "error": e}),
     };
     let run_opts = crate::cli::to_run_options(cli);
-    match crate::client::run_host_captured(&run_opts, host, sweep) {
+    match crate::client::run_host_captured(&run_opts, host, sweep, dl) {
         Ok(r) => {
             // クランプ由来の時間切れは `-14` に寄せる（子の `-10` は「子自身の -t 超過」の
             // 意味なので、締切のせいで落ちたことを呼び出し側が区別できるようにする）。
-            let code = map_clamped_exit(clamped, r.exit_code);
+            let code = map_clamped_exit(r.timeout_clamped, r.exit_code);
+            crate::log_info!(
+                "[i] run end host={} exit={} mapped={} clamped={} ms={}",
+                host,
+                r.exit_code,
+                code,
+                if r.timeout_clamped { 1 } else { 0 },
+                r.duration_ms
+            );
             let mut obj = json!({
                 "host": host,
                 "exitCode": code,
                 "durationMs": r.duration_ms,
+                "setupMs": r.setup_ms,
                 "ok": r.exit_code == 0,
-                "timeoutClamped": clamped,
-                "timeoutEffectiveMs": effective_ms,
+                "timeoutClamped": r.timeout_clamped,
+                "timeoutEffectiveMs": r.timeout_effective_ms,
                 "stdoutTruncated": r.stdout_truncated,
                 "stderrTruncated": r.stderr_truncated
             });
@@ -906,10 +908,24 @@ fn run_json(
             }
             obj
         }
-        Err(e) => json!({
-            "ok": false, "host": host,
-            "error": e.to_string(), "exitCode": e.code()
-        }),
+        Err(crate::error::PsexecRsError::Deadline { message, setup_ms }) => {
+            crate::log_info!(
+                "[i] run end host={} exit=-14 mapped=-14 clamped=1 ms={}",
+                host,
+                setup_ms
+            );
+            json!({
+                "ok": false, "host": host, "setupMs": setup_ms,
+                "error": {"code": "timeout", "reason": "deadline", "message": message}
+            })
+        }
+        Err(e) => {
+            crate::log_error!("[!] run error host={} code={} error={}", host, e.code(), e);
+            json!({
+                "ok": false, "host": host,
+                "error": e.to_string(), "exitCode": e.code()
+            })
+        }
     }
 }
 

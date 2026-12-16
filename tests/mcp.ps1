@@ -639,6 +639,24 @@ if ($NoExec -or -not $isAdmin) {
     $x = $b.body.results[0]
     if ($null -ne $b -and $x.exitCode -eq -14 -and $x.timeoutClamped -eq $true) { Ok "C17 clamp -> exit_code=-14 clamped=true (eff=$($x.timeoutEffectiveMs))" } else { Bad "C17 clamp: $($b.text)" }
     Exec-Alive 'C17'
+    # C17b: timeout_sec is wall-clock including setup. setup is re-checked right before
+    # svc-start, so a 5s budget must finish within 5500ms (previously setup pushed it past).
+    $b = Exec-Body 135 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","ping","-n","20","127.0.0.1"],system:true,timeout_sec:60})' 60000 5
+    $x = $b.body.results[0]
+    if ($null -ne $b -and $x.exitCode -eq -14 -and $x.timeoutClamped -eq $true -and $x.durationMs -le 5500 -and $null -ne $x.setupMs -and $x.setupMs -ge 0 -and $x.timeoutEffectiveMs -lt 5000) {
+        Ok "C17b wall-clock clamp: durationMs=$($x.durationMs) setupMs=$($x.setupMs) eff=$($x.timeoutEffectiveMs)"
+    } else { Bad "C17b wall-clock clamp: $($b.text)" }
+    Exec-Alive 'C17b'
+    # C17c: setup consumes a 1s budget -> child is not started, deadline error, no orphan.
+    $b = Exec-Body 136 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","ping","-n","20","127.0.0.1"],system:true,timeout_sec:60})' 60000 1
+    $x = $b.body.results[0]
+    Start-Sleep -Milliseconds 300
+    $orphSvc = @(Get-Service -Name 'psexec_rs_*' -ErrorAction SilentlyContinue).Count
+    $orphExe = @(Get-ChildItem (Join-Path $env:SystemRoot 'psexec_rs_*.exe') -ErrorAction SilentlyContinue).Count
+    if ($null -ne $b -and $x.ok -eq $false -and $x.error.code -eq 'timeout' -and $x.error.reason -eq 'deadline' -and $null -ne $x.setupMs -and $orphSvc -eq 0 -and $orphExe -eq 0) {
+        Ok "C17c setup deadline: child not started (setupMs=$($x.setupMs), svc=0 exe=0)"
+    } else { Bad "C17c setup deadline: svc=$orphSvc exe=$orphExe $($b.text)" }
+    Exec-Alive 'C17c'
     $b = Exec-Body 123 'psexec.runAll(["127.0.0.1","127.0.0.1"], {command:"cmd",args:["/c","ping","-n","20","127.0.0.1"],system:true,timeout_sec:60,parallel:1})' 60000 3
     $rs = $b.body.results
     if ($null -ne $b -and $rs.Count -eq 2 -and $rs[1].ok -eq $false -and $rs[1].error.code -eq 'timeout' -and $rs[1].error.reason -eq 'deadline') {

@@ -58,7 +58,7 @@ $r = Run-Cli 'warn' (@('--log-level', 'warn') + $base)
 if ($r.rc -eq 0 -and $r.err -notmatch '\[i\]' -and $r.err -notmatch '\[debug\]' -and $r.err -notmatch '\[trace\]') { Ok 'log-level warn: silent success' }
 else { Bad "log-level warn: [$($r.err)]" }
 $r = Run-Cli 'info' (@('--log-level', 'info') + $base)
-if ($r.rc -eq 0 -and $r.err -match '\[i\] run start host=127\.0\.0\.1' -and $r.err -match '\[i\] run end host=127\.0\.0\.1 exit=0 ms=' -and $r.err -notmatch '\[debug\]' -and $r.err -notmatch '\[trace\]') { Ok 'log-level info: start/end one-liners only' }
+if ($r.rc -eq 0 -and $r.err -match '\[i\] run start host=127\.0\.0\.1' -and $r.err -match '\[i\] run end host=127\.0\.0\.1 exit=0 mapped=0 clamped=0 ms=' -and $r.err -notmatch '\[debug\]' -and $r.err -notmatch '\[trace\]') { Ok 'log-level info: start/end one-liners only' }
 else { Bad "log-level info: [$($r.err)]" }
 $r = Run-Cli 'debug' (@('--log-level', 'debug') + $base)
 if ($r.rc -eq 0 -and $r.err -match '\[debug\] command_line' -and $r.err -match '\[debug\] token/session' -and $r.err -match '\[debug\] sweep:' -and $r.err -match '\[debug\] transfer:' -and $r.err -match '\[debug\] encoding:' -and $r.err -notmatch '\[trace\]') { Ok 'log-level debug: command/session/sweep/transfer/encoding' }
@@ -139,6 +139,69 @@ if ($null -ne $rawErr) {
 }
 if ($bodyOk -and $mcpLog -match '\[!\] exec_err code=syntax') { Ok 'MCP logFile in error body and error-level line in file' }
 else { Bad "MCP logFile: bodyOk=$bodyOk mcpLog=[$mcpLog]" }
+
+# 6. MCP info: execute start/end lines; default warn stays silent on success
+function Start-McpLog([string]$Lf, [string[]]$Extra = @()) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = 'mcp --log-file "' + $Lf + '" ' + ($Extra -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    return [System.Diagnostics.Process]::Start($psi)
+}
+function Send-McpProc($Proc, [string]$Req) {
+    $b = (New-Object System.Text.UTF8Encoding($false)).GetBytes($Req + "`n")
+    $Proc.StandardInput.BaseStream.Write($b, 0, $b.Length); $Proc.StandardInput.BaseStream.Flush()
+    $t = $Proc.StandardOutput.ReadLineAsync()
+    if ($t.Wait(15000)) { return $t.Result } else { return $null }
+}
+function Close-McpProc($Proc) {
+    try { $Proc.StandardInput.Close() } catch {}
+    try { if (-not $Proc.HasExited) { $Proc.Kill() } } catch {}
+    try { [void]$Proc.WaitForExit(5000) } catch {}
+}
+$lf5 = Join-Path $dir 'mcp_info.log'
+$p = Start-McpLog $lf5 @('--log-level', 'info')
+$null = Send-McpProc $p '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"execute","arguments":{"script":"1+1"}}}'
+Close-McpProc $p
+$infoLog = if (Test-Path $lf5) { Get-Content $lf5 -Encoding UTF8 -Raw } else { '' }
+if ($infoLog -match '\[i\] exec start' -and $infoLog -match '\[i\] exec end code=ok ms=\d+' -and $infoLog -notmatch '\[debug\]|\[trace\]') {
+    Ok 'MCP info: exec start/end lines'
+} else { Bad "MCP info exec lines: [$infoLog]" }
+
+$lf6 = Join-Path $dir 'mcp_warn.log'
+$p = Start-McpLog $lf6 @()
+$null = Send-McpProc $p '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"execute","arguments":{"script":"1+1"}}}'
+Close-McpProc $p
+$warnLog = if (Test-Path $lf6) { Get-Content $lf6 -Encoding UTF8 -Raw } else { '' }
+if ($null -eq $warnLog) { $warnLog = '' }
+if ($warnLog -notmatch '\[i\] exec' -and $warnLog -notmatch '\[debug\]|\[trace\]') {
+    Ok 'MCP default warn: no exec info lines'
+} else { Bad "MCP default warn: [$warnLog]" }
+
+# 7. MCP info log for a clamped run: raw exit=-10, mapped=-14, clamped=1 + setupMs in result
+$lf7 = Join-Path $dir 'mcp_clamp.log'
+$p = Start-McpLog $lf7 @('--log-level', 'info')
+$scriptText = 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","ping","-n","20","127.0.0.1"],system:true,timeout_sec:60})'
+$argsJson = (@{ script = $scriptText; timeout_sec = 5 } | ConvertTo-Json -Compress -Depth 5)
+$rawClamp = Send-McpProc $p ('{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"execute","arguments":' + $argsJson + '}}')
+Close-McpProc $p
+$clampLog = if (Test-Path $lf7) { Get-Content $lf7 -Encoding UTF8 -Raw } else { '' }
+if ($null -eq $clampLog) { $clampLog = '' }
+$setupOk = $false
+if ($null -ne $rawClamp) {
+    try {
+        $j = $rawClamp | ConvertFrom-Json
+        $body = $j.result.content[0].text | ConvertFrom-Json
+        $r0 = $body.results[0]
+        $setupOk = ($null -ne $r0.setupMs -and $r0.setupMs -ge 0 -and $r0.durationMs -le 5500)
+    } catch { $setupOk = $false }
+}
+
+if ($clampLog -match '\[i\] run end host=127\.0\.0\.1 exit=-10 mapped=-14 clamped=1 ms=\d+' -and $setupOk) {
+    Ok 'MCP run end log: exit=-10 mapped=-14 clamped=1, result setupMs'
+} else { Bad "MCP run end log: setupOk=$setupOk log=[$clampLog]" }
 
 Write-Host '----'
 if ($fail -gt 0) { Write-Host "FAILURES: $fail (pass $pass)" -ForegroundColor Red; exit 1 }

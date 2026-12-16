@@ -2,6 +2,20 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.4.10] - 2026-12-16
+
+### 修正
+
+- MCP `psexec.run` / `runAll` の `timeout_sec` クランプを、setup 完了後（`svc-start` 直前）に
+  残時間を測り直して行うようにした。`timeout_sec` は setup を含む壁時計で、残りが 1 秒
+  未満なら子を起動せず `{code:"timeout", reason:"deadline"}` を返し、Guard がサービス/exe を後始末する
+- 結果に `setupMs`（接続・コピー・サービス作成・sweep 待ちの setup 所要）を追加
+- ログの `[i] run end` に `mapped=` と `clamped=` を追加（例: `exit=-10 mapped=-14 clamped=1`）。
+  MCP は mapped をクランプ後の値、CLI 単体は `mapped=exit clamped=0`
+- MCP `execute` の info ログ `[i] exec start` / `[i] exec end code=... ms=...` を追加
+- テスト: `C17b`（`timeout_sec:5` の壁時計）、`C17c`（setup で予算切れ・孤児なし）、
+  `tests/log.ps1` に MCP の `exec`/`run end` ログ確認を追加
+
 ## [0.4.9] - 2026-12-16
 
 ### 追加

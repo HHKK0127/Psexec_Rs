@@ -32,6 +32,8 @@ pub enum PsexecRsError {
     RemoteSpawn(String),
     Timeout(String),
     Interrupted,
+    /// MCP スクリプトの全体予算が子起動前に尽きた（子は起動しない）。
+    Deadline { message: String, setup_ms: u64 },
     Auth(String),
     Win32 { context: &'static str, code: u32 },
 }
@@ -50,6 +52,7 @@ impl PsexecRsError {
             Self::RemoteSpawn(_) => EXIT_REMOTE_SPAWN,
             Self::Timeout(_) => EXIT_TIMEOUT,
             Self::Interrupted => EXIT_INTERRUPTED,
+            Self::Deadline { .. } => EXIT_MCP_TIMEOUT,
             Self::Auth(_) => EXIT_AUTH,
             Self::Win32 { .. } => EXIT_INTERNAL,
         }
@@ -74,6 +77,7 @@ impl fmt::Display for PsexecRsError {
             Self::RemoteSpawn(m) => write!(f, "failed to spawn remotely: {m}"),
             Self::Timeout(m) => write!(f, "terminated after timeout: {m}"),
             Self::Interrupted => write!(f, "interrupted by Ctrl-C"),
+            Self::Deadline { message, .. } => write!(f, "script deadline reached: {}", message),
             Self::Auth(m) => write!(f, "認証に失敗しました（資格情報またはアクセス権を確認してください）: {m}"),
             Self::Win32 { context, code } => write!(
                 f,

@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "psexec_rs"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "annotate-snippets",
  "anstream",

@@ -146,21 +146,22 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 | `exitCode` | 終了コード（負値はツール自身のエラー。[終了コード表](#終了コード表) を参照） |
 | `stdout` / `stderr` | 子プロセスの出力（stdout と stderr は分離。`A4`）。`encoding: "raw"` のときは `null` |
 | `stdoutBase64` / `stderrBase64` | `encoding: "raw"` のときだけ入る生バイトの標準 base64（`A13`） |
-| `durationMs` | 所要ミリ秒 |
-| `timeoutClamped` | `timeout_sec` がスクリプトの締切で切り詰められたら `true` |
-| `timeoutEffectiveMs` | 実際に使った `timeout_sec * 1000` |
+| `durationMs` | 所要ミリ秒（setup を含む壁時計。`setupMs` の分を除いた残りが子の実行時間） |
+| `setupMs` | 子起動直前までの setup（接続・コピー・サービス作成・sweep 待ち）のミリ秒 |
+| `timeoutClamped` | setup 完了後に残り時間で `timeout_sec` を切り詰めたら `true` |
+| `timeoutEffectiveMs` | 子へ `-t` として渡した実効タイムアウト（ms） |
 | `stdoutTruncated` / `stderrTruncated` | 出力上限（1 ストリーム 4 MiB、または `--mcp-max-response`）で切り詰められたら `true` |
 
 失敗は例外にせず `{ ok: false, ... }` で返します。
 
 - 許可外ホスト: `{ ok: false, host, error: "host '...' is not allowed (--allow-host)" }`（`A6` は `runAll` 内で確認）
 - `host` が空: `{ ok: false, error: "host is required" }`
-- 締切超過（開始前）: `{ ok: false, host, error: { code: "timeout", reason: "deadline", message } }`
+- 締切超過（開始前、または setup 後に残り 1 秒未満）: `{ ok: false, host, error: { code: "timeout", reason: "deadline", message } }`（setup 後は `setupMs` も付く）
 - 実行失敗: `{ ok: false, host, error: "...", exitCode }`
 
 例: `psexec.run({host: "127.0.0.1", command: "cmd", args: ["/c", "echo hi"]})`（`A2`）、終了コード 3 は `exitCode: 3`（`A3`）、stdout/stderr 分離（`A4`）、`timeout_sec` クランプは `C17`。
 
-`opts.timeout_sec` は既定 300 秒、上限 3600、`0` は 300 扱い。スクリプトの残り時間より長ければ残り時間へクランプします（`timeoutClamped: true`、`timeoutEffectiveMs` に実効値）。
+`opts.timeout_sec` は既定 300 秒、上限 3600、`0` は 300 扱い。**`timeout_sec` は接続・コピー・サービス作成・sweep 待ちの setup を含む壁時計**です。クランプは setup 完了後（`svc-start` の直前）に残り時間を測り直して行い、`min(要求, 残り秒)` を子の `-t` に渡します（`timeoutClamped: true`、`timeoutEffectiveMs` に実効値）。残りが 1 秒未満なら子を起動せず `reason: "deadline"` を返します。`setupMs` は `durationMs` のうち setup が占めた分です。
 
 既定の `--mcp-time-limit` は 360000 ms（6 分）なので、`timeout_sec` を省略した 1 回の `run`（300 秒）はクランプされません（`A2b`: `timeoutClamped: false`、`timeoutEffectiveMs: 300000`）。
 
@@ -342,7 +343,7 @@ duration_ms=2138
 - 枠の前後に空行を 1 行ずつ置きます（`[trace]` と混ざっても区切れるように）。
 - JSON の `codeFrame` / `sourceLine` / `caret` / `message` には ANSI を入れません（`--color` は stderr 描画だけに効きます）。
 - `tests/diag.ps1` が `--render-errors` 各値・色（`NO_COLOR` / `FORCE_COLOR` の優先順位）・ASCII・幅 40・文脈 0 行・全角を確認します。
-- `psexec_rs mcp` のログは `--log-level` / `--debug` / `--log-file` / `--log-append` / `--log-max-bytes`（`PSEXEC_RS_TRACE=1` は trace）で制御し、指定時は `execute` の結果に `logFile` が入ります。詳細は `docs/TROUBLESHOOTING.md` の「ログ」を参照してください。
+- `psexec_rs mcp` のログは `--log-level` / `--debug` / `--log-file` / `--log-append` / `--log-max-bytes`（`PSEXEC_RS_TRACE=1` は trace）で制御し、指定時は `execute` の結果に `logFile` が入ります。`info` では `execute` ごとに `[i] exec start` / `[i] exec end code=... ms=...`、`run` ごとに `[i] run end host=... exit=-10 mapped=-14 clamped=1 ms=...` を出します（`mapped` は MCP 層で `-14` に読み替えた後の値。既定 `warn` では出ません）。詳細は `docs/TROUBLESHOOTING.md` の「ログ」を参照してください。
 
 ## 制限
 
@@ -362,10 +363,11 @@ duration_ms=2138
 | `--mcp-max-response` | 4194304 | `execute` 応答の `results[]` 累積上限（バイト）。超えた結果は stdout/stderr を置換 |
 
 - **`execute.timeout_sec` の優先**: `timeout_sec` があれば `limits.total_time_ms = clamp(timeout_sec, 1, 3600) * 1000`、無ければ `--mcp-time-limit`。`psexec.limits.totalTimeMs` はこの実効値です。`jsTimeMs` は変わりません。
-- **締切はホスト呼び出しにも共有します。** `psexec.run` / `runAll` / `hosts` は開始前に残り時間を見て、`timeout_sec` / `timeoutSec` を残り時間までクランプします。
+- **締切はホスト呼び出しにも共有します。** `psexec.run` / `runAll` / `hosts` は開始前に残り時間を見て、`psexec.run` のクランプは setup 完了後（`svc-start` 直前）に残り時間を測り直して `min(timeout_sec, 残り秒)` を子の `-t` に渡します（`C17` / `C17b`）。`timeout_sec` は setup を含む壁時計です。
   - クランプしたときは結果に `timeoutClamped: true` と `timeoutEffectiveMs` が入ります（`C17`）
   - クランプに由来して子が時間切れ（`-10`）になった場合は `-14` に読み替えます（`C17`）
-  - 既に締切を過ぎていれば、その呼び出しは始めません。`run` は `{ok:false, error:{code:"timeout", reason:"deadline"}}`、`runAll` の残り項目も同じ形です（`C18`）
+  - setup で残り 1 秒未満（0 を含む）になれば子を起動せず、`run` は `{ok:false, setupMs, error:{code:"timeout", reason:"deadline"}}` を返します（`C17c`）。サービス作成済みなら Guard が掃除します
+  - 既に締切を過ぎていれば、その呼び出しは始めません。`runAll` の残り項目も同じ `{code:"timeout", reason:"deadline"}` です（`C18`）
 - **2 本の予算は別物**: `--mcp-js-time-limit`（既定 30 秒）は割り込みハンドラが**JS 実行中だけ**見ます。`psexec.run` / `runAll` / `hosts` の前後で 30 秒から張り直すので、ホスト呼び出しが長くても JS 予算を食いません（`A2c`）。`--mcp-time-limit`（既定 360 秒）は**スクリプト全体**の締切で、`timeout_sec` のクランプと「もう始めない」判定に使います。`while(true){}` は既定で 30 秒で止まり、6 分は待ちません（`A1b`）。
 - **JS の時間制限は子プロセスを切らない**: JS 予算が止めるのは JS スレッドだけです。実行中の子プロセス自体は `psexec.run` に渡した `timeout_sec`（クランプ後は `-t` として渡る）で切れます。JS を打ち切ってもサーバのプロセスは生き続けます（`C16` / `C22`）。
 - **ログの切り詰め**: `--mcp-max-logs 5` で 20 件出した場合、5 件を残して 15 件を捨て、`logsTruncated: true`、`logsDropped: 15` になります（`C20`）。1 件が `--mcp-max-log-bytes` を超えたら末尾 `…` 付きで切り、`logsTruncated: true` になります。
@@ -412,9 +414,9 @@ powershell -File tests\mcp.ps1
 powershell -File tests\mcp.ps1 -NoExec
 ```
 
-- `-NoExec` は **SMB を実行するケースを skip** します: `psexec_run exit_code=0`、`A2`〜`A7`、`A2e`、`A11`〜`A14`、`A16`〜`A19`、`A21`〜`A24`、`C17`、`C18`、および非昇格の `psexec_run` メッセージ。
+- `-NoExec` は **SMB を実行するケースを skip** します: `psexec_run exit_code=0`、`A2`〜`A7`、`A2e`、`A11`〜`A14`、`A16`〜`A19`、`A21`〜`A24`、`C17`、`C17b`、`C17c`、`C18`、および非昇格の `psexec_run` メッセージ。
 - 非管理者で実行した場合も SMB ケースは skip され（失敗にはなりません）、`execute` は非昇格のため skip されます。CI は `-NoExec` で実行します。
-- 実測: フル **pass 86** / `-NoExec` **pass 52**（`ALL OK`）。`tests/diag.ps1` は別途 **pass 15**。
+- 実測: フル **pass 90** / `-NoExec` **pass 52**（`ALL OK`）。`tests/diag.ps1` は別途 **pass 15**、`tests/log.ps1` は **pass 17**。
 - 各 stdout 行は `ConvertFrom-Json` を通します。非 JSON は即 FAIL（stdout 汚染の検出。`A8b` は `console.log` + 例外時の生応答行が JSON であることを確認）。
 
 ### ケース ID 対応表
@@ -461,6 +463,8 @@ powershell -File tests\mcp.ps1 -NoExec
 | `B15` | スタック超過 → `code: "stack"`、ホストパスなし |
 | `C16` | タイムアウト → `code: "timeout"`、続けて `1+1` が通る、プロセス生存 |
 | `C17` | `--mcp-time-limit 4000` + `timeout_sec: 60` → クランプされ `-14`、`timeoutClamped: true` |
+| `C17b` | `timeout_sec: 5` + 長時間コマンド → `durationMs <= 5500`、`setupMs` あり、`timeoutEffectiveMs < 5000` |
+| `C17c` | `timeout_sec: 1` で setup が予算を消費 → 子を起動せず `reason: "deadline"`、サービス/exe の孤児なし |
 | `C18` | `runAll` の締切切れ残り要素 → `error.code: "timeout"`、`reason: "deadline"` |
 | `C19` | `--mcp-max-code 5000`: 5000 バイトは実行、5001 バイトは `too_large` |
 | `C20` | ログ 20 件 → `logsTruncated: true`、`logsDropped: 15` |
