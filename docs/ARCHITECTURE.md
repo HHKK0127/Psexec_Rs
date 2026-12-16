@@ -7,10 +7,10 @@
 
 1. `-n` 指定時は対象の TCP 445 を事前プローブし、到達不能を早期に落とす（`-5`）
 2. 対象の `IPC$` / `ADMIN$` に `WNetAddConnection2W` で接続する（`-u` / `-p` はここだけに使う）
-3. `\\host\ADMIN$\psexec_rs_*_*` の古い転送ファイル（mtime が 1 時間より前）を掃除する
+3. `\\host\ADMIN$\psexec_rs_*_*` の古い転送ファイル（mtime が 1 時間より前）と孤児サービスを sweep する（`connect` 後にスレッドで開始し、`copy` / `svc-create` と並行。join は `svc-start` の直前）
 4. 自分自身（`-c` 時は対象ファイルも）を `\\host\ADMIN$` に配置する
    （リモート名はローカル絶対パスの FNV-1a ハッシュから決めるので再実行で使い回せる）
-5. 死んだ親 PID を持つ自ツールの残骸サービスを掃除する（`sweep_orphans`）
+5. 死んだ親 PID を持つ自ツールの残骸サービスを掃除する（候補は `psexec_rs_` プレフィックス・`known.txt`・`-r` 名のみ。候補以外は `QueryServiceConfigW` を呼ばない）
 6. 対象の SCM に一時サービスを登録して起動し、起動後に削除マークを付ける
 7. サービスは 4 本の名前付きパイプ（制御 1 + stdio 3）を作成し、接続元の SID を検証する
 8. クライアントが接続して `SETTINGS` を送る（制御パイプのみ XOR で難読化）
@@ -75,7 +75,10 @@
   `sweep_orphans` は binPath に `-detach` を含むサービスを対象外にする
 - `-r <name>` — サービス名を指定する（既定 `psexec_rs_<hex>`、`-d` は `psexec_rs_d_<hex>`）。
   空・256 文字超・`\` / `/` を含む指定は `-2`。既存と同名なら上書きせず `-6`。
-  リモート exe 名は常に `psexec_rs_<hex>.exe` のままで、`sweep_orphans` のパス判定を保つ
+  リモート exe 名は常に `psexec_rs_<hex>.exe` のままで、sweep のパス判定を保つ。
+  作成成功後に名前を `\\host\ADMIN$\Temp\psexecrs\known.txt`（リモートの `C:\Windows\Temp\psexecrs\known.txt`）へ追記し、
+  次回以降は `-r` なしでも候補になる。ファイル更新時刻から 24 時間を超えた行は使わない（UTC 比較）。
+  外国名のサービスは `known.txt` に無ければ掃除しない（名前だけの判定は既定プレフィックス一致のみ）
 - `--parallel N` — ホストごとに独立スレッドで実行し、出力はホスト単位でバッファして完了順に
   出す（`Capture`、ストリームあたり 4MB で打ち切り）。終了コードはホスト順で最初の非 0。
   Ctrl-C は `INTERRUPTED` を見て各中継が自分の制御パイプへ STOP を送る。なお stdin の中継

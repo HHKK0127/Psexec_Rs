@@ -734,6 +734,100 @@ fn sweep_old_files(host: &str) {
     }
 }
 
+/// 既知サービス名リストの置き場: `\\host\ADMIN$\Temp\psexecrs\known.txt`
+/// （リモートの `C:\Windows\Temp\psexecrs\known.txt`）。
+fn known_dir(host: &str) -> String {
+    format!("\\\\{}\\ADMIN$\\Temp\\psexecrs", host.trim_start_matches('\\'))
+}
+
+fn known_path(host: &str) -> String {
+    format!("{}\\known.txt", known_dir(host))
+}
+
+/// 既知リストの有効期限（ファイル更新時刻から 24 時間、UTC の絶対時刻で比較）。
+const KNOWN_TTL_SECS: u64 = 24 * 3600;
+
+fn read_known(host: &str) -> Vec<String> {
+    let path = known_path(host);
+    use std::io::Read;
+    // SMB 越しの往復を減らすため、open は 1 回だけにする。
+    let Ok(mut f) = std::fs::File::open(&path) else {
+        return Vec::new();
+    };
+    // ファイル更新時刻から 24 時間を超えたら行を使わない（UTC の絶対時刻で比較）。
+    let stale = f
+        .metadata()
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .map(|m| {
+            std::time::SystemTime::now()
+                .duration_since(m)
+                .map(|d| d > Duration::from_secs(KNOWN_TTL_SECS))
+                .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    if stale {
+        return Vec::new();
+    }
+    let mut text = String::new();
+    let _ = f.read_to_string(&mut text);
+    text.lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// 既知リストを書き直す。空になったらファイルを消す（空行を残さない）。
+fn write_known(host: &str, names: &[String]) {
+    let path = known_path(host);
+    if names.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return;
+    }
+    let dir = known_dir(host);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let mut body = String::new();
+    for n in names {
+        let t = n.trim();
+        if t.is_empty() {
+            continue;
+        }
+        body.push_str(t);
+        body.push('\n');
+    }
+    let _ = std::fs::write(&path, body);
+}
+
+/// サービス作成成功後に名前を 1 行追記する。書けなくても実行は続ける。
+fn append_known_service(host: &str, name: &str) {
+    let name = name.trim();
+    if name.is_empty() {
+        return;
+    }
+    let dir = known_dir(host);
+    let path = known_path(host);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut lines: Vec<String> = existing
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if !lines.iter().any(|l| l.eq_ignore_ascii_case(name)) {
+        lines.push(name.to_string());
+    }
+    let mut body = String::new();
+    for l in lines {
+        body.push_str(&l);
+        body.push('\n');
+    }
+    let _ = std::fs::write(&path, body);
+}
+
 fn filetime_u64(ft: windows_sys::Win32::Foundation::FILETIME) -> u64 {
     ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
 }
@@ -1162,25 +1256,61 @@ fn run_host(
     let session = share::open(host, opts.user.as_deref(), password)?;
     tr.mark("connect");
 
-    // 1 時間より古い転送ファイルと孤児サービスの掃除は、コピー・SCM 接続と並行させる。
+    // SCM 接続は先に済ませ、同じハンドルを sweep スレッドでも使う（接続の重複を避ける）。
+    let scm = Scm::connect(Some(host))?;
+    tr.mark("scm");
+    let scm_raw = scm.raw();
+
+    // 1 時間より古い転送ファイルと孤児サービスの掃除は、コピー・svc-create と並行させる。
     // これから配置する分を巻き込まないよう、掃除はコピー完了前に始める。
-    // join は svc-create の直前（名前空間を掃除し終えてからサービスを作る）。
+    // join は svc-start の直前（svc-create も重ねる）。
+    // スレッドは整理後の known 名（削除した名前・現存しない名前・24 時間超の行を除く）を返す。
+    // known.txt の書き込みは join 後に 1 回だけ行う（削除→作成の往復を避ける）。
     let mut sweep_thread: Option<
-        std::thread::JoinHandle<std::result::Result<(), String>>,
+        std::thread::JoinHandle<(std::result::Result<Vec<String>, String>, u128)>,
     > = None;
-    let mut sweep_started: Option<std::time::Instant> = None;
     if sweep {
         tr.mark("orphans-start");
         let h = host.to_string();
-        sweep_started = Some(std::time::Instant::now());
+        let override_name = opts.service_name_override.clone();
         sweep_thread = Some(std::thread::spawn(move || {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                sweep_old_files(&h);
-                scm::sweep_orphans(Some(&h))
-            })) {
+            let t0 = std::time::Instant::now();
+            let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || -> std::result::Result<Vec<String>, String> {
+                    // 転送ファイル掃除と known.txt 読み込みは SCM 列挙と並行させる。
+                    let h2 = h.clone();
+                    let helper = std::thread::spawn(move || {
+                        sweep_old_files(&h2);
+                        read_known(&h2)
+                    });
+                    let names = scm::list_services_raw(scm_raw);
+                    let known = helper.join().unwrap_or_default();
+                    let report =
+                        scm::sweep_candidates_raw(scm_raw, &names, &known, override_name.as_deref());
+                    let deleted: std::collections::HashSet<String> = report
+                        .deleted
+                        .iter()
+                        .map(|s| s.to_ascii_lowercase())
+                        .collect();
+                    let mut cleaned: Vec<String> = Vec::new();
+                    let mut seen = std::collections::HashSet::new();
+                    for n in &known {
+                        let l = n.to_ascii_lowercase();
+                        if deleted.contains(&l) || !report.existing.contains(&l) {
+                            continue;
+                        }
+                        if seen.insert(l) {
+                            cleaned.push(n.clone());
+                        }
+                    }
+                    Ok(cleaned)
+                },
+            )) {
                 Ok(r) => r,
                 Err(_) => Err("panic".to_string()),
-            }
+            };
+            // sweep_ms はスレッド自身の実行時間（join 待ちは含めない）。
+            (result, t0.elapsed().as_millis())
         }));
     }
 
@@ -1223,16 +1353,6 @@ fn run_host(
         detach,
     };
 
-    let scm = Scm::connect(Some(host))?;
-    tr.mark("scm");
-
-    // 並行 sweep の完了を待つ（svc-create の直前）。失敗は trace にだけ残して続行する。
-    if let Some(h) = sweep_thread.take() {
-        let failed = !matches!(h.join(), Ok(Ok(())));
-        let sweep_ms = sweep_started.map(|t| t.elapsed().as_millis()).unwrap_or(0);
-        tr.mark_sweep("orphans-join", sweep_ms, failed);
-    }
-
     // -i はサービスを LocalSystem で動かす必要がある（WTSQueryUserToken のため）。
     // -u は ADMIN$ 接続にだけ使う。
     let account = if settings.interactive {
@@ -1256,6 +1376,30 @@ fn run_host(
     let service = scm::create(&scm, &name, &bin_path, account)?;
     tr.mark("svc-create");
     guard.service = service;
+
+    // 並行 sweep の完了を待つ（svc-start の直前。svc-create も重ねる）。
+    // 失敗は trace にだけ残して続行する。
+    let mut cleaned_known: Option<Vec<String>> = None;
+    if let Some(h) = sweep_thread.take() {
+        let (result, sweep_ms) = h.join().unwrap_or((Err("join failed".into()), 0));
+        let failed = !matches!(result, Ok(_));
+        if let Ok(mut names) = result {
+            // サービス作成成功後に既知リストへ現在の名前を 1 行追記する。
+            if !names.iter().any(|l| l.eq_ignore_ascii_case(&name)) {
+                names.push(name.clone());
+            }
+            cleaned_known = Some(names);
+        }
+        tr.mark_sweep("orphans-join", sweep_ms, failed);
+    }
+    match cleaned_known {
+        Some(names) => write_known(host, &names),
+        None => {
+            // sweep しなかった / 失敗した場合も、サービス作成成功後の追記は行う。
+            append_known_service(host, &name);
+        }
+    }
+
     scm::start(service)?;
     tr.mark("svc-start");
     scm::mark_delete(service);

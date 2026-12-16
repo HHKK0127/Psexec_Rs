@@ -292,6 +292,9 @@ powershell -File scripts\test_e2e.ps1
 
 # MCP プロトコル（-NoExec は SMB 非依存。付けない場合は管理者権限で psexec_run も検証）
 powershell -File tests\mcp.ps1 -NoExec
+
+# sweep（孤児掃除）の候補絞り込みと known.txt（管理者権限）
+powershell -File tests\sweep.ps1
 ```
 
 `test_e2e.ps1` は `-s` で `NT AUTHORITY\SYSTEM`、`-t` の強制終了、`-d` の継続、`-c` の後始末、`-i` の起動、非 exe の起動失敗、残留ゼロを確認します。

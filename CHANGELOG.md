@@ -2,6 +2,21 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.4.4] - 2026-12-16
+
+### 変更
+
+- sweep の候補を「既定プレフィックス `psexec_rs_` で始まる名前」「`known.txt` に載っている名前」
+  「`-r` 指定名」に限定し、候補以外に `QueryServiceConfigW`（バイナリパス確認）を呼ばないようにした。
+  K25280 の `sweep_ms` は約 2.1〜2.5 秒から 14〜21ms に短縮
+- 既知リストを `\\host\ADMIN$\Temp\psexecrs\known.txt`（リモートの `C:\Windows\Temp\psexecrs\known.txt`）に置く。
+  サービス作成成功後に 1 行追記し、削除した名前・現存しない名前・ファイル更新時刻から 24 時間を超えた行を
+  整理する（UTC の絶対時刻で比較）。書けない環境では既知リストなし（プレフィックスのみ）で動く
+- sweep の join を `svc-start` の直前に移し、`svc-create` も並行実行と重ねた。
+  trace の `sweep_ms` は sweep スレッド自身の実行時間を表す
+- 仕様: 外国名のサービスでも `known.txt` に無ければ掃除しない（名前は既定プレフィックス一致か既知リスト経由のみ）
+- `tests/sweep.ps1` を追加（孤児の掃除・`-r` 名の既知リスト経由・known.txt 不在・24 時間超・外国名の非削除）
+
 ## [0.4.3] - 2026-12-16
 
 ### 修正

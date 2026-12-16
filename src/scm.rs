@@ -14,8 +14,10 @@ use windows_sys::Win32::System::Services::{
     SERVICE_STOPPED, SERVICE_WIN32, SERVICE_WIN32_OWN_PROCESS,
 };
 
+use crate::consts::SERVICE_PREFIX;
 use crate::error::{PsexecRsError, Result};
 use crate::win::{from_wide_ptr, Wide};
+use std::collections::HashSet;
 
 fn bad(h: SC_HANDLE) -> bool {
     h.is_null()
@@ -43,6 +45,13 @@ impl Scm {
 impl Drop for Scm {
     fn drop(&mut self) {
         unsafe { CloseServiceHandle(self.0); }
+    }
+}
+
+impl Scm {
+    /// sweep スレッドへ渡すための生ハンドル値（同じ SCM 接続を使い回す）。
+    pub fn raw(&self) -> isize {
+        self.0 as isize
     }
 }
 
@@ -207,14 +216,22 @@ fn pid_alive(pid: u32) -> bool {
     ok != 0 && code == 259 // STILL_ACTIVE
 }
 
-/// 自ツールが作った残骸サービスを掃除する。resume ループで全件走査する。
-///
-/// サービス名ではなく `lpBinaryPathName` に `psexec_rs` を含むかで自ツールのものと
-/// 判定する（`-r` で名前を固定しても効く）。切り離しサービス（パスに `-detach`）は
-/// サービス自身が後始末するため対象外にする。親 PID が死んでいるものだけ削除する。
-pub fn sweep_orphans(host: Option<&str>) -> std::result::Result<(), String> {
-    let scm = Scm::connect(host).map_err(|e| e.to_string())?;
+/// sweep の結果。`known.txt` の整理に使う。
+#[derive(Default)]
+pub struct SweepReport {
+    /// 削除したサービス名。
+    pub deleted: Vec<String>,
+    /// 列挙時点で存在した全サービス名（小文字化）。
+    pub existing: HashSet<String>,
+}
 
+/// 既存の SCM ハンドルで全サービス名を列挙する（`EnumServicesStatusExW` は軽い）。
+pub fn list_services_raw(scm: isize) -> Vec<String> {
+    let scm = scm as SC_HANDLE;
+    let mut names = Vec::new();
+    if bad(scm) {
+        return names;
+    }
     let mut buf = vec![0u8; 64 * 1024];
     let mut needed = 0u32;
     let mut returned = 0u32;
@@ -223,37 +240,18 @@ pub fn sweep_orphans(host: Option<&str>) -> std::result::Result<(), String> {
     loop {
         let r = unsafe {
             EnumServicesStatusExW(
-                scm.0, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL,
+                scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL,
                 buf.as_mut_ptr(), buf.len() as u32, &mut needed, &mut returned,
                 &mut resume, std::ptr::null(),
             )
         };
-
         if returned > 0 {
             let base = buf.as_ptr() as *const ENUM_SERVICE_STATUS_PROCESSW;
             for i in 0..returned as usize {
                 let entry = unsafe { &*base.add(i) };
-                let name = unsafe { from_wide_ptr(entry.lpServiceName) };
-                let w = Wide::new(&name);
-                // 設定を読むのに SERVICE_QUERY_CONFIG、削除に DELETE が要る。
-                let h = unsafe { OpenServiceW(scm.0, w.pcwstr(), DELETE | SERVICE_QUERY_CONFIG) };
-                if bad(h) {
-                    continue;
-                }
-                let bin = service_bin_path(h).unwrap_or_default();
-                // 自ツールのバイナリでなければ触らない（他製品のサービスを消さない）。
-                // 切り離しサービスは自分で後始末するので対象外。
-                if bin.contains("psexec_rs") && !bin.contains("-detach") {
-                    // 親クライアントが生きているサービスは他クライアントのものなので残す
-                    let orphan = parent_pid(h).map(|p| !pid_alive(p)).unwrap_or(false);
-                    if orphan {
-                        unsafe { DeleteService(h); }
-                    }
-                }
-                unsafe { CloseServiceHandle(h); }
+                names.push(unsafe { from_wide_ptr(entry.lpServiceName) });
             }
         }
-
         if r != 0 {
             break;
         }
@@ -261,5 +259,59 @@ pub fn sweep_orphans(host: Option<&str>) -> std::result::Result<(), String> {
             break;
         }
     }
-    Ok(())
+    names
+}
+
+/// 自ツールが作った残骸サービスを掃除する。`QueryServiceConfigW`（バイナリパス確認）は
+/// 候補にだけ呼ぶ。
+///
+/// 候補:
+/// - サービス名が既定プレフィックス `psexec_rs_` で始まるもの
+/// - `known`（`known.txt` の行）に載っている名前
+/// - `extra`（`-r` で指定されたサービス名）
+///
+/// 候補のうち `lpBinaryPathName` に `psexec_rs` を含み `-detach` を含まないものだけを
+/// 自ツールと判定する（名前だけでは判定しない）。親 PID が死んでいるものだけ削除する。
+pub fn sweep_candidates_raw(
+    scm: isize,
+    names: &[String],
+    known: &[String],
+    extra: Option<&str>,
+) -> SweepReport {
+    let scm = scm as SC_HANDLE;
+    let known_lower: HashSet<String> = known
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let extra_lower = extra.map(|s| s.to_ascii_lowercase());
+    let mut report = SweepReport::default();
+    for name in names {
+        let lower = name.to_ascii_lowercase();
+        report.existing.insert(lower.clone());
+        let candidate = lower.starts_with(SERVICE_PREFIX)
+            || known_lower.contains(&lower)
+            || extra_lower.as_deref() == Some(lower.as_str());
+        if !candidate {
+            continue;
+        }
+        let w = Wide::new(name);
+        // 設定を読むのに SERVICE_QUERY_CONFIG、削除に DELETE が要る。
+        let h = unsafe { OpenServiceW(scm, w.pcwstr(), DELETE | SERVICE_QUERY_CONFIG) };
+        if bad(h) {
+            continue;
+        }
+        let bin = service_bin_path(h).unwrap_or_default();
+        // 自ツールのバイナリでなければ触らない（他製品のサービスを消さない）。
+        // 切り離しサービスは自分で後始末するので対象外。
+        if bin.contains("psexec_rs") && !bin.contains("-detach") {
+            // 親クライアントが生きているサービスは他クライアントのものなので残す
+            let orphan = parent_pid(h).map(|p| !pid_alive(p)).unwrap_or(false);
+            if orphan && unsafe { DeleteService(h) } != 0 {
+                report.deleted.push(name.clone());
+            }
+        }
+        unsafe { CloseServiceHandle(h); }
+    }
+    report
 }

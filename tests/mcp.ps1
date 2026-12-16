@@ -456,7 +456,7 @@ if ($NoExec -or -not $isAdmin) {
             Ok "A22 raw object maxBody payload aligned (payload=$($payload.Length) decoded=$decLen)"
         } else { Bad "A22 raw object maxBody: payload=$($payload.Length) decoded=$decLen return=[$s]" }
     } else { Bad "A22 raw object maxBody: $($b.text)" }
-    # A23: trace shows sweep overlaps copy and orphans-join comes before svc-create (2 runs).
+    # A23: trace shows sweep overlaps copy and svc-create; orphans-join is before svc-start (2 runs).
     $traceOk = 0
     for ($i = 1; $i -le 2; $i++) {
         $to = Join-Path $env:TEMP ("psexec_trace_" + $i + ".out")
@@ -468,15 +468,16 @@ if ($NoExec -or -not $isAdmin) {
         $st = @($tl | ForEach-Object { if ($_ -match 'stage=([a-z0-9-]+)') { $Matches[1] } })
         $iStart = [Array]::IndexOf($st, 'orphans-start')
         $iCopy = [Array]::IndexOf($st, 'copy')
-        $iJoin = [Array]::IndexOf($st, 'orphans-join')
         $iSvc = [Array]::IndexOf($st, 'svc-create')
+        $iJoin = [Array]::IndexOf($st, 'orphans-join')
+        $iStartSvc = [Array]::IndexOf($st, 'svc-start')
         $jl = @($tl | Where-Object { $_ -match 'stage=orphans-join' })
         $swMs = 0
         if ($jl.Count -ge 1 -and $jl[0] -match 'sweep_ms=(\d+)') { $swMs = [int]$Matches[1] }
-        if ($p.ExitCode -eq 0 -and $iStart -ge 0 -and $iCopy -gt $iStart -and $iJoin -gt $iCopy -and $iSvc -gt $iJoin -and $swMs -gt 0) { $traceOk++ }
+        if ($p.ExitCode -eq 0 -and $iStart -ge 0 -and $iCopy -gt $iStart -and $iSvc -gt $iCopy -and $iJoin -gt $iSvc -and $iStartSvc -gt $iJoin -and $swMs -gt 0) { $traceOk++ }
         Remove-Item $to,$te -Force -ea 0
     }
-    if ($traceOk -eq 2) { Ok 'A23 sweep overlaps copy, join before svc-create (2 runs)' } else { Bad "A23 trace overlap: $traceOk/2" }
+    if ($traceOk -eq 2) { Ok 'A23 sweep overlaps copy/svc-create, join before svc-start (2 runs)' } else { Bad "A23 trace overlap: $traceOk/2" }
 }
 # A6: disallowed host mixed into runAll (separate server with --allow-host 127.0.0.1)
 Stop-Mcp $script:Proc
