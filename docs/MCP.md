@@ -253,6 +253,7 @@ maxLogsTotal / maxBody / maxCode / maxResponse
 | `results` | スクリプト中で `psexec.run` / `runAll` が返した結果を呼び出し順に溜めた配列（`A2`〜`A7`、`C17`、`C18` は `results[0]` 等を検査） |
 | `elapsedMs` | 実行に要したミリ秒 |
 | `resultTruncated` | `return` の JSON が `max_body` を超えて切り詰められたら `true`（`C21`） |
+| `logFile` | `--log-file` 指定時のログファイルパス（未指定ならキーなし） |
 
 `resultTruncated` が `true` のとき `return` は文字列になり、UTF-8 の文字境界で切られます（壊れた文字 U+FFFD は入りません。`C21`）。**切り詰められた `return` は JSON として壊れており、そのままではパースできません。** `raw` の `stdoutBase64` / `stderrBase64` を取り出す場合は正規表現（例: `"stdoutBase64":"([A-Za-z0-9+/=]*)`）で抜いてください。オブジェクト側の切り詰めは payload 開始位置からの相対で 4 の倍数に丸めるため、抜いた base64 の長さは 4 の倍数になり `FromBase64String` で復号できます（`A22`）。
 
@@ -341,6 +342,7 @@ duration_ms=2138
 - 枠の前後に空行を 1 行ずつ置きます（`[trace]` と混ざっても区切れるように）。
 - JSON の `codeFrame` / `sourceLine` / `caret` / `message` には ANSI を入れません（`--color` は stderr 描画だけに効きます）。
 - `tests/diag.ps1` が `--render-errors` 各値・色（`NO_COLOR` / `FORCE_COLOR` の優先順位）・ASCII・幅 40・文脈 0 行・全角を確認します。
+- `psexec_rs mcp` のログは `--log-level` / `--debug` / `--log-file` / `--log-append` / `--log-max-bytes`（`PSEXEC_RS_TRACE=1` は trace）で制御し、指定時は `execute` の結果に `logFile` が入ります。詳細は `docs/TROUBLESHOOTING.md` の「ログ」を参照してください。
 
 ## 制限
 

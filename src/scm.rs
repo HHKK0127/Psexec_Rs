@@ -223,6 +223,8 @@ pub struct SweepReport {
     pub deleted: Vec<String>,
     /// 列挙時点で存在した全サービス名（小文字化）。
     pub existing: HashSet<String>,
+    /// 候補（プレフィックス / known / -r）だったサービス数。
+    pub candidates: usize,
 }
 
 /// 既存の SCM ハンドルで全サービス名を列挙する（`EnumServicesStatusExW` は軽い）。
@@ -295,6 +297,7 @@ pub fn sweep_candidates_raw(
         if !candidate {
             continue;
         }
+        report.candidates += 1;
         let w = Wide::new(name);
         // 設定を読むのに SERVICE_QUERY_CONFIG、削除に DELETE が要る。
         let h = unsafe { OpenServiceW(scm, w.pcwstr(), DELETE | SERVICE_QUERY_CONFIG) };

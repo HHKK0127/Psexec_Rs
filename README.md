@@ -164,6 +164,8 @@ JS の既定上限は 1 区間 30 秒（ホスト呼び出しのたびにリセ�
 |---|---|---|
 | `--render-errors=auto\|always\|never` | `auto` | stderr への枠描画（`auto` は TTY のときだけ） |
 | `--color=auto\|always\|never` | `auto` | 色（`NO_COLOR`（非空）> `CLICOLOR_FORCE` / `FORCE_COLOR`（非空かつ `0` 以外）> `CLICOLOR=0` > TTY。`auto` は環境変数を尊重し、`always` / `never` / `--no-color` だけが上書き） |
+| `--log-level=error\|warn\|info\|debug\|trace` | `warn` | ログの詳細度（`--debug` は `debug` の別名、`PSEXEC_RS_TRACE=1` は `trace`） |
+| `--log-file <path>` | 未指定（stderr） | ログをファイルへ（実行ごとに切り詰め。`--log-append` で追記、`--log-max-bytes` 既定 8 MiB） |
 | `--no-color` | | `--color=never` の別名 |
 | `--ascii` | 無効 | 罫線を ASCII にする（既定は Unicode） |
 | `--width N` | stderr の端末幅（無ければ 120、最小 40） | 枠の最大表示幅 |
@@ -313,6 +315,9 @@ powershell -File tests\sweep.ps1
 
 # MCP 診断表示のフラグ（--render-errors / --color / --ascii / --width / --context-lines）
 powershell -File tests\diag.ps1
+
+# ログレベル・ログファイル・上限・秘匿・-d（管理者権限）
+powershell -File tests\log.ps1
 ```
 
 `test_e2e.ps1` は `-s` で `NT AUTHORITY\SYSTEM`、`-t` の強制終了、`-d` の継続、`-c` の後始末、`-i` の起動、非 exe の起動失敗、残留ゼロを確認します。

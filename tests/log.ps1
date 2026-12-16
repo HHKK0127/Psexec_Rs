@@ -1,0 +1,146 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Log level / log file checks for v0.4.9.
+
+.DESCRIPTION
+    Runs the CLI against 127.0.0.1 (needs elevation for remote exec) and checks:
+      - --log-level error/warn/info/debug/trace output differences
+      - --debug and PSEXEC_RS_TRACE=1 aliases
+      - --log-file truncate / --log-append / --log-max-bytes (marker, cap)
+      - -p value never appears in stderr or the log file
+      - -d info line
+      - MCP execute result logFile + error level line
+    ASCII only; log files under %TEMP%\psexec_rs_log_*.
+#>
+param(
+    [string]$Exe = "$PSScriptRoot\..\target\release\psexec_rs.exe"
+)
+$ErrorActionPreference = 'Stop'
+$fail = 0
+$pass = 0
+function Ok($m)  { Write-Host "ok   - $m" -ForegroundColor Green;  $script:pass++ }
+function Bad($m) { Write-Host "FAIL - $m" -ForegroundColor Red;    $script:fail++ }
+if (-not (Test-Path $Exe)) { Write-Host "psexec_rs not found: $Exe" -ForegroundColor Red; exit 2 }
+$Exe = (Resolve-Path $Exe).Path
+$dir = Join-Path $env:TEMP 'psexec_rs_log_test'
+Remove-Item $dir -Recurse -Force -ea 0
+New-Item -ItemType Directory -Force $dir | Out-Null
+
+function Run-Cli {
+    param([string]$Tag, [string[]]$ArgList, [hashtable]$Env = @{})
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = ($ArgList | ForEach-Object { if ($_ -match '[\s|&<>^]') { '"' + ($_ -replace '"','\"') + '"' } else { $_ } }) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    foreach ($k in @('PSEXEC_RS_TRACE')) { $psi.EnvironmentVariables.Remove($k) }
+    foreach ($k in $Env.Keys) { $psi.EnvironmentVariables[$k] = $Env[$k] }
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $ot = $p.StandardOutput.ReadToEndAsync()
+    $et = $p.StandardError.ReadToEndAsync()
+    $p.WaitForExit()
+    return @{ out = $ot.Result; err = $et.Result; rc = $p.ExitCode }
+}
+$base = @('\\127.0.0.1', '-t', '30', 'cmd', '/c', 'echo logtest')
+
+# 1. level filtering
+$r = Run-Cli 'error-ok' (@('--log-level', 'error') + $base)
+if ($r.rc -eq 0 -and $r.err -notmatch '\[i\]' -and $r.err -notmatch '\[debug\]' -and $r.err -notmatch '\[trace\]' -and $r.err -notmatch '\[!\]') { Ok 'log-level error: no info/debug/trace/warn on success' }
+else { Bad "log-level error: [$($r.err)]" }
+$r = Run-Cli 'error-fail' (@('--log-level', 'error', '\\127.0.0.1', '-t', '30', 'cmd', '/c', 'exit 3'))
+if ($r.rc -eq 3 -and $r.err -match '\[!\] exit_code=3' -and $r.err -notmatch '\[i\]') { Ok 'log-level error: failure line remains' }
+else { Bad "log-level error fail: rc=$($r.rc) [$($r.err)]" }
+$r = Run-Cli 'warn' (@('--log-level', 'warn') + $base)
+if ($r.rc -eq 0 -and $r.err -notmatch '\[i\]' -and $r.err -notmatch '\[debug\]' -and $r.err -notmatch '\[trace\]') { Ok 'log-level warn: silent success' }
+else { Bad "log-level warn: [$($r.err)]" }
+$r = Run-Cli 'info' (@('--log-level', 'info') + $base)
+if ($r.rc -eq 0 -and $r.err -match '\[i\] run start host=127\.0\.0\.1' -and $r.err -match '\[i\] run end host=127\.0\.0\.1 exit=0 ms=' -and $r.err -notmatch '\[debug\]' -and $r.err -notmatch '\[trace\]') { Ok 'log-level info: start/end one-liners only' }
+else { Bad "log-level info: [$($r.err)]" }
+$r = Run-Cli 'debug' (@('--log-level', 'debug') + $base)
+if ($r.rc -eq 0 -and $r.err -match '\[debug\] command_line' -and $r.err -match '\[debug\] token/session' -and $r.err -match '\[debug\] sweep:' -and $r.err -match '\[debug\] transfer:' -and $r.err -match '\[debug\] encoding:' -and $r.err -notmatch '\[trace\]') { Ok 'log-level debug: command/session/sweep/transfer/encoding' }
+else { Bad "log-level debug: [$($r.err)]" }
+$r = Run-Cli 'trace' (@('--log-level', 'trace') + $base)
+if ($r.rc -eq 0 -and $r.err -match '\[trace\] stage=connect ms=\d+' -and $r.err -match '\[trace\] stage=done ms=\d+ total=\d+' -and $r.err -match '\[debug\]') { Ok 'log-level trace: [trace] stage format + debug' }
+else { Bad "log-level trace: [$($r.err)]" }
+$r = Run-Cli 'envtrace' $base @{ 'PSEXEC_RS_TRACE' = '1' }
+if ($r.rc -eq 0 -and $r.err -match '\[trace\] stage=connect ms=\d+' -and $r.err -match '\[trace\] stage=done ms=\d+ total=\d+') { Ok 'PSEXEC_RS_TRACE=1 behaves as trace' }
+else { Bad "PSEXEC_RS_TRACE=1: [$($r.err)]" }
+$r = Run-Cli 'debug-alias' (@('--debug') + $base)
+if ($r.rc -eq 0 -and $r.err -match '\[debug\] command_line') { Ok '--debug alias' }
+else { Bad "--debug: [$($r.err)]" }
+
+# 2. log file: truncate default, stdout purity, append, max bytes
+$lf = Join-Path $dir 'cli.log'
+Set-Content -Path $lf -Value 'OLD-CONTENT' -Encoding UTF8
+$r = Run-Cli 'file' (@('--log-level', 'info', '--log-file', $lf) + $base)
+$content = if (Test-Path $lf) { Get-Content $lf -Encoding UTF8 -Raw } else { '' }
+if ($r.rc -eq 0 -and $content -match '\[i\] run start host=127\.0\.0\.1' -and $content -match '\[i\] run end host=' -and $content -notmatch 'OLD-CONTENT' -and $r.err -notmatch '\[i\]' -and $r.out -notmatch '\[i\]' -and $r.out -match 'logtest') {
+    Ok 'log-file: file written, truncated per run, stderr/stdout clean'
+} else { Bad "log-file: rc=$($r.rc) err=[$($r.err)] out=[$($r.out)] file=[$content]" }
+$r = Run-Cli 'file-append' (@('--log-level', 'info', '--log-file', $lf, '--log-append') + $base)
+$content2 = Get-Content $lf -Encoding UTF8 -Raw
+$starts = ([regex]::Matches($content2, '\[i\] run start host=127\.0\.0\.1')).Count
+if ($r.rc -eq 0 -and $starts -eq 2) { Ok "log-append: existing content kept (run starts=$starts)" }
+else { Bad "log-append: starts=$starts content=[$content2]" }
+$lf2 = Join-Path $dir 'cap.log'
+$r = Run-Cli 'cap' (@('--log-level', 'trace', '--log-file', $lf2, '--log-max-bytes', '1024') + $base)
+$bytes = if (Test-Path $lf2) { [IO.File]::ReadAllBytes($lf2) } else { @() }
+$capText = if ($bytes.Length -gt 0) { [Text.Encoding]::UTF8.GetString($bytes) } else { '' }
+$markerPos = $capText.IndexOf('[log truncated]')
+if ($r.rc -eq 0 -and $bytes.Length -le 1024 -and $markerPos -ge 0 -and $capText.TrimEnd().EndsWith('[log truncated]')) {
+    Ok "log-max-bytes 1024: size=$($bytes.Length) <= 1024, marker last line"
+} else { Bad "log-max-bytes: size=$($bytes.Length) rc=$($r.rc) tail=[$($capText.Substring([Math]::Max(0,$capText.Length-80)))]" }
+
+# 3. -p secret never appears
+$lf3 = Join-Path $dir 'secret.log'
+$r = Run-Cli 'secret' (@('--log-level', 'trace', '--log-file', $lf3, '-u', 'no_such_user_x', '-p', 'SECRET_PW_9481', '\\127.0.0.1', '-t', '15', 'cmd', '/c', 'echo x'))
+$secText = if (Test-Path $lf3) { Get-Content $lf3 -Encoding UTF8 -Raw } else { '' }
+if ($secText -notmatch 'SECRET_PW_9481' -and $r.err -notmatch 'SECRET_PW_9481' -and $r.out -notmatch 'SECRET_PW_9481') { Ok 'secret: -p value absent from log/stderr/stdout' }
+else { Bad 'secret: -p value leaked' }
+
+# 4. -d info line
+$r = Run-Cli 'detach' (@('--log-level', 'info', '-d') + $base)
+if ($r.rc -eq 0 -and $r.err -match '\[i\] -d: submitted host=127\.0\.0\.1 service=\S+') { Ok '-d: info line' }
+else { Bad "-d info: [$($r.err)]" }
+
+# 5. MCP --log-file -> logFile and error line
+$lf4 = Join-Path $dir 'mcp.log'
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = $Exe
+$psi.Arguments = 'mcp --log-level debug --log-file "' + $lf4 + '"'
+$psi.UseShellExecute = $false
+$psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+$psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+$p = [System.Diagnostics.Process]::Start($psi)
+$errT = $p.StandardError.ReadToEndAsync()
+function Mcp-Send([string]$req, [int]$id) {
+    $b = (New-Object System.Text.UTF8Encoding($false)).GetBytes($req + "`n")
+    $p.StandardInput.BaseStream.Write($b, 0, $b.Length); $p.StandardInput.BaseStream.Flush()
+    $t = $p.StandardOutput.ReadLineAsync(); if ($t.Wait(10000)) { return $t.Result } else { return $null }
+}
+$null = Mcp-Send ('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute","arguments":{"script":"1+1"}}}') 1
+$errReq = '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute","arguments":{"script":"let b = ;"}}}'
+$rawErr = Mcp-Send $errReq 2
+try { $p.StandardInput.Close() } catch {}
+try { if (-not $p.HasExited) { $p.Kill() } } catch {}
+try { [void]$p.WaitForExit(5000) } catch {}
+$mcpLog = if (Test-Path $lf4) { Get-Content $lf4 -Encoding UTF8 -Raw } else { '' }
+$bodyOk = $false
+if ($null -ne $rawErr) {
+    try {
+        $j = $rawErr | ConvertFrom-Json
+        $body = $j.result.content[0].text | ConvertFrom-Json
+        $bodyOk = ($body.logFile -eq $lf4)
+    } catch { $bodyOk = $false }
+}
+if ($bodyOk -and $mcpLog -match '\[!\] exec_err code=syntax') { Ok 'MCP logFile in error body and error-level line in file' }
+else { Bad "MCP logFile: bodyOk=$bodyOk mcpLog=[$mcpLog]" }
+
+Write-Host '----'
+if ($fail -gt 0) { Write-Host "FAILURES: $fail (pass $pass)" -ForegroundColor Red; exit 1 }
+Write-Host "ALL OK (pass $pass)" -ForegroundColor Green
+exit 0

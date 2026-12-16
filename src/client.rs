@@ -152,7 +152,7 @@ pub fn run(opts: &RunOptions) -> i32 {
         return dry_run(opts);
     }
     if !win::is_admin() {
-        eprintln!("[!] {}", crate::error::ELEVATION_MSG);
+        crate::log_error!("[!] {}", crate::error::ELEVATION_MSG);
         return crate::error::EXIT_NOT_ELEVATED;
     }
 
@@ -167,7 +167,7 @@ pub fn run(opts: &RunOptions) -> i32 {
     let password = match resolve_password(opts) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("[!] {}", e);
+            crate::log_error!("[!] {}", e);
             return e.code();
         }
     };
@@ -175,7 +175,7 @@ pub fn run(opts: &RunOptions) -> i32 {
     let local_exe = match win::module_path() {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("[!] {}", e);
+            crate::log_error!("[!] {}", e);
             return e.code();
         }
     };
@@ -184,23 +184,23 @@ pub fn run(opts: &RunOptions) -> i32 {
     let hosts: Vec<String> = if from_star {
         match enumerate_hosts() {
             Ok(list) => {
-                eprintln!("[*] {} 台: {}", list.len(), list.join(" "));
+                crate::log_info!("[*] {} 台: {}", list.len(), list.join(" "));
                 if list.len() > 300 {
-                    eprintln!(
+                    crate::log_warn!(
                         "[!] 300 台を超えています。到達不能ホストが多い可能性が高いため -n の指定が必須です"
                     );
                 } else if list.len() > 50 {
-                    eprintln!(
+                    crate::log_warn!(
                         "[!] 台数が多いため -n の指定を推奨します（1 台あたり最大 50 秒かかる場合があります）"
                     );
                 }
                 if opts.probe_timeout.is_none() {
-                    eprintln!("[!] -n 未指定: 到達不能ホストで待たされるため -n の指定を推奨します");
+                    crate::log_warn!("[!] -n 未指定: 到達不能ホストで待たされるため -n の指定を推奨します");
                 }
                 list
             }
             Err(e) => {
-                eprintln!("[!] {}", e);
+                crate::log_error!("[!] {}", e);
                 return e.code();
             }
         }
@@ -228,7 +228,7 @@ pub fn run(opts: &RunOptions) -> i32 {
     let mut parallel = opts.parallel;
     if from_star && parallel <= 1 {
         parallel = 16;
-        eprintln!("[i] \\\\* は既定で 16 並列で実行します（--parallel で変更できます）");
+        crate::log_info!("[i] \\\\* は既定で 16 並列で実行します（--parallel で変更できます）");
     }
     if parallel > 1 && hosts.len() > 1 {
         code = run_parallel(
@@ -242,7 +242,7 @@ pub fn run(opts: &RunOptions) -> i32 {
     } else {
         for host in &hosts {
             if INTERRUPTED.load(Ordering::Relaxed) {
-                eprintln!("[!] Ctrl-C: 残りのホストをスキップします");
+                crate::log_warn!("[!] Ctrl-C: 残りのホストをスキップします");
                 break;
             }
             let host = host.trim_start_matches('\\');
@@ -263,11 +263,14 @@ pub fn run(opts: &RunOptions) -> i32 {
                     }
                 }
                 Err(e) => {
-                    eprintln!("[!] {}: {}", host, e);
+                    crate::log_error!("[!] {}: {}", host, e);
                     code = e.code();
                 }
             }
         }
+    }
+    if code != 0 {
+        crate::log_error!("[!] exit_code={}", code);
     }
     code
 }
@@ -415,7 +418,7 @@ pub fn dry_run(opts: &RunOptions) -> i32 {
         match enumerate_hosts() {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("[!] {}", e);
+                crate::log_error!("[!] {}", e);
                 return e.code();
             }
         }
@@ -429,7 +432,7 @@ pub fn dry_run(opts: &RunOptions) -> i32 {
     let local_exe = match win::module_path() {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("[!] {}", e);
+            crate::log_error!("[!] {}", e);
             return e.code();
         }
     };
@@ -730,7 +733,7 @@ fn sweep_old_files(host: &str) {
     }
 
     if count > 0 {
-        eprintln!("[*] 古い転送ファイルを {} 個削除", count);
+        crate::log_debug!("[debug] old transfer files deleted: {}", count);
     }
 }
 
@@ -919,6 +922,7 @@ fn relay(
     stdin: HANDLE,
     stdout: HANDLE,
     stderr: HANDLE,
+    host: &str,
     mode: crate::encoding::EncMode,
     oem_cp: u32,
     capture: bool,
@@ -953,6 +957,8 @@ fn relay(
     } else {
         None
     };
+    let host_s = host.to_string();
+    let host_e = host.to_string();
     // capture 中はコンソールへ書かず、変換結果を溜めて返す（ホスト間で混ぜない）。
     let t_out = std::thread::spawn(move || -> (Vec<u8>, bool) {
         let stdout = stdout_v as HANDLE;
@@ -991,6 +997,7 @@ fn relay(
         if capture {
             capture_finish(&mut captured, dropped);
         }
+        crate::log_debug!("[debug] encoding: host={} stream=stdout detected={}", host_s, dec.state_name());
         (captured, full || dropped > 0)
     });
     let t_err = std::thread::spawn(move || -> (Vec<u8>, bool) {
@@ -1030,6 +1037,7 @@ fn relay(
         if capture {
             capture_finish(&mut captured, dropped);
         }
+        crate::log_debug!("[debug] encoding: host={} stream=stderr detected={}", host_e, dec.state_name());
         (captured, full || dropped > 0)
     });
 
@@ -1063,7 +1071,7 @@ fn relay(
                 if capture {
                     ctrl_err.extend_from_slice(format!("[!] {}\n", text).as_bytes());
                 } else {
-                    eprintln!("[!] {}", text);
+                    crate::log_error!("[!] {}", text);
                 }
                 break code;
             }
@@ -1072,7 +1080,7 @@ fn relay(
                 if capture {
                     ctrl_err.extend_from_slice(format!("[!] {}\n", text).as_bytes());
                 } else {
-                    eprintln!("[!] {}", text);
+                    crate::log_warn!("[!] {}", text);
                 }
                 continue;
             }
@@ -1081,7 +1089,7 @@ fn relay(
                 if capture {
                     ctrl_err.extend_from_slice(format!("[info] {}\n", text).as_bytes());
                 } else {
-                    eprintln!("[info] {}", text);
+                    crate::log_info!("[info] {}", text);
                 }
                 continue;
             }
@@ -1135,15 +1143,15 @@ fn wait_started(control: HANDLE, timeout_secs: u64) -> (i32, u32) {
             Ok(m) if m.msg_id == MSGID_FAILED => {
                 let mut r = m.reader();
                 let code = r.u32().unwrap_or(0) as i32;
-                eprintln!("[!] {}", r.str().unwrap_or_default());
+                crate::log_error!("[!] {}", r.str().unwrap_or_default());
                 return (code, 0);
             }
             Ok(m) if m.msg_id == MSGID_WARNING => {
-                eprintln!("[!] {}", m.reader().str().unwrap_or_default());
+                crate::log_warn!("[!] {}", m.reader().str().unwrap_or_default());
                 continue;
             }
             Ok(m) if m.msg_id == MSGID_INFO => {
-                eprintln!("[info] {}", m.reader().str().unwrap_or_default());
+                crate::log_info!("[info] {}", m.reader().str().unwrap_or_default());
                 continue;
             }
             Ok(_) => continue,
@@ -1163,7 +1171,7 @@ struct Trace {
 impl Trace {
     fn new() -> Self {
         let now = std::time::Instant::now();
-        let enabled = std::env::var_os("PSEXEC_RS_TRACE").is_some_and(|v| !v.is_empty());
+        let enabled = crate::log::enabled(crate::log::Level::Trace);
         Self { enabled, prev: now, start: now }
     }
 
@@ -1172,7 +1180,7 @@ impl Trace {
             return;
         }
         let now = std::time::Instant::now();
-        eprintln!("[trace] stage={} ms={}", stage, now.duration_since(self.prev).as_millis());
+        crate::log_trace!("[trace] stage={} ms={}", stage, now.duration_since(self.prev).as_millis());
         self.prev = now;
     }
 
@@ -1181,7 +1189,7 @@ impl Trace {
             return;
         }
         let now = std::time::Instant::now();
-        eprintln!(
+        crate::log_trace!(
             "[trace] stage={} ms={} total={}",
             stage,
             now.duration_since(self.prev).as_millis(),
@@ -1196,7 +1204,7 @@ impl Trace {
             return;
         }
         let now = std::time::Instant::now();
-        eprintln!(
+        crate::log_trace!(
             "[trace] stage={} ms={} sweep_ms={}{}",
             stage,
             now.duration_since(self.prev).as_millis(),
@@ -1231,8 +1239,22 @@ fn run_host(
             }
         };
     }
+    let run_t0 = std::time::Instant::now();
     let mut tr = Trace::new();
     let mut settings = opts.settings.clone();
+    crate::log_info!("[i] run start host={}", host);
+    crate::log_debug!("[debug] command_line: \"{}\" {}", settings.app, settings.args);
+    crate::log_debug!(
+        "[debug] token/session: host={} system={} interactive={} session={} limited={} elevated={} no_profile={} user={:?}",
+        host,
+        opts.use_system_account,
+        settings.interactive,
+        settings.session_id,
+        settings.run_limited,
+        settings.run_elevated,
+        settings.no_profile,
+        opts.user
+    );
     let suffix = rand_suffix();
     let detach = settings.detach;
     // リモート exe 名は常に `psexec_rs_<hex>.exe` にする。`-r` でサービス名を固定しても
@@ -1287,6 +1309,13 @@ fn run_host(
                     let known = helper.join().unwrap_or_default();
                     let report =
                         scm::sweep_candidates_raw(scm_raw, &names, &known, override_name.as_deref());
+                    crate::log_debug!(
+                        "[debug] sweep: host={} services={} candidates={} deleted={}",
+                        h,
+                        names.len(),
+                        report.candidates,
+                        report.deleted.len()
+                    );
                     let deleted: std::collections::HashSet<String> = report
                         .deleted
                         .iter()
@@ -1344,6 +1373,7 @@ fn run_host(
     let exe_name = format!("{}.exe", exe_base);
     let remote_exe = session.copy_to_windows_dir(local_exe, &exe_name)?;
     tr.mark("copy");
+    crate::log_debug!("[debug] transfer: host={} remote={} service={}", host, remote_exe, name);
 
     let mut guard = Guard {
         host: host.to_string(),
@@ -1383,6 +1413,9 @@ fn run_host(
     if let Some(h) = sweep_thread.take() {
         let (result, sweep_ms) = h.join().unwrap_or((Err("join failed".into()), 0));
         let failed = !matches!(result, Ok(_));
+        if let Err(err) = &result {
+            crate::log_warn!("[!] sweep failed: host={} error={}", host, err);
+        }
         if let Ok(mut names) = result {
             // サービス作成成功後に既知リストへ現在の名前を 1 行追記する。
             if !names.iter().any(|l| l.eq_ignore_ascii_case(&name)) {
@@ -1457,13 +1490,14 @@ fn run_host(
         }
         drop(guard);
         drop(session);
+        crate::log_info!("[i] -d: submitted host={} service={} ms={}", host, name, run_t0.elapsed().as_millis());
         let mut cap = Capture::default();
         cap.err = log;
         return Ok((0, cap));
     }
 
     // stdout / stderr は別々に符号化を判定する（サービスの OEM CP は補助）。
-    let (code, mut cap) = relay(control, stdin, stdout, stderr, opts.encoding, oem_cp, capture, forward_stdin);
+    let (code, mut cap) = relay(control, stdin, stdout, stderr, host, opts.encoding, oem_cp, capture, forward_stdin);
     tr.total("relay");
 
     // 0xC0000142 = STATUS_DLL_INIT_FAILED。deny-only トークンがデスクトップに
@@ -1489,8 +1523,11 @@ fn run_host(
         cap.err = merged;
     }
     // Ctrl-C で止めた場合は子の終了コードではなく -11 を返す。
-    if INTERRUPTED.load(Ordering::Relaxed) {
-        return Ok((crate::error::EXIT_INTERRUPTED, cap));
-    }
-    Ok((code, cap))
+    let final_code = if INTERRUPTED.load(Ordering::Relaxed) {
+        crate::error::EXIT_INTERRUPTED
+    } else {
+        code
+    };
+    crate::log_info!("[i] run end host={} exit={} ms={}", host, final_code, run_t0.elapsed().as_millis());
+    Ok((final_code, cap))
 }

@@ -2,6 +2,24 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.4.9] - 2026-12-16
+
+### 追加
+
+- ログレベル `--log-level=error|warn|info|debug|trace`（既定 `warn`）と `--debug`（`debug` の別名）。
+  `PSEXEC_RS_TRACE=1` は `trace` の別名として維持
+- `--log-file <path>` / `--log-append` / `--log-max-bytes`（既定 8 MiB）。未指定は stderr のみ、
+  指定時は実行ごとに切り詰め（`--log-append` で追記）。上限超過は `[log truncated]` を書いて以降を捨てる。
+  相対パスは `%LOCALAPPDATA%\psexec_rs\` に置く
+- MCP `execute` の結果（成功・失敗）に `--log-file` 指定時の `logFile` を追加
+
+### 変更
+
+- 既存の `[!]` / `[info]` / `[trace]` 出力をレベル判定経由に統一。`[trace]` の書式は不変
+- error: 失敗確定、warn: 警告、info: 実行開始/終了と `-d` 投入、debug: コマンドライン・転送先・
+  サービス名・sweep 候補/削除数・トークン/セッション・文字コード判定、trace: stage 計測
+- `-p` の値はログに出さない。子の stdout はログに含めない。コマンドラインには子引数の秘密が入り得る
+
 ## [0.4.8] - 2026-12-16
 
 ### 変更

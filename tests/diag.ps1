@@ -121,7 +121,7 @@ $rC = Run-Diag 'ctx0' @('--render-errors=always', '--color=never', '--context-li
 if ($rC.jsonOk -and $rC.stderr -match 'let b = ;' -and $rC.stderr -notmatch 'let a = 1;') { Ok 'context-lines=0 omits context' }
 else { Bad "context-lines=0: [$($rC.stderr)]" }
 
-# 6. fullwidth caret: stderr frame under 全角 (ASCII-safe script built from char codes)
+# 6. fullwidth caret: stderr frame under fullwidth CJK (script built from char codes)
 $jp = [string]::Concat([char]0x65E5, [char]0x672C)
 $fwScript = "let $jp = ;"
 $rF = Run-Diag 'fullwidth' @('--render-errors=always', '--color=never', '--width=80', '--context-lines=0') $fwScript

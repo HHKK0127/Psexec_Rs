@@ -51,6 +51,7 @@ fn main() {
         print_usage();
         exit(EXIT_ARGS);
     }
+    psexec_rs::log::init(&cli.log);
 
     let remote = !cli.computer_list.is_empty();
     // 接続やサービス作成の前に昇格を確認する。非昇格だと -4 まで進んでから
@@ -58,7 +59,7 @@ fn main() {
     // --dry-run は接続しないので対象外（v0.3.0-5 で追加時に除外する）。
     let needs_admin = remote || cli.use_system_account || cli.interactive;
     if needs_admin && !cli.dry_run && !psexec_rs::win::is_admin() {
-        eprintln!("[!] {}", psexec_rs::error::ELEVATION_MSG);
+        psexec_rs::log_error!("[!] {}", psexec_rs::error::ELEVATION_MSG);
         exit(psexec_rs::error::EXIT_NOT_ELEVATED);
     }
     let code = if remote { run_remote(cli) } else { run_local(cli) };
@@ -69,7 +70,7 @@ fn main() {
 fn run_local(cli: CliArgs) -> i32 {
     let opts = to_run_options(cli);
     for w in &opts.warnings {
-        eprintln!("[!] {}", w);
+        psexec_rs::log_warn!("[!] {}", w);
     }
 
     // --dry-run はローカルでも実行しない。
@@ -86,7 +87,7 @@ fn run_local(cli: CliArgs) -> i32 {
     match cmd.status() {
         Ok(s) => s.code().unwrap_or(psexec_rs::error::EXIT_INTERNAL),
         Err(e) => {
-            eprintln!("failed to start '{}': {}", opts.settings.app, e);
+            psexec_rs::log_error!("failed to start '{}': {}", opts.settings.app, e);
             psexec_rs::error::EXIT_LOCAL_SPAWN
         }
     }
@@ -96,7 +97,7 @@ fn run_local(cli: CliArgs) -> i32 {
 fn run_remote(cli: CliArgs) -> i32 {
     let opts = to_run_options(cli);
     for w in &opts.warnings {
-        eprintln!("[!] {}", w);
+        psexec_rs::log_warn!("[!] {}", w);
     }
     psexec_rs::client::run(&opts)
 }

@@ -30,6 +30,14 @@ struct Ctx {
 
 /// `psexec_rs mcp [--allow-host <glob>...]`。
 pub fn main(args: &[String]) -> i32 {
+    let log_opts = match crate::log::parse_mcp_args(args) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("[mcp] {}", e);
+            return 2;
+        }
+    };
+    crate::log::init(&log_opts);
     // stdin は読み取りスレッドだけが触る。行はキューへ、EOF はフラグへ。
     // メインループが実行中でも切断を検出できるようにするため。
     let (tx, rx) = mpsc::channel::<String>();
@@ -347,7 +355,7 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> (Value, Option<String>) {
             // レスポンス総量の上限。`results[]` の累積が超えたら stdout/stderr を
             // 置換して JSON は壊さない（クライアントのパースを守る）。
             cap_response(&mut results, limits.max_response);
-            let body = json!({
+            let mut body = json!({
                 "return": o.value,
                 "logs": o.logs,
                 "logsTruncated": o.logs_truncated,
@@ -357,6 +365,11 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> (Value, Option<String>) {
                 "truncated": false,
                 "resultTruncated": o.result_truncated
             });
+            if let Some(p) = crate::log::file_path() {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert("logFile".to_string(), Value::String(p));
+                }
+            }
             let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
             (
                 ok(id, json!({"content": [{"type": "text", "text": text}]})),
@@ -392,7 +405,11 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> (Value, Option<String>) {
                         af.map(Value::String).unwrap_or(Value::Null),
                     );
                 }
+                if let Some(p) = crate::log::file_path() {
+                    obj.insert("logFile".to_string(), Value::String(p));
+                }
             }
+            crate::log_error!("[!] exec_err code={} line={:?}", e.code, e.line);
             let stderr_frame = if ctx.render.render_errors {
                 Some(crate::diag::render_cli_frame(script, &e, &ctx.render))
             } else {

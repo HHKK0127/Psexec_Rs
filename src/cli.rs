@@ -60,6 +60,7 @@ pub struct CliArgs {
 
     // Output encoding (client-side)
     pub encoding: EncMode,                  // --encoding auto|utf8|cp932|raw
+    pub log: crate::log::LogOptions,        // --log-level / --log-file 等
     pub dry_run: bool,                      // --dry-run
     pub parallel: u32,                      // --parallel N
 
@@ -136,6 +137,7 @@ impl CliArgs {
             console: false,
             elevate: false,
             encoding: EncMode::Auto,
+            log: crate::log::LogOptions::default(),
             dry_run: false,
             parallel: 1,
             accept_eula: false,
@@ -213,6 +215,47 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
 
             "--dry-run" | "-dry-run" | "-whatif" => {
                 cli.dry_run = true;
+            }
+
+            "--log-level" | "-log-level" => {
+                if i + 1 >= args.len() { return Err(format!("{} requires a value", arg)); }
+                i += 1;
+                cli.log.level = Some(crate::log::Level::parse(&args[i]).ok_or_else(|| {
+                    format!("--log-level: unknown value '{}' (error|warn|info|debug|trace)", args[i])
+                })?);
+            }
+            "--debug" | "-debug" => {
+                cli.log.level = Some(crate::log::Level::Debug);
+            }
+            "--log-file" | "-log-file" => {
+                if i + 1 >= args.len() { return Err(format!("{} requires a value", arg)); }
+                i += 1;
+                cli.log.file = Some(args[i].clone());
+            }
+            "--log-append" | "-log-append" => {
+                cli.log.append = true;
+            }
+            "--log-max-bytes" | "-log-max-bytes" => {
+                if i + 1 >= args.len() { return Err(format!("{} requires a value", arg)); }
+                i += 1;
+                cli.log.max_bytes = Some(args[i].parse::<usize>().map_err(|_| {
+                    format!("--log-max-bytes: invalid number: {}", args[i])
+                })?);
+            }
+            arg if arg.starts_with("--log-level=") && cli.app.is_empty() => {
+                let v = &arg["--log-level=".len()..];
+                cli.log.level = Some(crate::log::Level::parse(v).ok_or_else(|| {
+                    format!("--log-level: unknown value '{}' (error|warn|info|debug|trace)", v)
+                })?);
+            }
+            arg if arg.starts_with("--log-file=") && cli.app.is_empty() => {
+                cli.log.file = Some(arg["--log-file=".len()..].to_string());
+            }
+            arg if arg.starts_with("--log-max-bytes=") && cli.app.is_empty() => {
+                let v = &arg["--log-max-bytes=".len()..];
+                cli.log.max_bytes = Some(v.parse::<usize>().map_err(|_| {
+                    format!("--log-max-bytes: invalid number: {}", v)
+                })?);
             }
 
             "--parallel" | "-parallel" => {

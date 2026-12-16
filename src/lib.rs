@@ -7,6 +7,7 @@ pub mod diag;
 pub mod encoding;
 pub mod error;
 pub mod jsengine;
+pub mod log;
 pub mod mcp;
 pub mod pipes;
 pub mod proto;
