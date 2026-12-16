@@ -2,6 +2,17 @@
 
 このドキュメントは**検証用の足場**の説明であり、製品の一部ではありません。
 
+## 対象ホスト（検証機）
+
+- **K25280**: Microsoft Windows 11 Pro（クライアント OS）、`10.0.26300`（build 26300）、x64。
+  **Windows Server ではない。** RDP は単一セッションのため、リモート接続するとコンソールユーザーが締め出される（`tscon` で戻す作業が必要なのはこのため）
+- App Installer のパッケージ自体は `C:\Program Files\WindowsApps\Microsoft.DesktopAppInstaller_1.30.320.0_x64__...` などに存在する（2026-12-16 時点）。
+  ただし `psexec_rs` 経由で起動した子プロセスでは `USERPROFILE` / `LOCALAPPDATA` が
+  `C:\Windows\system32\config\systemprofile` を指すことがあり、winget のエイリアスは PATH に見えない。
+  winget を使う検証ではポータブル版を `C:\Windows\Temp` に置いて実行し、終了後に削除する
+- 常駐ソフト: Trend Micro Apex One、LanScope Cat DA/MR + Web フィルタリング、RustDesk。
+  プロセス・サービス・通信に干渉し得るため、AV 隔離や通信失敗の切り分けではこれらを考慮する
+
 ## ビルド
 
 - ソース: WSL `~/Closet/Psexec_rs`
@@ -70,6 +81,7 @@ Stop-Process -Id $pid -Force
 - ワーカーは昇格した常駐プロセス。不要になったら停止する
 - これは検証専用の足場であり、製品には含まれない
 - `powershell.exe` のパイプ出力は OEM コードページ（日本語 Windows は CP932）。WSL の bash が UTF-8 で読むと文字化けする。読むときは `| iconv -f CP932 -t UTF-8`、または PowerShell 側で `[Console]::OutputEncoding=[Text.Encoding]::UTF8` を設定する（データは壊れていない）
+- psworker の `out.txt` は UTF-8。`req.ps1` が日本語を stdout に出すときは先頭で `[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false` を設定するか、UTF-8 ファイルに書いて `Get-Content -Encoding UTF8` で読む（既定の CP932 再エンコードで文字化けする）
 
 ## git-filter-repo（履歴書き換え用）
 
