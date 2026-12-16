@@ -121,6 +121,10 @@ fn color_env(stderr_is_tty: bool) -> ColorEnv {
 
 /// 優先順位: 明示フラグ > NO_COLOR(非空) > CLICOLOR_FORCE/FORCE_COLOR(非空かつ0以外)
 /// > CLICOLOR=0 > TTY と端末能力。
+///
+/// `Always` / `Never`（`--no-color` を含む）だけが環境変数を無視して上書きする。
+/// `Auto` は未指定の既定値と同じ経路に落ち、環境変数と TTY の判定を通す
+/// （`--color=auto` の明示と未指定を区別しない）。
 fn resolve_color_with(mode: ColorMode, env: ColorEnv) -> ColorChoice {
     match mode {
         ColorMode::Always => ColorChoice::Always,
@@ -465,6 +469,44 @@ mod tests {
         // 非 TTY + auto は無効
         let env = ColorEnv::default();
         assert_eq!(resolve_color_with(ColorMode::Auto, env), never);
+    }
+
+    #[test]
+    fn auto_no_color_tty_is_never() {
+        let env = ColorEnv { no_color: true, tty: true, ..ColorEnv::default() };
+        assert_eq!(resolve_color_with(ColorMode::Auto, env), ColorChoice::Never);
+    }
+
+    #[test]
+    fn auto_clicolor_force_non_tty_is_always() {
+        let env = ColorEnv { force_color: true, tty: false, ..ColorEnv::default() };
+        assert_eq!(resolve_color_with(ColorMode::Auto, env), ColorChoice::Always);
+    }
+
+    #[test]
+    fn auto_empty_no_color_with_force_color_is_always() {
+        // NO_COLOR="" は未設定扱い（no_color=false）、FORCE_COLOR=1 が効く。
+        let env = ColorEnv { force_color: true, tty: false, ..ColorEnv::default() };
+        assert_eq!(resolve_color_with(ColorMode::Auto, env), ColorChoice::Always);
+    }
+
+    #[test]
+    fn always_no_color_is_always() {
+        let env = ColorEnv { no_color: true, tty: true, ..ColorEnv::default() };
+        assert_eq!(resolve_color_with(ColorMode::Always, env), ColorChoice::Always);
+    }
+
+    #[test]
+    fn explicit_auto_is_same_as_default() {
+        let o = parse_render_options(&[]).unwrap();
+        assert_eq!(o.color, ColorMode::Auto);
+        let o2 = parse_render_options(&["--color=auto".to_string()]).unwrap();
+        assert_eq!(o2.color, o.color);
+        let env = ColorEnv { no_color: true, force_color: true, clicolor_off: true, tty: true };
+        assert_eq!(
+            resolve_color_with(o.color, env),
+            resolve_color_with(o2.color, env)
+        );
     }
 
     #[test]

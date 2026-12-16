@@ -47,6 +47,9 @@ function Run-Diag {
     $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
     $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    foreach ($k in @('NO_COLOR','CLICOLOR','CLICOLOR_FORCE','FORCE_COLOR')) {
+        $psi.EnvironmentVariables.Remove($k)
+    }
     foreach ($k in $Env.Keys) { $psi.EnvironmentVariables[$k] = $Env[$k] }
     $p = [System.Diagnostics.Process]::Start($psi)
     $errTask = $p.StandardError.ReadToEndAsync()

@@ -2,6 +2,16 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.4.8] - 2026-12-16
+
+### 変更
+
+- `--color=auto` は未指定の既定値と同じ経路に落ち、`NO_COLOR` / `CLICOLOR_FORCE` / `FORCE_COLOR` /
+  `CLICOLOR` / TTY の判定を通す（`always` / `never` / `--no-color` だけが環境変数を上書きする）。
+  優先順位の単体テストを追加
+- CI に `tests/diag.ps1` のステップを追加（`mcp.ps1 -NoExec` の後）
+- `docs/MCP.md` / `README.md` の `--color` 説明を更新
+
 ## [0.4.7] - 2026-12-16
 
 ### 修正

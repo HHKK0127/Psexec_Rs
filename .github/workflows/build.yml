@@ -20,3 +20,5 @@ jobs:
         run: cargo test --release
       - name: MCP protocol test
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\mcp.ps1 -NoExec
+      - name: MCP diagnostic render test
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\diag.ps1

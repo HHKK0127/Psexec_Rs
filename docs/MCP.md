@@ -331,7 +331,7 @@ duration_ms=2138
 | フラグ | 既定 | 意味 |
 |---|---|---|
 | `--render-errors=auto\|always\|never` | `auto` | stderr に枠を描くか（`auto` は stderr が TTY のときだけ） |
-| `--color=auto\|always\|never` | `auto` | 色。優先順位: 明示フラグ > `NO_COLOR`（非空）> `CLICOLOR_FORCE` / `FORCE_COLOR`（非空かつ `0` 以外）> `CLICOLOR=0` > TTY と端末能力。`NO_COLOR=""` は未設定扱い |
+| `--color=auto\|always\|never` | `auto` | 色。優先順位: 明示フラグ > `NO_COLOR`（非空）> `CLICOLOR_FORCE` / `FORCE_COLOR`（非空かつ `0` 以外）> `CLICOLOR=0` > TTY と端末能力。`NO_COLOR=""` は未設定扱い。`auto` は環境変数を尊重し、`always` / `never` / `--no-color` だけが上書きする（`--color=auto` と未指定は同じ経路） |
 | `--no-color` | | `--color=never` の別名 |
 | `--ascii` | 無効 | 罫線を ASCII にする（既定は Unicode） |
 | `--width N` | stderr の端末幅（取れなければ 120、最小 40） | 枠の最大表示幅（超える場合は表示幅で切り `…`） |
