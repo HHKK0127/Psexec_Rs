@@ -426,7 +426,8 @@ if ($NoExec -or -not $isAdmin) {
         else { Bad "A18 raw + oom: dec=[$dec] stdout=$($r0.stdout)" }
     } else { Bad "A18 raw + oom: $($b.text)" }
     # A19: raw + child timeout (-10) keeps partial bytes in stdoutBase64.
-    $b = Exec-Body 149 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","echo PART & ping -n 20 127.0.0.1"],encoding:"raw",timeout_sec:1})' 90000
+    # timeout_sec:3 (not 1) gives slow service/AV startup time to emit the first line.
+    $b = Exec-Body 149 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","echo PART & ping -n 20 127.0.0.1"],encoding:"raw",timeout_sec:3})' 90000
     if ($null -ne $b -and $b.isError -ne $true -and $b.body.results.Count -eq 1) {
         $r0 = $b.body.results[0]
         $dec = '<bad>'
