@@ -22,3 +22,5 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\mcp.ps1 -NoExec
       - name: MCP diagnostic render test
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\diag.ps1
+      - name: Log level / file test
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\log.ps1
