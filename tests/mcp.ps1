@@ -478,6 +478,19 @@ if ($NoExec -or -not $isAdmin) {
         Remove-Item $to,$te -Force -ea 0
     }
     if ($traceOk -eq 2) { Ok 'A23 sweep overlaps copy/svc-create, join before svc-start (2 runs)' } else { Bad "A23 trace overlap: $traceOk/2" }
+    # A24: default child env uses the caller profile (not SYSTEM profile); -s uses systemprofile.
+    $eo = Join-Path $env:TEMP 'psexec_env_def.out'; $ee = Join-Path $env:TEMP 'psexec_env_def.err'
+    Remove-Item $eo,$ee -Force -ea 0
+    $p = Start-Process -FilePath $Exe -ArgumentList @('\\127.0.0.1','-t','60','cmd','/c','echo %USERPROFILE% ^| %LOCALAPPDATA%') -NoNewWindow -Wait -PassThru -RedirectStandardOutput $eo -RedirectStandardError $ee
+    $defOut = (Get-Content $eo -Encoding UTF8 -ea 0 | Out-String)
+    $so = Join-Path $env:TEMP 'psexec_env_sys.out'; $se = Join-Path $env:TEMP 'psexec_env_sys.err'
+    Remove-Item $so,$se -Force -ea 0
+    $p2 = Start-Process -FilePath $Exe -ArgumentList @('\\127.0.0.1','-s','-t','60','cmd','/c','echo %USERPROFILE% ^| %LOCALAPPDATA%') -NoNewWindow -Wait -PassThru -RedirectStandardOutput $so -RedirectStandardError $se
+    $sysOut = (Get-Content $so -Encoding UTF8 -ea 0 | Out-String)
+    $defOk = ($p.ExitCode -eq 0 -and $defOut -match [regex]::Escape($env:USERPROFILE) -and $defOut -notmatch 'systemprofile')
+    $sysOk = ($p2.ExitCode -eq 0 -and $sysOut -match 'systemprofile')
+    if ($defOk -and $sysOk) { Ok 'A24 default env uses caller profile, -s systemprofile' } else { Bad "A24 env: def=[$($defOut.Trim())] sys=[$($sysOut.Trim())]" }
+    Remove-Item $eo,$ee,$so,$se -Force -ea 0
 }
 # A6: disallowed host mixed into runAll (separate server with --allow-host 127.0.0.1)
 Stop-Mcp $script:Proc

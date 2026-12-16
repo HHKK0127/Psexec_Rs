@@ -78,7 +78,9 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
     }
 
     let mut flags = CREATE_NEW_CONSOLE | CREATE_SUSPENDED;
-    if !a.no_profile {
+    // Unicode の環境ブロックを渡すときは必ずこのフラグを付ける（-e で
+    // no_profile=true でも、-i などで env が非 null なら必要）。
+    if !a.no_profile || !a.env.is_null() {
         flags |= CREATE_UNICODE_ENVIRONMENT;
     }
 

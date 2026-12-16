@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::Security::SE_TCB_NAME;
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+use windows_sys::Win32::UI::Shell::{LoadUserProfileW, UnloadUserProfile, PROFILEINFOW};
 
 use crate::agent::job::{self, Job};
 use crate::agent::spawn::{self, SpawnArgs};
@@ -48,6 +49,8 @@ pub struct Session {
     /// `-d` のとき子の stdio に使う NUL ハンドル。
     nul: Option<HANDLE>,
     pid: u32,
+    /// このセッションで LoadUserProfileW したハンドル（Drop で Unload）。
+    loaded_profile: Option<HANDLE>,
 }
 
 pub fn open(base: &str) -> Result<Session> {
@@ -78,8 +81,40 @@ pub fn open(base: &str) -> Result<Session> {
 
     Ok(Session {
         control, stdin, stdout, stderr, settings, caller,
-        child: None, job: None, nul: None, pid: 0,
+        child: None, job: None, nul: None, pid: 0, loaded_profile: None,
     })
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(h) = self.loaded_profile.take() {
+            unsafe { UnloadUserProfile(self.caller.token(), h); }
+        }
+    }
+}
+
+/// 環境ブロック（UTF-16 の `KEY=VALUE\0...\0\0`）に指定の接頭辞があるか。
+fn env_block_has(block: *const c_void, prefix: &str) -> bool {
+    if block.is_null() {
+        return false;
+    }
+    unsafe {
+        let mut p = block as *const u16;
+        loop {
+            if *p == 0 {
+                return false;
+            }
+            let mut len = 0usize;
+            while *p.add(len) != 0 {
+                len += 1;
+            }
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
+            if s.starts_with(prefix) {
+                return true;
+            }
+            p = p.add(len + 1);
+        }
+    }
 }
 
 impl Session {
@@ -233,7 +268,53 @@ impl Session {
         } else if self.settings.run_as_system {
             None
         } else {
-            Some(self.caller.token())
+            // 既定: 呼び出し元のトークンで起動する。環境ブロックを渡さないと
+            // CreateProcessAsUserW は親（サービス = SYSTEM）の環境を継承し、
+            // USERPROFILE / LOCALAPPDATA が systemprofile になる（-s と同じ）。
+            // プロファイル未ロードのトークン（ネットワークログオン）では
+            // LOCALAPPDATA が無いので、LoadUserProfileW でロードしてから作り直す。
+            // -e（プロファイル非ロード）のときは環境ブロックも渡さない。
+            let t = self.caller.token();
+            if !self.settings.no_profile {
+                let mut block: *mut c_void = std::ptr::null_mut();
+                if unsafe { CreateEnvironmentBlock(&mut block, t, 0) } != 0 {
+                    if !env_block_has(block, "LOCALAPPDATA=") {
+                        if let Ok(acct) = token::account_name(t) {
+                            let mut name_w = Wide::new(&acct);
+                            let mut pi = PROFILEINFOW {
+                                dwSize: std::mem::size_of::<PROFILEINFOW>() as u32,
+                                dwFlags: 1, // PI_NOUI
+                                lpUserName: name_w.pwstr(),
+                                lpProfilePath: std::ptr::null_mut(),
+                                lpDefaultPath: std::ptr::null_mut(),
+                                lpServerName: std::ptr::null_mut(),
+                                lpPolicyPath: std::ptr::null_mut(),
+                                hProfile: std::ptr::null_mut(),
+                            };
+                            // LoadUserProfileW は SeRestorePrivilege / SeBackupPrivilege が
+                            // 有効でないと一時プロファイルになる（LocalSystem でも既定は無効）。
+                            let _ = token::enable_privilege(
+                                windows_sys::Win32::Security::SE_RESTORE_NAME,
+                            );
+                            let _ = token::enable_privilege(
+                                windows_sys::Win32::Security::SE_BACKUP_NAME,
+                            );
+                            if unsafe { LoadUserProfileW(t, &mut pi) } != 0
+                                && !pi.hProfile.is_null()
+                            {
+                                self.loaded_profile = Some(pi.hProfile);
+                                let mut block2: *mut c_void = std::ptr::null_mut();
+                                if unsafe { CreateEnvironmentBlock(&mut block2, t, 0) } != 0 {
+                                    unsafe { DestroyEnvironmentBlock(block); }
+                                    block = block2;
+                                }
+                            }
+                        }
+                    }
+                    env = block;
+                }
+            }
+            Some(t)
         };
 
         // -h / -l のトークン変換。所有権のあるハンドルは spawn 後に閉じる。
@@ -488,4 +569,22 @@ fn open_nul() -> Result<HANDLE> {
         return Err(PsexecRsError::win32("CreateFileW(NUL)"));
     }
     Ok(h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_block_detects_localappdata() {
+        let block: Vec<u16> =
+            "USERPROFILE=C:\\Users\\u\0LOCALAPPDATA=C:\\Users\\u\\AppData\\Local\0\0"
+                .encode_utf16()
+                .collect();
+        let p = block.as_ptr() as *const c_void;
+        assert!(env_block_has(p, "LOCALAPPDATA="));
+        assert!(env_block_has(p, "USERPROFILE="));
+        assert!(!env_block_has(p, "APPDATA="));
+        assert!(!env_block_has(std::ptr::null(), "LOCALAPPDATA="));
+    }
 }

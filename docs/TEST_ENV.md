@@ -6,10 +6,15 @@
 
 - **K25280**: Microsoft Windows 11 Pro（クライアント OS）、`10.0.26300`（build 26300）、x64。
   **Windows Server ではない。** RDP は単一セッションのため、リモート接続するとコンソールユーザーが締め出される（`tscon` で戻す作業が必要なのはこのため）
-- App Installer のパッケージ自体は `C:\Program Files\WindowsApps\Microsoft.DesktopAppInstaller_1.30.320.0_x64__...` などに存在する（2026-12-16 時点）。
-  ただし `psexec_rs` 経由で起動した子プロセスでは `USERPROFILE` / `LOCALAPPDATA` が
-  `C:\Windows\system32\config\systemprofile` を指すことがあり、winget のエイリアスは PATH に見えない。
-  winget を使う検証ではポータブル版を `C:\Windows\Temp` に置いて実行し、終了後に削除する
+- **App Installer 1.30.320.0 は `C:\Program Files\WindowsApps` に実在**し、既存ユーザー（Administrator / user2）の
+  `AppData\Local\Microsoft\WindowsApps\winget.exe` エイリアスもある（2026-12-16 時点）。
+  `Test-Path` はワイルドカードを展開しないため、存在確認は `Get-ChildItem -Filter` を使う
+- `psexec_rs` の既定実行は呼び出し元のユーザープロファイルをロードして環境を渡す（v0.4.5 以降）。
+  `-e`（プロファイル非ロード）と `-s` は SERVICE/SYSTEM 環境（`systemprofile`）になる。
+  ネットワークログオンだけの新規ドメインユーザーは初回に `LoadUserProfileW` でプロファイルが作られるが、
+  App Installer のエイリアスはそのユーザーのログオン/登録まで現れないことがある
+- 検証で winget を使うときはプロファイルとエイリアスの存在を先に確認する。無い場合はポータブル版を
+  `C:\Windows\Temp` に置いて実行し、終了後に削除する
 - 常駐ソフト: Trend Micro Apex One、LanScope Cat DA/MR + Web フィルタリング、RustDesk。
   プロセス・サービス・通信に干渉し得るため、AV 隔離や通信失敗の切り分けではこれらを考慮する
 

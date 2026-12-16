@@ -386,9 +386,9 @@ powershell -File tests\mcp.ps1
 powershell -File tests\mcp.ps1 -NoExec
 ```
 
-- `-NoExec` は **SMB を実行するケースを skip** します: `psexec_run exit_code=0`、`A2`〜`A7`、`A2e`、`A11`〜`A14`、`A16`〜`A19`、`A21`〜`A23`、`C17`、`C18`、および非昇格の `psexec_run` メッセージ。
+- `-NoExec` は **SMB を実行するケースを skip** します: `psexec_run exit_code=0`、`A2`〜`A7`、`A2e`、`A11`〜`A14`、`A16`〜`A19`、`A21`〜`A24`、`C17`、`C18`、および非昇格の `psexec_run` メッセージ。
 - 非管理者で実行した場合も SMB ケースは skip され（失敗にはなりません）、`execute` は非昇格のため skip されます。CI は `-NoExec` で実行します。
-- 実測: フル **pass 82** / `-NoExec` **pass 49**（`ALL OK`）。
+- 実測: フル **pass 83** / `-NoExec` **pass 49**（`ALL OK`）。
 - 各 stdout 行は `ConvertFrom-Json` を通します。非 JSON は即 FAIL（stdout 汚染の検出。`A8b` は `console.log` + 例外時の生応答行が JSON であることを確認）。
 
 ### ケース ID 対応表
@@ -424,6 +424,7 @@ powershell -File tests\mcp.ps1 -NoExec
 | `A21` | `raw` + `--mcp-max-body 64` → `resultTruncated: true`、`return` は 64 文字（4 の倍数）で base64 復号可能（48 バイト） |
 | `A22` | `raw` のオブジェクト `return` + `--mcp-max-body 64` → 壊れた JSON から正規表現で抜いた `stdoutBase64` が 4 の倍数（44 文字）で復号成功 |
 | `A23` | 2 回連続実行の trace で `orphans-start` < `copy` < `svc-create` < `orphans-join` < `svc-start`、`sweep_ms > 0` |
+| `A24` | 既定実行の子環境が呼び出し元プロファイル（`$env:USERPROFILE`）を使い、`-s` は `systemprofile` になる |
 | `B11` | `throw new Error` → `code: "error"`、`line`/`column` が整数、`stack` 10 行以下、ホストパスなし |
 | `B12` | 構文エラー → 2 行目、`caret` が `;` の下、`logs` 空、ホストパスなし |
 | `B13` | `throw 42` → `code: "throw"`、`value: 42` |

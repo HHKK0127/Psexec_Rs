@@ -4,7 +4,7 @@ use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LUID};
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, CheckTokenMembership, CreateRestrictedToken, CreateWellKnownSid,
-    DuplicateTokenEx, GetTokenInformation, LookupPrivilegeValueW, RevertToSelf,
+    DuplicateTokenEx, GetTokenInformation, LookupAccountSidW, LookupPrivilegeValueW, RevertToSelf,
     SecurityImpersonation, SetTokenInformation, TokenElevation, TokenIntegrityLevel,
     TokenElevationType, TokenElevationTypeDefault, TokenElevationTypeFull,
     TokenElevationTypeLimited, TokenGroups, TokenLinkedToken, TokenPrimary, TokenSessionId,
@@ -81,6 +81,44 @@ fn sid_of(token: HANDLE) -> Result<[u8; SID_MAX]> {
     let mut sid = [0u8; SID_MAX];
     unsafe { std::ptr::copy_nonoverlapping(sid_ptr, sid.as_mut_ptr(), len); }
     Ok(sid)
+}
+
+/// トークンのユーザー名（アカウント名のみ）を返す（LoadUserProfileW 用）。
+/// `DOMAIN\user` を渡すと ERROR_BAD_USERNAME (2202) で一時プロファイルになる。
+pub fn account_name(token: HANDLE) -> Result<String> {
+    let mut needed = 0u32;
+    unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed); }
+    if needed == 0 {
+        return Err(PsexecRsError::win32("GetTokenInformation(size)"));
+    }
+    let mut buf = vec![0u64; (needed as usize + 7) / 8];
+    if unsafe {
+        GetTokenInformation(token, TokenUser, buf.as_mut_ptr() as *mut c_void, needed, &mut needed)
+    } == 0
+    {
+        return Err(PsexecRsError::win32("GetTokenInformation"));
+    }
+    let user = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
+    let mut name = vec![0u16; 256];
+    let mut name_len = name.len() as u32;
+    let mut domain = vec![0u16; 256];
+    let mut domain_len = domain.len() as u32;
+    let mut usage = 0i32;
+    if unsafe {
+        LookupAccountSidW(
+            std::ptr::null(),
+            user.User.Sid,
+            name.as_mut_ptr(),
+            &mut name_len,
+            domain.as_mut_ptr(),
+            &mut domain_len,
+            &mut usage,
+        )
+    } == 0
+    {
+        return Err(PsexecRsError::win32("LookupAccountSidW"));
+    }
+    Ok(String::from_utf16_lossy(&name[..name_len as usize]))
 }
 
 fn is_admin(token: HANDLE) -> Result<bool> {

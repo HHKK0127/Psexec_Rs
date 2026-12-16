@@ -2,6 +2,17 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.4.5] - 2026-12-16
+
+### 修正
+
+- 既定実行の子プロセスに呼び出し元ユーザーの環境ブロックを渡すようにした。プロファイル未ロード
+  （ネットワークログオン）の場合は `LoadUserProfileW` でロードしてから `CreateEnvironmentBlock` する。
+  `USERPROFILE` / `LOCALAPPDATA` が `systemprofile` にならず、winget などのユーザー別ツールが動く。
+  `-e`（プロファイル非ロード）は従来どおり SERVICE 環境を継承する
+- `spawn`: 環境ブロックが非 null のときは `-e` でも `CREATE_UNICODE_ENVIRONMENT` を付ける
+- `tests/mcp.ps1` に `A24`（既定＝呼び出し元プロファイル、`-s`＝`systemprofile`）を追加
+
 ## [0.4.4] - 2026-12-16
 
 ### 変更
