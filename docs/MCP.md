@@ -149,7 +149,7 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 | `durationMs` | 所要ミリ秒（setup を含む壁時計。`setupMs` の分を除いた残りが子の実行時間） |
 | `setupMs` | 子起動直前までの setup（接続・コピー・サービス作成・sweep 待ち）のミリ秒 |
 | `timeoutClamped` | setup 完了後に残り時間で `timeout_sec` を切り詰めたら `true` |
-| `timeoutEffectiveMs` | 子へ `-t` として渡した実効タイムアウト（ms） |
+| `timeoutEffectiveMs` | 子へ `-t` として渡した実効タイムアウト（ms、残りミリ秒の切り捨て） |
 | `stdoutTruncated` / `stderrTruncated` | 出力上限（1 ストリーム 4 MiB、または `--mcp-max-response`）で切り詰められたら `true` |
 
 失敗は例外にせず `{ ok: false, ... }` で返します。
@@ -161,7 +161,7 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 
 例: `psexec.run({host: "127.0.0.1", command: "cmd", args: ["/c", "echo hi"]})`（`A2`）、終了コード 3 は `exitCode: 3`（`A3`）、stdout/stderr 分離（`A4`）、`timeout_sec` クランプは `C17`。
 
-`opts.timeout_sec` は既定 300 秒、上限 3600、`0` は 300 扱い。**`timeout_sec` は接続・コピー・サービス作成・sweep 待ちの setup を含む壁時計**です。クランプは setup 完了後（`svc-start` の直前）に残り時間を測り直して行い、`min(要求, 残り秒)` を子の `-t` に渡します（`timeoutClamped: true`、`timeoutEffectiveMs` に実効値）。残りが 1 秒未満なら子を起動せず `reason: "deadline"` を返します。`setupMs` は `durationMs` のうち setup が占めた分です。
+`opts.timeout_sec` は既定 300 秒、上限 3600、`0` は 300 扱い。**`timeout_sec` は接続・コピー・サービス作成・sweep 待ちの setup を含む壁時計**です。クランプは setup 完了後（`svc-start` の直前）に残り時間を測り直して行い、`min(要求, 残り秒)` を子の `-t` に渡します（`timeoutClamped: true`、`timeoutEffectiveMs` に実効値）。**`-t` は秒単位なので実効秒は残りミリ秒の切り捨て**で、最大 999ms は捨てられます（例: 5 秒予算で setup が 123ms なら残り約 4877ms → 実効 4000ms）。残りが 1 秒未満なら子を起動せず `reason: "deadline"` を返します。`setupMs` は `durationMs` のうち setup が占めた分です。
 
 既定の `--mcp-time-limit` は 360000 ms（6 分）なので、`timeout_sec` を省略した 1 回の `run`（300 秒）はクランプされません（`A2b`: `timeoutClamped: false`、`timeoutEffectiveMs: 300000`）。
 
@@ -366,7 +366,7 @@ duration_ms=2138
 - **締切はホスト呼び出しにも共有します。** `psexec.run` / `runAll` / `hosts` は開始前に残り時間を見て、`psexec.run` のクランプは setup 完了後（`svc-start` 直前）に残り時間を測り直して `min(timeout_sec, 残り秒)` を子の `-t` に渡します（`C17` / `C17b`）。`timeout_sec` は setup を含む壁時計です。
   - クランプしたときは結果に `timeoutClamped: true` と `timeoutEffectiveMs` が入ります（`C17`）
   - クランプに由来して子が時間切れ（`-10`）になった場合は `-14` に読み替えます（`C17`）
-  - setup で残り 1 秒未満（0 を含む）になれば子を起動せず、`run` は `{ok:false, setupMs, error:{code:"timeout", reason:"deadline"}}` を返します（`C17c`）。サービス作成済みなら Guard が掃除します
+  - 残り秒は切り捨て（最大 999ms は捨てる）。setup で残り 1 秒未満（0 を含む）になれば子を起動せず、`run` は `{ok:false, setupMs, error:{code:"timeout", reason:"deadline"}}` を返します（`C17c`）。サービス作成済みなら Guard が掃除します
   - 既に締切を過ぎていれば、その呼び出しは始めません。`runAll` の残り項目も同じ `{code:"timeout", reason:"deadline"}` です（`C18`）
 - **2 本の予算は別物**: `--mcp-js-time-limit`（既定 30 秒）は割り込みハンドラが**JS 実行中だけ**見ます。`psexec.run` / `runAll` / `hosts` の前後で 30 秒から張り直すので、ホスト呼び出しが長くても JS 予算を食いません（`A2c`）。`--mcp-time-limit`（既定 360 秒）は**スクリプト全体**の締切で、`timeout_sec` のクランプと「もう始めない」判定に使います。`while(true){}` は既定で 30 秒で止まり、6 分は待ちません（`A1b`）。
 - **JS の時間制限は子プロセスを切らない**: JS 予算が止めるのは JS スレッドだけです。実行中の子プロセス自体は `psexec.run` に渡した `timeout_sec`（クランプ後は `-t` として渡る）で切れます。JS を打ち切ってもサーバのプロセスは生き続けます（`C16` / `C22`）。
@@ -399,7 +399,8 @@ MCP 経由で見える終了コードです。`exit_code`（`psexec_run`）／`e
 - **ストリーミングなし**: 実行完了まで待ってから 1 回で返します。長時間の出力はまとめて届きます。
 - **`host: "*"` の既定並列は `psexec_run` で 16**: 直列では 659 台で 1 時間以上かかるためです（`--parallel` を明示すればそれを尊重）。`execute` の `psexec.runAll` の既定は 1 並列で、`parallel` は 16 でクランプします。
 - **タイムアウトは上限 3600 秒**: `psexec_run` の未指定は 300 秒。3600 を超える指定は 3600 にクランプし、stderr に警告を出します。
-- **`timeout_sec` / `-t` の実用下限は 3 秒程度**: サービス起動に 700ms 前後かかるため、2 秒未満はコールド時に出力前で時間切れになりやすい。
+- **`timeout_sec` / `-t` の実用下限は 3 秒程度**: サービス起動だけで 700ms 前後かかるため、コールド時の 3 秒未満は子の出力前に時間切れになりやすい。
+- **`timeout_sec` の構造上の下限は 2 秒（1 秒は必ず `deadline`）**: 子へ渡す `-t` の実効秒は残りミリ秒の切り捨てで、最大 999ms を捨てる。`timeout_sec: 1` は setup 後に残り 1 秒を割り、子を起動せず `{code: "timeout", reason: "deadline"}` で返る。
 - **`-i` への入力は不可**（子の stdin が `null` のため）。
 - **`-x` の目視確認は不可**: 画面表示の確認はクライアント側からはできません。
 - **`psexec.hosts` はドメイン参加環境と DC 到達が必須**: ワークグループでは `code: "args"`、DC 不達では `code: "win32"` になります。
