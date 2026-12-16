@@ -11,7 +11,11 @@
   `USERPROFILE` / `LOCALAPPDATA` が `systemprofile` にならず、winget などのユーザー別ツールが動く。
   `-e`（プロファイル非ロード）は従来どおり SERVICE 環境を継承する
 - `spawn`: 環境ブロックが非 null のときは `-e` でも `CREATE_UNICODE_ENVIRONMENT` を付ける
-- `tests/mcp.ps1` に `A24`（既定＝呼び出し元プロファイル、`-s`＝`systemprofile`）を追加
+- `-e` は `CreateEnvironmentBlock` だけ行い `LoadUserProfile` はしない（プロファイルを読み込まずに
+  呼び出し元の `USERPROFILE` を環境に載せる。既定と `-s` は変更なし）
+- `scripts/win/winget.ps1` を追加（`Get-AppxPackage -AllUsers Microsoft.DesktopAppInstaller` の
+  `InstallLocation` を解決し、`winget.exe` に `@Args` を渡す。SYSTEM でも machine スコープは動く）
+- `tests/mcp.ps1` に `A24`（既定／`-e`＝呼び出し元プロファイル、`-s`＝`systemprofile`）を追加
 
 ## [0.4.4] - 2026-12-16
 

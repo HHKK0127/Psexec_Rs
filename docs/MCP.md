@@ -424,7 +424,7 @@ powershell -File tests\mcp.ps1 -NoExec
 | `A21` | `raw` + `--mcp-max-body 64` → `resultTruncated: true`、`return` は 64 文字（4 の倍数）で base64 復号可能（48 バイト） |
 | `A22` | `raw` のオブジェクト `return` + `--mcp-max-body 64` → 壊れた JSON から正規表現で抜いた `stdoutBase64` が 4 の倍数（44 文字）で復号成功 |
 | `A23` | 2 回連続実行の trace で `orphans-start` < `copy` < `svc-create` < `orphans-join` < `svc-start`、`sweep_ms > 0` |
-| `A24` | 既定実行の子環境が呼び出し元プロファイル（`$env:USERPROFILE`）を使い、`-s` は `systemprofile` になる |
+| `A24` | 既定実行と `-e` の子環境が呼び出し元プロファイル（`$env:USERPROFILE`）を使い、`-s` は `systemprofile` になる |
 | `B11` | `throw new Error` → `code: "error"`、`line`/`column` が整数、`stack` 10 行以下、ホストパスなし |
 | `B12` | 構文エラー → 2 行目、`caret` が `;` の下、`logs` 空、ホストパスなし |
 | `B13` | `throw 42` → `code: "throw"`、`value: 42` |

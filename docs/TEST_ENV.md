@@ -9,12 +9,21 @@
 - **App Installer 1.30.320.0 は `C:\Program Files\WindowsApps` に実在**し、既存ユーザー（Administrator / user2）の
   `AppData\Local\Microsoft\WindowsApps\winget.exe` エイリアスもある（2026-12-16 時点）。
   `Test-Path` はワイルドカードを展開しないため、存在確認は `Get-ChildItem -Filter` を使う
+- OS 名は `Win32_OperatingSystem.Caption` が `Microsoft Windows 11 Pro`、レジストリの
+  `ProductName` は `Windows 10 Pro`（Windows 11 でもこのレジストリ値は Windows 10 のまま）。混同しない
 - `psexec_rs` の既定実行は呼び出し元のユーザープロファイルをロードして環境を渡す（v0.4.5 以降）。
-  `-e`（プロファイル非ロード）と `-s` は SERVICE/SYSTEM 環境（`systemprofile`）になる。
+  `-e` はプロファイルをロードせず `CreateEnvironmentBlock` だけを行う（`USERPROFILE` は対象ユーザー、
+  SYSTEM 環境にはならない）。`-s` は SERVICE/SYSTEM 環境（`systemprofile`）になる。
   ネットワークログオンだけの新規ドメインユーザーは初回に `LoadUserProfileW` でプロファイルが作られるが、
   App Installer のエイリアスはそのユーザーのログオン/登録まで現れないことがある
-- 検証で winget を使うときはプロファイルとエイリアスの存在を先に確認する。無い場合はポータブル版を
-  `C:\Windows\Temp` に置いて実行し、終了後に削除する
+- winget はエイリアスやポータブルコピーに依存せず、リポジトリの `scripts/win/winget.ps1` で呼ぶ。
+  `Get-AppxPackage -AllUsers Microsoft.DesktopAppInstaller` から最新の `InstallLocation` を解決し、
+  その `winget.exe` に `@Args` を渡す（SYSTEM でも machine スコープの winget ソースは動く）
+- K25280 の PowerShell 実行ポリシーは既定の Restricted（各スコープ Undefined）。スクリプトを
+  `-File` で実行するときは `powershell -NoProfile -ExecutionPolicy Bypass -File ...` を使う。
+  通常ユーザー（プロファイル未登録）では `winget.exe` の直接実行がアクセス拒否になるため、`-s` で確認する
+- 長い処理は `-d` で切り離し、対象機のマーカーファイルをポーリングするとタイムアウトを避けられる
+  （`runAll` でも同じ型が使える）。例: `wu_launch.ps1` が `wu_done.txt` を書くまで待つ
 - 常駐ソフト: Trend Micro Apex One、LanScope Cat DA/MR + Web フィルタリング、RustDesk。
   プロセス・サービス・通信に干渉し得るため、AV 隔離や通信失敗の切り分けではこれらを考慮する
 
