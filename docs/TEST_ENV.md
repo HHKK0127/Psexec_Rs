@@ -20,8 +20,12 @@
   `Get-AppxPackage -AllUsers Microsoft.DesktopAppInstaller` から最新の `InstallLocation` を解決し、
   その `winget.exe` に `@Args` を渡す（SYSTEM でも machine スコープの winget ソースは動く）
 - K25280 の PowerShell 実行ポリシーは既定の Restricted（各スコープ Undefined）。スクリプトを
-  `-File` で実行するときは `powershell -NoProfile -ExecutionPolicy Bypass -File ...` を使う。
-  通常ユーザー（プロファイル未登録）では `winget.exe` の直接実行がアクセス拒否になるため、`-s` で確認する
+  `-File` で実行するときは **必ず `-ExecutionPolicy Bypass` を付ける**:
+  `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win\winget.ps1 ...`。
+  付け忘れると `UnauthorizedAccess` で止まる
+- 通常ユーザーでは `-ExecutionPolicy Bypass` を付けても `WindowsApps` 配下の `winget.exe` の
+  直接実行がアクセス拒否になる（2026-12-16 K25280 実測。プロファイルの winget エイリアスも未登録）。
+  `scripts/win/winget.ps1` の確認は `-s`（SYSTEM）で行う。これは実行ポリシーとは別の原因
 - 長い処理は `-d` で切り離し、対象機のマーカーファイルをポーリングするとタイムアウトを避けられる
   （`runAll` でも同じ型が使える）。例: `wu_launch.ps1` が `wu_done.txt` を書くまで待つ
 - 常駐ソフト: Trend Micro Apex One、LanScope Cat DA/MR + Web フィルタリング、RustDesk。
