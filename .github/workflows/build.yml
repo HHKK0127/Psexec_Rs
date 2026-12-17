@@ -20,7 +20,7 @@ jobs:
             echo "raw println!/print! left in src/: use tprintln!/teprintln! (UTF-8 JSON on stdout is exempt)"
             exit 1
           fi
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@1.93.1
         with:
           toolchain: 1.93.1
       - name: Build
