@@ -47,6 +47,7 @@ psexec_rs \\host -s -i -d explorer.exe "shell:AppsFolder\Microsoft.WindowsNotepa
 - 症状: クライアントを強制終了すると、`C:\Windows\psexec_rs_*.exe` が残ることがある
 - 原因: 実行中の exe は自己削除できず、再起動時の削除（`PendingFileRenameOperations`）に回される
 - 対処: 再起動すれば消える。すぐ消したい場合は手動で `del /f /q C:\Windows\psexec_rs_*.exe`
+- 自動回収: 次回実行時の sweep が `known.txt` に載る孤児 exe（同名サービスなし・リモート作成時刻が 60 秒以上前＝転送から 60 秒超）を削除し、known 行も落とす。60 秒未満または削除失敗時は exe と行の両方を残す（半端な掃除をしない）。Guard の exe 削除は 100 / 300 / 700ms で 3 回再試行し、全滅時のみ warn を出す（既に無い場合は warn なし）
 
 ## 非昇格で実行したとき
 
@@ -100,7 +101,33 @@ sweep（古い転送ファイルと孤児サービスの掃除）は `connect` �
 | `CreateServiceW` | 1069 | `-12` |
 | `WNetAddConnection2W` | 53（共有なし） | `-4` |
 | `WNetAddConnection2W` | 1231（到達不能）/ `-n` プローブ timeout | `-5` |
-| `CopyFileW` | 任意 | `-4` |
+| `CopyFileW` | 任意 | `-4`（自己）/ `-8`（`-c` アプリ） |
+| `CreateServiceW` | 1073（同名あり） | `-6` |
+
+## `StartServiceW` の失敗（`-6` と 1053 のヒント）
+
+- 症状: 終了コード `-6`。error 行は `[!] <host>: StartServiceW: <メッセージ> (service=<name> exe=<remote path>)`
+- 原因: `StartServiceW`（および `OpenSCManagerW` / `CreateServiceW` / `ControlService` / `QueryServiceStatusEx`）の失敗は `-6`。かつての `-1` は使わない
+- `1053`（`ERROR_SERVICE_REQUEST_TIMEOUT`）では exe の有無をリモート `ADMIN$` 越しに確認し、error レベルでヒントを 1 行追加する:
+  - exe が無い → `転送ファイルが見つかりません（AV 隔離の可能性）`
+  - exe がある → `起動直後に終了しました（依存 DLL 不在などの可能性）`
+- `0xC0000135`（依存 DLL 不在）などは SCM からは 1053 としてしか見えないため、ヒントで補う
+- MCP のログは `[!] run error host=... code=-6 error=...` の後に `[!] run hint host=... hint=...` を error レベルで出す（CLI は `[!] <host>: <ヒント>`、並列時は同じホストの stderr へ）
+
+## Win32 エラー経路と終了コード
+
+| 発生元 | 終了コード |
+|---|---|
+| `OpenSCManagerW` | `-6` |
+| `CreateServiceW` | 1069 → `-12`、1073 ほか → `-6` |
+| `StartServiceW`（`ControlService` / `QueryServiceStatusEx` 含む） | `-6` |
+| パイプ作成・DACL・`ReadFile` / `WriteFile` / `ConnectNamedPipe` | `-7` |
+| サービス側: `CreateJobObjectW` / `AssignProcessToJobObject` / `CreateEnvironmentBlock` / `WaitForSingleObject` / トークン・セッション API 一式 | `-9` |
+| `WNetAddConnection2W` | 1326 / 5 → `-12`、53 ほか → `-4`、1231 → `-5` |
+| `NetShareGetInfo(ADMIN$)` | 自己コピー `-4` / `-c` アプリ `-8` |
+| `CopyFileW` | 自己コピー `-4` / `-c` アプリ `-8` |
+| `WSAStartup` | `-5` |
+| `GetModuleFileNameW` | `-1`（既定の内部エラー。分類対象外） |
 
 ## `-h` で昇格しない
 
@@ -142,10 +169,14 @@ sweep（古い転送ファイルと孤児サービスの掃除）は `connect` �
   指定時は実行ごとに切り詰め、`--log-append` で追記に変更する。
   相対パスは `%LOCALAPPDATA%\psexec_rs\` に置く
 - `--log-max-bytes N`（既定 8 MiB、`0` は無制限）。上限に達したら `[log truncated]` を書いて以降を捨てる
-  （判定は書く前、マーカーの分も上限内に収める）。`--log-append` では既存ファイルサイズを初期値に含める
+  （判定は書く前、マーカーの分も上限内に収める）。`--log-append` では open 時点の残り容量
+  `max - 既存サイズ` を予算に固定し、残りが 0 以下ならその実行では何も書かない（上限で止まる）。
+  `[log truncated]` は上限内に収まるときだけ最大 1 回書き、既にマーカーで終わるファイルには追記しない
+  （20 回追記しても 4096 バイト以内・マーカー 1 回を `tests/log.ps1` で確認）
 - ファイルを開けない・書けない場合は stderr に 1 行出して続行する（実行は落とさない）
 - **並列実行では同じ `--log-file` を共有しない**: 実行ごとに切り詰めるため、同じパスで 2 本同時に走らせると後勝ちで消える。ホスト名か PID をファイル名に入れる（例: `k25280-<pid>.log`）。追記したいときは `--log-append` を使う（`--log-max-bytes` の判定は既存ファイルサイズを含む）
 - `-t` / `timeout_sec` の実用下限は **3 秒程度**。サービス起動だけで 700ms 前後かかるため、コールド時の 3 秒未満は子の出力前に時間切れになりやすい。構造上の下限は **2 秒**（子へ渡す `-t` は残りミリ秒の**切り捨て**で最大 999ms を捨てる。`timeout_sec: 1` は setup 後に残り 1 秒を割り、子を起動せず `reason: "deadline"` で返る）
+- `timeout_sec` を過ぎた後の後始末（サービス停止・削除・exe 削除の再試行）に要する時間は上限超過として許容する。**最大 3 秒程度**（実測: 330 秒予算の 16 並列で 332.2 秒）。並列実行ではホストごとに後始末が重なるため超過も増え得る
 - MCP `execute` の成功・失敗の結果 JSON に、`--log-file` 指定時は `logFile` を付ける
 - MCP の `[i] run end` は子の生コード `exit=` と MCP 層の読み替え後 `mapped=`、クランプ有無 `clamped=` を両方出す
   （例: `[i] run end host=127.0.0.1 exit=-10 mapped=-14 clamped=1 ms=4200`）。`info` では `execute` ごとに

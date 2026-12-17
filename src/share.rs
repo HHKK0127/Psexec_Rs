@@ -19,7 +19,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     WIN32_FILE_ATTRIBUTE_DATA,
 };
 
-use crate::error::{PsexecRsError, Result};
+use crate::error::{PsexecRsError, Result, EXIT_CONNECT_TIMEOUT};
 use crate::win::{from_wide_ptr, Wide};
 
 /// 最終更新時刻（ftLastWriteTime）。無ければ None。
@@ -168,7 +168,7 @@ pub fn probe_smb(host: &str, timeout_secs: u32) -> Result<()> {
     unsafe {
         let mut data: WSADATA = std::mem::zeroed();
         if WSAStartup(0x0202, &mut data) != 0 {
-            return Err(PsexecRsError::win32("WSAStartup"));
+            return Err(PsexecRsError::win32_exit("WSAStartup", EXIT_CONNECT_TIMEOUT));
         }
 
         let node = CString::new(host).map_err(|_| PsexecRsError::Args("invalid host".into()))?;
@@ -301,27 +301,37 @@ fn delete_remote_path(unc: &str) {
 }
 
 impl Session {
-    /// ADMIN$ が指す実パス（通常 C:\Windows）。
-    pub fn admin_dir(&self) -> Result<String> {
-    let server = Wide::new(&format!("\\\\{}", self.host));
-    let name = Wide::new("ADMIN$");
-    let mut buf: *mut u8 = std::ptr::null_mut();
+    /// ADMIN$ が指す実パス（通常 C:\Windows）。失敗は呼び出し側が -4 / -8 に振り分ける。
+    fn admin_dir_raw(&self) -> std::result::Result<String, String> {
+        let server = Wide::new(&format!("\\\\{}", self.host));
+        let name = Wide::new("ADMIN$");
+        let mut buf: *mut u8 = std::ptr::null_mut();
 
-    let rc = unsafe { NetShareGetInfo(server.pcwstr(), name.pcwstr(), 2, &mut buf) };
-    if rc != 0 {
-        return Err(PsexecRsError::CopySelf(format!(
-            "NetShareGetInfo(ADMIN$) failed: {}",
-            std::io::Error::from_raw_os_error(rc as i32)
-        )));
+        let rc = unsafe { NetShareGetInfo(server.pcwstr(), name.pcwstr(), 2, &mut buf) };
+        if rc != 0 {
+            return Err(format!(
+                "NetShareGetInfo(ADMIN$) failed: {}",
+                std::io::Error::from_raw_os_error(rc as i32)
+            ));
+        }
+
+        let path = unsafe {
+            let info = &*(buf as *const SHARE_INFO_2);
+            from_wide_ptr(info.shi2_path)
+        };
+        unsafe { NetApiBufferFree(buf as *const c_void) };
+        Ok(path)
     }
 
-    let path = unsafe {
-        let info = &*(buf as *const SHARE_INFO_2);
-        from_wide_ptr(info.shi2_path)
-    };
-    unsafe { NetApiBufferFree(buf as *const c_void) };
-    Ok(path)
-}
+    /// ADMIN$ が指す実パス（通常 C:\Windows）。自分自身のコピー用（失敗は -4）。
+    pub fn admin_dir(&self) -> Result<String> {
+        self.admin_dir_raw().map_err(PsexecRsError::CopySelf)
+    }
+
+    /// `-c` のアプリ転送用（失敗は -8）。
+    fn admin_dir_app(&self) -> Result<String> {
+        self.admin_dir_raw().map_err(PsexecRsError::CopyApp)
+    }
 
 /// ローカルファイルを ADMIN$ 直下へコピーし、サイズと SHA-256 を検証する。
 /// `as_app` が真（`-c` のアプリ転送）なら失敗を `-8`、偽（自分自身）なら `-4` にする。
@@ -429,7 +439,7 @@ pub fn copy_app(
             )));
         }
     }
-    let dir = self.admin_dir()?;
+    let dir = self.admin_dir_app()?;
     Ok((format!("{}\\{}", dir.trim_end_matches('\\'), remote_name), need_copy))
 }
 

@@ -124,7 +124,7 @@ psexec_rs \\srv01 -r mysvc cmd /c whoami
 | -3 | ローカルでの起動失敗 |
 | -4 | ADMIN$ へのコピー失敗 |
 | -5 | 接続タイムアウト |
-| -6 | サービスの登録・起動失敗 |
+| -6 | サービスの登録・起動失敗（`StartServiceW` 失敗を含む） |
 | -7 | サービスと通信不能 |
 | -8 | アプリのコピー失敗 |
 | -9 | リモートでの起動失敗 |
@@ -133,6 +133,8 @@ psexec_rs \\srv01 -r mysvc cmd /c whoami
 | -12 | 認証失敗（資格情報が違う / サービスログオン失敗） |
 | -13 | 非昇格（接続前に検出。管理者として実行してください） |
 | -14 | MCP 側の `timeout_sec` による打ち切り（`-10` とは別。部分出力あり） |
+
+`StartServiceW` 失敗時は `[!] <host>: StartServiceW: <msg> (service=<name> exe=<remote path>)` を error レベルで出します。1053 では exe の有無に応じたヒントを error レベルでもう 1 行出します（詳細は [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)）。
 
 ## MCP サーバ
 
@@ -277,6 +279,7 @@ src/
 - `-s` + `-i` は対象セッションの SYSTEM トークンで、Default デスクトップに出ます。`-i` 単体はコンソールユーザーのトークンです
 - `-a` は 1始まりで、範囲（`1-3`）とカンマ併用（`1,3-4`）が使えます。0 は無効（`-2`）。このマシンの CPU 数を超える指定は警告して続行します
 - `-d` の子の出力は破棄されます（受け取る先がありません）
+- 次回実行時の sweep は、`known.txt` に載る孤児 exe（同名サービスなし・リモート作成時刻が 60 秒以上前＝転送から 60 秒超）も削除します。並列実行中の転送を巻き込まないよう 60 秒以内のファイルは残します
 - `-d` の子が終了しない限り、サービスと exe は残ります
 - `-i` はログオン中のセッションが必要です
 - Store アプリ版の `notepad` / `calc` などは `-i` でも起動しません（AppModel 経由の起動は未対応）。`explorer.exe "shell:AppsFolder\<AUMID>"` での回避策は [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) を参照
@@ -310,13 +313,13 @@ powershell -File scripts\test_e2e.ps1
 # MCP プロトコル（-NoExec は SMB 非依存。付けない場合は管理者権限で psexec_run も検証）
 powershell -File tests\mcp.ps1 -NoExec
 
-# sweep（孤児掃除）の候補絞り込みと known.txt（管理者権限）
+# sweep（孤児掃除）の候補絞り込み・known.txt・孤児 exe の回収（管理者権限）
 powershell -File tests\sweep.ps1
 
 # MCP 診断表示のフラグ（--render-errors / --color / --ascii / --width / --context-lines）
 powershell -File tests\diag.ps1
 
-# ログレベル・ログファイル・上限・秘匿・-d（管理者権限）
+# ログレベル・ログファイル・追記上限・秘匿・Guard 再試行・StartServiceW の -6/ヒント（管理者権限）
 powershell -File tests\log.ps1
 ```
 

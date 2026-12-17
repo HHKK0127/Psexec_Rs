@@ -9,7 +9,7 @@ use windows_sys::Win32::UI::Shell::{LoadUserProfileW, UnloadUserProfile, PROFILE
 use crate::agent::job::{self, Job};
 use crate::agent::spawn::{self, SpawnArgs};
 use crate::agent::token::{self, Caller};
-use crate::error::{PsexecRsError, Result, EXIT_TIMEOUT};
+use crate::error::{PsexecRsError, Result, EXIT_REMOTE_SPAWN, EXIT_TIMEOUT};
 use crate::pipes::{self, Direction, PipeSd};
 use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_INFO, MSGID_OK, MSGID_SETTINGS, MSGID_STOP, MSGID_WARNING};
 use crate::settings::Settings;
@@ -247,7 +247,7 @@ impl Session {
                 let mut block: *mut c_void = std::ptr::null_mut();
                 if unsafe { CreateEnvironmentBlock(&mut block, t, 0) } == 0 {
                     unsafe { CloseHandle(t); }
-                    return Err(PsexecRsError::win32("CreateEnvironmentBlock"));
+                    return Err(PsexecRsError::win32_exit("CreateEnvironmentBlock", EXIT_REMOTE_SPAWN));
                 }
                 user_token = Some(t);
                 env = block;
@@ -259,7 +259,7 @@ impl Session {
                 let mut block: *mut c_void = std::ptr::null_mut();
                 if unsafe { CreateEnvironmentBlock(&mut block, t, 0) } == 0 {
                     unsafe { CloseHandle(t); }
-                    return Err(PsexecRsError::win32("CreateEnvironmentBlock"));
+                    return Err(PsexecRsError::win32_exit("CreateEnvironmentBlock", EXIT_REMOTE_SPAWN));
                 }
                 user_token = Some(t);
                 env = block;
@@ -565,7 +565,7 @@ fn open_nul() -> Result<HANDLE> {
         )
     };
     if h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
-        return Err(PsexecRsError::win32("CreateFileW(NUL)"));
+        return Err(PsexecRsError::win32_exit("CreateFileW(NUL)", EXIT_REMOTE_SPAWN));
     }
     Ok(h)
 }

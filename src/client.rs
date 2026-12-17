@@ -18,6 +18,9 @@ use crate::scm::{self, Scm};
 use crate::share;
 use crate::win::{self, Wide};
 
+const HINT_EXE_MISSING: &str = "転送ファイルが見つかりません（AV 隔離の可能性）";
+const HINT_EXE_START_FAIL: &str = "起動直後に終了しました（依存 DLL 不在などの可能性）";
+
 static CTRL_HANDLE: AtomicIsize = AtomicIsize::new(0);
 /// Ctrl-C を受けた。複数ホストの残りを打ち切るために使う。
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
@@ -272,6 +275,7 @@ pub fn run(opts: &RunOptions) -> i32 {
                 }
                 Err(e) => {
                     crate::log_error!("[!] {}: {}", host, e);
+                    log_error_hint(host, &e);
                     code = e.code();
                 }
             }
@@ -418,7 +422,11 @@ fn run_parallel(
                     }
                     Err(e) => {
                         let mut cap = Capture::default();
-                        cap.err = format!("[!] {}: {}\n", host, e).into_bytes();
+                        let mut msg = format!("[!] {}: {}\n", host, e);
+                        if let Some(h) = e.hint() {
+                            msg.push_str(&format!("[!] {}: {}\n", host, h));
+                        }
+                        cap.err = msg.into_bytes();
                         (e.code(), cap)
                     }
                 };
@@ -863,6 +871,76 @@ fn append_known_service(host: &str, name: &str) {
     let _ = std::fs::write(&path, body);
 }
 
+/// 孤児 exe 掃除の猶予（リモート作成時刻から 60 秒）。並列実行中の転送を巻き込まない。
+/// `CopyFileW` は転送元の古い mtime を引き継ぐため、転送時刻を表す作成時刻を使う。
+const ORPHAN_EXE_GRACE_SECS: u64 = 60;
+
+/// known.txt の行をサービス名として安全にファイル名へ使えるか。
+fn safe_known_name(name: &str) -> bool {
+    let n = name.trim();
+    !n.is_empty()
+        && n.len() <= 256
+        && n != "."
+        && n != ".."
+        && !n.chars().any(|c| {
+            c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+}
+
+/// known 行に対応する孤児 exe の後始末結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KnownExeOutcome {
+    /// exe が無い（known 行だけ残っていた）→ 行を消す。
+    Absent,
+    /// exe が若い / 削除失敗 → exe と行の両方を残す。
+    Keep,
+    /// 作成から 60 秒以上経った exe を削除できた → 行も消す。
+    Deleted,
+}
+
+/// known 名 `<name>` に対応する `\\host\ADMIN$\<name>.exe` を調べる。
+/// サービスが既に無い行だけ呼ぶ。作成から 60 秒以上なら削除し、削除成功時だけ行を消す。
+fn sweep_known_exe(host: &str, name: &str, now_ft: u64) -> KnownExeOutcome {
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileAttributesExW, GetFileExInfoStandard, WIN32_FILE_ATTRIBUTE_DATA,
+    };
+
+    let path = format!(
+        "\\\\{}\\ADMIN$\\{}.exe",
+        host.trim_start_matches('\\'),
+        name
+    );
+    let w = Wide::new(&path);
+    let mut data = WIN32_FILE_ATTRIBUTE_DATA::default();
+    let ok = unsafe {
+        GetFileAttributesExW(
+            w.pcwstr(),
+            GetFileExInfoStandard,
+            &mut data as *mut WIN32_FILE_ATTRIBUTE_DATA as *mut std::ffi::c_void,
+        )
+    };
+    if ok == 0 {
+        let code = crate::win::last_error();
+        return if code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND {
+            KnownExeOutcome::Absent
+        } else {
+            // 一時的な SMB エラー等で行を失わない（次回再試行）。
+            KnownExeOutcome::Keep
+        };
+    }
+    let age_ticks = ORPHAN_EXE_GRACE_SECS.saturating_mul(10_000_000);
+    let old = filetime_u64(data.ftCreationTime) <= now_ft.saturating_sub(age_ticks);
+    if !old {
+        return KnownExeOutcome::Keep;
+    }
+    if unsafe { DeleteFileW(w.pcwstr()) } != 0 {
+        KnownExeOutcome::Deleted
+    } else {
+        KnownExeOutcome::Keep
+    }
+}
+
 fn filetime_u64(ft: windows_sys::Win32::Foundation::FILETIME) -> u64 {
     ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
 }
@@ -929,11 +1007,123 @@ impl Drop for Guard {
             scm::close(self.service);
         }
         if self.copied {
-            let w = Wide::new(&format!("\\\\{}\\ADMIN$\\{}.exe", self.host, self.name));
-            unsafe {
-                DeleteFileW(w.pcwstr());
-            }
+            let path = format!("\\\\{}\\ADMIN$\\{}.exe", self.host, self.name);
+            delete_guard_exe(&path);
         }
+    }
+}
+
+/// Guard の exe 削除。初回 + 3 回リトライ（100 / 300 / 700ms）。
+/// 全滅時だけ warn を出す（削除は自己修復の掃除なので実行結果は変えない）。
+fn delete_guard_exe(path: &str) {
+    use std::sync::atomic::AtomicU32;
+    use std::sync::OnceLock;
+
+    static TEST_FAIL: OnceLock<AtomicU32> = OnceLock::new();
+    let test_fail = TEST_FAIL.get_or_init(|| {
+        let n = std::env::var("PSEXEC_RS_TEST_GUARD_DELETE_FAIL")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        AtomicU32::new(n)
+    });
+
+    let w = Wide::new(path);
+    let waits = [100u64, 300, 700];
+    for attempt in 0..4u32 {
+        let mut n = test_fail.load(Ordering::SeqCst);
+        let injected = loop {
+            if n == 0 {
+                break false;
+            }
+            match test_fail.compare_exchange_weak(
+                n,
+                n - 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break true,
+                Err(cur) => n = cur,
+            }
+        };
+        let (ok, gone, code) = if injected {
+            (false, false, windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED)
+        } else {
+            let r = unsafe { DeleteFileW(w.pcwstr()) };
+            if r != 0 {
+                (true, true, 0)
+            } else {
+                let c = crate::win::last_error();
+                let gone = c == windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND
+                    || c == windows_sys::Win32::Foundation::ERROR_PATH_NOT_FOUND;
+                (false, gone, c)
+            }
+        };
+        if ok || gone {
+            // 既に無い場合も目的は達成済み（AV 隔離後の後始末で warn を出さない）。
+            return;
+        }
+        if attempt < 3 {
+            let wait = waits[attempt as usize];
+            crate::log_debug!(
+                "[debug] guard: exe delete failed path={} attempt={} error={} retry_ms={}",
+                path,
+                attempt + 1,
+                code,
+                wait
+            );
+            std::thread::sleep(Duration::from_millis(wait));
+        } else {
+            crate::log_warn!(
+                "[!] guard: exe delete failed path={} attempts=4 error={}",
+                path,
+                code
+            );
+        }
+    }
+}
+
+/// `StartServiceW` の失敗にサービス名と exe パスを添える。1053 は exe の有無で
+/// ヒントを選ぶ（削除済み = AV 隔離、存在 = 起動直後の終了 / 依存 DLL 不在）。
+fn attach_start_service_context(
+    host: &str,
+    err: PsexecRsError,
+    service: &str,
+    remote_exe: &str,
+) -> PsexecRsError {
+    let PsexecRsError::Win32 {
+        context: "StartServiceW",
+        code,
+        ..
+    } = err
+    else {
+        return err;
+    };
+    let hint = if code == windows_sys::Win32::Foundation::ERROR_SERVICE_REQUEST_TIMEOUT {
+        // exe の有無はクライアント側のローカルパスではなく、ホストの ADMIN$ 越しに
+        // 確認する（remote_exe はリモート側のローカル表現 `C:\WINDOWS\...` のため）。
+        let file = remote_exe.rsplit(['\\', '/']).next().unwrap_or(remote_exe);
+        let unc = format!("\\\\{}\\ADMIN$\\{}", host.trim_start_matches('\\'), file);
+        // テスト用: AV 隔離で exe が消えた状況を再現する。
+        if std::env::var_os("PSEXEC_RS_TEST_AV_REMOVE_EXE").is_some() {
+            let _ = std::fs::remove_file(&unc);
+        }
+        let exists = std::fs::metadata(&unc).is_ok();
+        Some(if exists { HINT_EXE_START_FAIL } else { HINT_EXE_MISSING })
+    } else {
+        None
+    };
+    PsexecRsError::StartService {
+        code,
+        detail: format!("service={} exe={}", service, remote_exe),
+        hint,
+    }
+}
+
+/// `StartServiceW` 失敗の hint を error レベルで 1 行に出す。
+fn log_error_hint(host: &str, e: &PsexecRsError) {
+    if let Some(h) = e.hint() {
+        crate::log_error!("[!] {}: {}", host, h);
     }
 }
 
@@ -1351,29 +1541,46 @@ fn run_host(
                     let known = helper.join().unwrap_or_default();
                     let report =
                         scm::sweep_candidates_raw(scm_raw, &names, &known, override_name.as_deref());
-                    crate::log_debug!(
-                        "[debug] sweep: host={} services={} candidates={} deleted={}",
-                        h,
-                        names.len(),
-                        report.candidates,
-                        report.deleted.len()
-                    );
                     let deleted: std::collections::HashSet<String> = report
                         .deleted
                         .iter()
                         .map(|s| s.to_ascii_lowercase())
                         .collect();
+                    let now_ft = now_filetime();
                     let mut cleaned: Vec<String> = Vec::new();
                     let mut seen = std::collections::HashSet::new();
+                    let mut exe_deleted = 0usize;
                     for n in &known {
                         let l = n.to_ascii_lowercase();
-                        if deleted.contains(&l) || !report.existing.contains(&l) {
-                            continue;
+                        let service_gone =
+                            deleted.contains(&l) || !report.existing.contains(&l);
+                        if service_gone {
+                            if !safe_known_name(n) {
+                                // 危険な行はファイルへ触らず known.txt から落とす。
+                                continue;
+                            }
+                            match sweep_known_exe(&h, n.trim(), now_ft) {
+                                KnownExeOutcome::Absent => continue,
+                                KnownExeOutcome::Deleted => {
+                                    exe_deleted += 1;
+                                    continue;
+                                }
+                                // 若い / 削除失敗: exe と行の両方を残す（半端な掃除をしない）。
+                                KnownExeOutcome::Keep => {}
+                            }
                         }
                         if seen.insert(l) {
                             cleaned.push(n.clone());
                         }
                     }
+                    crate::log_debug!(
+                        "[debug] sweep: host={} services={} candidates={} deleted={} exe_deleted={}",
+                        h,
+                        names.len(),
+                        report.candidates,
+                        report.deleted.len(),
+                        exe_deleted
+                    );
                     Ok(cleaned)
                 },
             )) {
@@ -1503,7 +1710,8 @@ fn run_host(
     }
     settings.timeout_secs = final_timeout as u32;
 
-    scm::start(service)?;
+    scm::start(service)
+        .map_err(|e| attach_start_service_context(host, e, &name, &remote_exe))?;
     tr.mark("svc-start");
     scm::mark_delete(service);
 

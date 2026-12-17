@@ -195,13 +195,77 @@ if ($null -ne $rawClamp) {
         $j = $rawClamp | ConvertFrom-Json
         $body = $j.result.content[0].text | ConvertFrom-Json
         $r0 = $body.results[0]
-        $setupOk = ($null -ne $r0.setupMs -and $r0.setupMs -ge 0 -and $r0.durationMs -le 5500)
+        $setupOk = ($null -ne $r0.setupMs -and $r0.setupMs -ge 0 -and $r0.timeoutEffectiveMs -le (5000 - $r0.setupMs) -and $r0.durationMs -le 7000)
     } catch { $setupOk = $false }
 }
 
 if ($clampLog -match '\[i\] run end host=127\.0\.0\.1 exit=-10 mapped=-14 clamped=1 ms=\d+' -and $setupOk) {
     Ok 'MCP run end log: exit=-10 mapped=-14 clamped=1, result setupMs'
 } else { Bad "MCP run end log: setupOk=$setupOk log=[$clampLog]" }
+
+# 8. --log-append 20x with max 4096: stays <=4096, marker written only once
+$lf20 = Join-Path $dir 'append20.log'
+Remove-Item $lf20 -Force -ea 0
+$sizes20 = @()
+$rc20 = 0
+for ($i = 0; $i -lt 20; $i++) {
+    $r = Run-Cli "append20-$i" (@('--log-level', 'debug', '--log-file', $lf20, '--log-append', '--log-max-bytes', '4096') + $base)
+    if ($r.rc -ne 0) { $rc20 = $r.rc }
+    $sizes20 += (Get-Item $lf20).Length
+}
+$text20 = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($lf20))
+$marker20 = ([regex]::Matches($text20, [regex]::Escape('[log truncated]'))).Count
+$max20 = ($sizes20 | Measure-Object -Maximum).Maximum
+$tailOk20 = $text20.TrimEnd().EndsWith('[log truncated]')
+if ($rc20 -eq 0 -and $max20 -le 4096 -and $marker20 -eq 1 -and $tailOk20) {
+    Ok "append 20x <=4096: final=$($sizes20[-1]) max=$max20 marker=$marker20"
+} else { Bad "append 20x: rc=$rc20 max=$max20 marker=$marker20 tail=$tailOk20 sizes=$($sizes20 -join ',')" }
+
+# 9. Guard exe delete retry: 1 injected failure then real delete succeeds
+$lg = Join-Path $dir 'guard-retry.log'
+Remove-Item $lg -Force -ea 0
+$r = Run-Cli 'guard-retry' (@('--log-level', 'debug', '--log-file', $lg) + $base) @{ 'PSEXEC_RS_TEST_GUARD_DELETE_FAIL' = '1' }
+$gt = if (Test-Path $lg) { Get-Content $lg -Encoding UTF8 -Raw } else { '' }
+if ($null -eq $gt) { $gt = '' }
+$gm = [regex]::Match($gt, '\[debug\] guard: exe delete failed path=(\S+) attempt=1 error=5 retry_ms=100')
+$gPath = if ($gm.Success) { $gm.Groups[1].Value } else { '' }
+$gGone = ($gPath -ne '' -and -not (Test-Path -LiteralPath $gPath))
+if ($r.rc -eq 0 -and $gm.Success -and $gGone -and $gt -notmatch 'guard: exe delete failed path=\S+ attempts=4') {
+    Ok 'guard retry: injected failure retried after 100ms and exe deleted'
+} else { Bad "guard retry: rc=$($r.rc) match=$($gm.Success) gone=$gGone log=[$gt]" }
+
+# 10. Guard all retries fail: warn only, exit stays 0
+$lw = Join-Path $dir 'guard-warn.log'
+Remove-Item $lw -Force -ea 0
+$r = Run-Cli 'guard-warn' (@('--log-level', 'warn', '--log-file', $lw) + $base) @{ 'PSEXEC_RS_TEST_GUARD_DELETE_FAIL' = '4' }
+$wt = if (Test-Path $lw) { Get-Content $lw -Encoding UTF8 -Raw } else { '' }
+if ($null -eq $wt) { $wt = '' }
+$wm = [regex]::Match($wt, '\[!\] guard: exe delete failed path=(\S+) attempts=4 error=5')
+if ($r.rc -eq 0 -and $wm.Success) {
+    $wp = $wm.Groups[1].Value
+    if (Test-Path -LiteralPath $wp) { Remove-Item -LiteralPath $wp -Force -ea 0 }
+    Ok 'guard warn: 4 failures logged at warn, exit stays 0'
+} else { Bad "guard warn: rc=$($r.rc) log=[$wt]" }
+
+# 11. StartServiceW failure -> -6 with service/exe context; 1053 hints by exe presence
+$hintMissing = [regex]::Unescape('\u8ee2\u9001\u30d5\u30a1\u30a4\u30eb\u304c\u898b\u3064\u304b\u308a\u307e\u305b\u3093\uff08AV \u9694\u96e2\u306e\u53ef\u80fd\u6027\uff09')
+$hintStart = [regex]::Unescape('\u8d77\u52d5\u76f4\u5f8c\u306b\u7d42\u4e86\u3057\u307e\u3057\u305f\uff08\u4f9d\u5b58 DLL \u4e0d\u5728\u306a\u3069\u306e\u53ef\u80fd\u6027\uff09')
+$r = Run-Cli 'start-fail' (@('--log-level', 'error') + $base) @{ 'PSEXEC_RS_TEST_START_FAIL' = '1060' }
+if ($r.rc -eq -6 -and $r.err -match '\[!\] 127\.0\.0\.1: StartServiceW: ' -and $r.err -match '\(service=psexec_rs_[0-9a-f]+ exe=[A-Za-z]:\\[^)]*psexec_rs_[0-9a-f]+\.exe\)' -and -not $r.err.Contains($hintStart) -and -not $r.err.Contains($hintMissing)) {
+    Ok 'StartServiceW failure -> exit -6 with host/service/exe format (no hint for 1060)'
+} else { Bad "start-fail: rc=$($r.rc) err=[$($r.err)]" }
+
+$r = Run-Cli 'start-1053-exists' (@('--log-level', 'error') + $base) @{ 'PSEXEC_RS_TEST_START_FAIL' = '1053' }
+$existsHintLine = $r.err -match ('\[!\] 127\.0\.0\.1: ' + [regex]::Escape($hintStart))
+if ($r.rc -eq -6 -and $existsHintLine -and -not $r.err.Contains($hintMissing) -and $r.err -match 'StartServiceW: .*\(service=psexec_rs_[0-9a-f]+ exe=') {
+    Ok '1053 hint (exe exists): start-failure hint at error level'
+} else { Bad "1053 exists: rc=$($r.rc) err=[$($r.err)]" }
+
+$r = Run-Cli 'start-1053-missing' (@('--log-level', 'error') + $base) @{ 'PSEXEC_RS_TEST_START_FAIL' = '1053'; 'PSEXEC_RS_TEST_AV_REMOVE_EXE' = '1' }
+$missingHintLine = $r.err -match ('\[!\] 127\.0\.0\.1: ' + [regex]::Escape($hintMissing))
+if ($r.rc -eq -6 -and $missingHintLine -and -not $r.err.Contains($hintStart)) {
+    Ok '1053 hint (exe missing): AV isolation hint at error level'
+} else { Bad "1053 missing: rc=$($r.rc) err=[$($r.err)]" }
 
 Write-Host '----'
 if ($fail -gt 0) { Write-Host "FAILURES: $fail (pass $pass)" -ForegroundColor Red; exit 1 }

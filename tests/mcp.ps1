@@ -640,10 +640,12 @@ if ($NoExec -or -not $isAdmin) {
     if ($null -ne $b -and $x.exitCode -eq -14 -and $x.timeoutClamped -eq $true) { Ok "C17 clamp -> exit_code=-14 clamped=true (eff=$($x.timeoutEffectiveMs))" } else { Bad "C17 clamp: $($b.text)" }
     Exec-Alive 'C17'
     # C17b: timeout_sec is wall-clock including setup. setup is re-checked right before
-    # svc-start, so a 5s budget must finish within 5500ms (previously setup pushed it past).
+    # svc-start, so the child's -t (eff) must be budget - setup (previously setup pushed
+    # it past 5000). durationMs may overrun the budget by the cleanup cost (documented:
+    # up to a few seconds), so bound it loosely at 7000ms.
     $b = Exec-Body 135 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","ping","-n","20","127.0.0.1"],system:true,timeout_sec:60})' 60000 5
     $x = $b.body.results[0]
-    if ($null -ne $b -and $x.exitCode -eq -14 -and $x.timeoutClamped -eq $true -and $x.durationMs -le 5500 -and $null -ne $x.setupMs -and $x.setupMs -ge 0 -and $x.timeoutEffectiveMs -lt 5000) {
+    if ($null -ne $b -and $x.exitCode -eq -14 -and $x.timeoutClamped -eq $true -and $x.durationMs -le 7000 -and $null -ne $x.setupMs -and $x.setupMs -ge 0 -and $x.timeoutEffectiveMs -lt 5000 -and $x.timeoutEffectiveMs -le (5000 - $x.setupMs)) {
         Ok "C17b wall-clock clamp: durationMs=$($x.durationMs) setupMs=$($x.setupMs) eff=$($x.timeoutEffectiveMs)"
     } else { Bad "C17b wall-clock clamp: $($b.text)" }
     Exec-Alive 'C17b'
@@ -701,6 +703,32 @@ $ah = Exchange 'allow-host' `
 if ($ah -and $ah.result.isError -eq $true) { Ok 'allow-host mismatch isError' }
 else { Bad 'allow-host mismatch isError' }
 Stop-Mcp $script:Proc
+
+Write-Host "=== MCP StartServiceW failure/hint ===" -ForegroundColor Cyan
+if ($NoExec -or -not $isAdmin) {
+    Skip 'StartServiceW failure -> exitCode=-6 / hint log (-NoExec or not elevated)'
+} else {
+    $mlf = Join-Path $env:TEMP ('psexec_rs_mcp_start_' + $PID + '.log')
+    Remove-Item -LiteralPath $mlf -Force -ErrorAction SilentlyContinue
+    $prevFail = $env:PSEXEC_RS_TEST_START_FAIL
+    $env:PSEXEC_RS_TEST_START_FAIL = '1053'
+    $script:Proc = Start-Mcp -ExtraArgs @('--log-file', $mlf, '--log-level', 'error')
+    if ($null -eq $prevFail) { Remove-Item Env:PSEXEC_RS_TEST_START_FAIL -ErrorAction SilentlyContinue }
+    else { $env:PSEXEC_RS_TEST_START_FAIL = $prevFail }
+    $b = Exec-Body 138 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","echo x"]})' 60000
+    $r0 = if ($null -ne $b) { $b.body.results[0] } else { $null }
+    Stop-Mcp $script:Proc
+    $mt = if (Test-Path -LiteralPath $mlf) { Get-Content -LiteralPath $mlf -Encoding UTF8 -Raw } else { '' }
+    if ($null -eq $mt) { $mt = '' }
+    Remove-Item -LiteralPath $mlf -Force -ErrorAction SilentlyContinue
+    $hintStart = [regex]::Unescape('\u8d77\u52d5\u76f4\u5f8c\u306b\u7d42\u4e86\u3057\u307e\u3057\u305f\uff08\u4f9d\u5b58 DLL \u4e0d\u5728\u306a\u3069\u306e\u53ef\u80fd\u6027\uff09')
+    $hintMissing = [regex]::Unescape('\u8ee2\u9001\u30d5\u30a1\u30a4\u30eb\u304c\u898b\u3064\u304b\u308a\u307e\u305b\u3093\uff08AV \u9694\u96e2\u306e\u53ef\u80fd\u6027\uff09')
+    $hintLine = $mt -match ('\[!\] run hint host=127\.0\.0\.1 hint=' + [regex]::Escape($hintStart))
+    $errLine = $mt -match '\[!\] run error host=127\.0\.0\.1 code=-6 error=StartServiceW: '
+    if ($null -ne $r0 -and $r0.ok -eq $false -and $r0.exitCode -eq -6 -and $r0.error -match 'StartServiceW: ' -and $errLine -and $hintLine -and -not $mt.Contains($hintMissing)) {
+        Ok 'MCP StartServiceW 1053 -> exitCode=-6, error+hint logged at error level'
+    } else { Bad "MCP start fail: r0=$($r0 | ConvertTo-Json -Compress) log=[$mt]" }
+}
 
 # Cleanup: any temp password file the server may have written.
 Get-ChildItem $env:TEMP -Filter 'psexec_rs_pw_*.tmp' -ErrorAction SilentlyContinue |

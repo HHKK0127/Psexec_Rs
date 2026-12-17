@@ -15,7 +15,7 @@ use windows_sys::Win32::System::Services::{
 };
 
 use crate::consts::SERVICE_PREFIX;
-use crate::error::{PsexecRsError, Result};
+use crate::error::{PsexecRsError, Result, EXIT_SERVICE_START};
 use crate::win::{from_wide_ptr, Wide};
 use std::collections::HashSet;
 
@@ -36,7 +36,7 @@ impl Scm {
             )
         };
         if bad(h) {
-            return Err(PsexecRsError::win32("OpenSCManagerW"));
+            return Err(PsexecRsError::win32_exit("OpenSCManagerW", EXIT_SERVICE_START));
         }
         Ok(Self(h))
     }
@@ -99,7 +99,7 @@ pub fn create(
                     name
                 ))
             }
-            _ => PsexecRsError::Win32 { context: "CreateServiceW", code },
+            _ => PsexecRsError::win32_code("CreateServiceW", code, EXIT_SERVICE_START),
         });
     }
 
@@ -115,13 +115,26 @@ pub fn mark_delete(service: SC_HANDLE) {
     }
 }
 
+/// テスト用: 環境変数 `PSEXEC_RS_TEST_START_FAIL=<win32 code>` で
+/// `StartServiceW` の失敗を注入する（未設定なら None）。
+pub fn test_start_fail_code() -> Option<u32> {
+    std::env::var("PSEXEC_RS_TEST_START_FAIL")
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()
+}
+
 pub fn start(service: SC_HANDLE) -> Result<()> {
+    if let Some(code) = test_start_fail_code() {
+        return Err(PsexecRsError::win32_code("StartServiceW", code, EXIT_SERVICE_START));
+    }
     if unsafe { StartServiceW(service, 0, std::ptr::null()) } != 0 {
         return Ok(());
     }
     match unsafe { GetLastError() } {
         ERROR_SERVICE_ALREADY_RUNNING => Ok(()),
-        _ => Err(PsexecRsError::win32("StartServiceW")),
+        _ => Err(PsexecRsError::win32_exit("StartServiceW", EXIT_SERVICE_START)),
     }
 }
 
@@ -132,7 +145,7 @@ pub fn stop(service: SC_HANDLE, timeout_ms: u32) -> Result<()> {
         // 既に停止済みは成功扱い。それ以外（START_PENDING 中の要求など）は失敗を返す。
         return match unsafe { GetLastError() } {
             ERROR_SERVICE_NOT_ACTIVE => Ok(()),
-            _ => Err(PsexecRsError::win32("ControlService")),
+            _ => Err(PsexecRsError::win32_exit("ControlService", EXIT_SERVICE_START)),
         };
     }
 
@@ -158,7 +171,7 @@ fn query_running(service: SC_HANDLE) -> Result<bool> {
         )
     };
     if r == 0 {
-        return Err(PsexecRsError::win32("QueryServiceStatusEx"));
+        return Err(PsexecRsError::win32_exit("QueryServiceStatusEx", EXIT_SERVICE_START));
     }
     let s = unsafe { &*(buf.as_ptr() as *const SERVICE_STATUS_PROCESS) };
     Ok(s.dwCurrentState != SERVICE_STOPPED)

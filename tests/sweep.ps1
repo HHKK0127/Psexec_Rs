@@ -11,6 +11,9 @@
       - known.txt missing still works
       - lines older than 24h (file mtime) are dropped and not used as candidates
       - a foreign-named service with our binary is NOT removed unless listed in known.txt
+      - orphan exe matching a known line with no same-name service:
+        old (creation >=60s) exe deleted with its line; newer (<60s) both kept;
+        delete failure keeps both (no half cleanup)
     Uses only localhost SCM + ADMIN$; run elevated.
 
 .PARAMETER Exe
@@ -115,11 +118,55 @@ try {
     if ($rc -eq 0 -and -not (Has-Svc $kn) -and -not ($lines -contains $kn)) {
         Ok '5 fresh known line cleaned foreign orphan and removed from known.txt'
     } else { Bad "5 known orphan rc=$rc exists=$(Has-Svc $kn) lines=$($lines -join ',')" }
+
+    # --- 6. known line + no same-name service + old exe -> exe and line removed
+    $adminUnc = '\\127.0.0.1\ADMIN$'
+    $eold = 'psexec_rs_orphanexeold'
+    $pold = $adminUnc + '\' + $eold + '.exe'
+    [IO.File]::WriteAllText($pold, 'old')
+    (Get-Item -LiteralPath $pold).CreationTime = (Get-Date).AddSeconds(-120)
+    [IO.File]::WriteAllText($knownFile, $eold + "`n")
+    $rc = Run-Tool @('cmd', '/c', 'echo sweep6')
+    $lines = @(Read-Known)
+    if ($rc -eq 0 -and -not (Test-Path -LiteralPath $pold) -and -not ($lines -contains $eold)) {
+        Ok '6 old orphan exe deleted and known line removed together'
+    } else { Bad "6 old orphan exe rc=$rc exists=$(Test-Path -LiteralPath $pold) lines=$($lines -join ',')" }
+
+    # --- 7. newer than 60s orphan exe is kept together with its known line
+    $enew = 'psexec_rs_orphanexenew'
+    $pnew = $adminUnc + '\' + $enew + '.exe'
+    [IO.File]::WriteAllText($pnew, 'new')
+    (Get-Item -LiteralPath $pnew).CreationTime = (Get-Date)
+    [IO.File]::WriteAllText($knownFile, $enew + "`n")
+    $rc = Run-Tool @('cmd', '/c', 'echo sweep7')
+    $lines = @(Read-Known)
+    if ($rc -eq 0 -and (Test-Path -LiteralPath $pnew) -and ($lines -contains $enew)) {
+        Ok '7 new (<60s) orphan exe and known line both kept'
+    } else { Bad "7 new orphan exe rc=$rc exists=$(Test-Path -LiteralPath $pnew) lines=$($lines -join ',')" }
+
+    # --- 8. delete failure keeps both exe and line (no half cleanup)
+    $elock = 'psexec_rs_orphanexelock'
+    $plock = $adminUnc + '\' + $elock + '.exe'
+    [IO.File]::WriteAllText($plock, 'locked')
+    (Get-Item -LiteralPath $plock).CreationTime = (Get-Date).AddSeconds(-120)
+    $fs = [IO.File]::Open($plock, 'Open', 'ReadWrite', 'ReadWrite')
+    try {
+        [IO.File]::WriteAllText($knownFile, $elock + "`n")
+        $rc = Run-Tool @('cmd', '/c', 'echo sweep8')
+    } finally { $fs.Close() }
+    $lines = @(Read-Known)
+    if ($rc -eq 0 -and (Test-Path -LiteralPath $plock) -and ($lines -contains $elock)) {
+        Ok '8 delete failure keeps exe and known line (no half cleanup)'
+    } else { Bad "8 delete failure rc=$rc exists=$(Test-Path -LiteralPath $plock) lines=$($lines -join ',')" }
 }
 finally {
     foreach ($n in $created) { Del-Svc $n }
     foreach ($n in @('psexec_rs_orph_test1', 'sweep_custom_r_0001', 'sweep_foreign_orph_01', 'sweep_stale_24h_01', 'sweep_known_orphan_02')) {
         if (Has-Svc $n) { Del-Svc $n }
+    }
+    foreach ($e in @('psexec_rs_orphanexeold.exe', 'psexec_rs_orphanexenew.exe', 'psexec_rs_orphanexelock.exe')) {
+        $p = '\\127.0.0.1\ADMIN$\' + $e
+        if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
     }
     if ($hadKnown) {
         New-Item -ItemType Directory -Force $knownDir | Out-Null

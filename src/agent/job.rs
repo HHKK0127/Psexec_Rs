@@ -8,7 +8,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 
-use crate::error::{PsexecRsError, Result};
+use crate::error::{PsexecRsError, Result, EXIT_REMOTE_SPAWN};
 
 /// ハンドルを閉じると子プロセスツリーごと停止するジョブ。
 pub struct Job(HANDLE);
@@ -17,7 +17,7 @@ impl Job {
     pub fn new() -> Result<Self> {
         let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if job.is_null() {
-            return Err(PsexecRsError::win32("CreateJobObjectW"));
+            return Err(PsexecRsError::win32_exit("CreateJobObjectW", EXIT_REMOTE_SPAWN));
         }
 
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -32,14 +32,14 @@ impl Job {
         } == 0
         {
             unsafe { CloseHandle(job); }
-            return Err(PsexecRsError::win32("SetInformationJobObject"));
+            return Err(PsexecRsError::win32_exit("SetInformationJobObject", EXIT_REMOTE_SPAWN));
         }
         Ok(Self(job))
     }
 
     pub fn assign(&self, process: HANDLE) -> Result<()> {
         if unsafe { AssignProcessToJobObject(self.0, process) } == 0 {
-            return Err(PsexecRsError::win32("AssignProcessToJobObject"));
+            return Err(PsexecRsError::win32_exit("AssignProcessToJobObject", EXIT_REMOTE_SPAWN));
         }
         Ok(())
     }

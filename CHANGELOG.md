@@ -2,6 +2,34 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.4.11] - 2026-12-16
+
+### 修正
+
+- `--log-append` + `--log-max-bytes`: open 時点の残り容量 `max - 既存サイズ` で予算を固定し、
+  残りが 0 以下ならその実行では何も書かない。`[log truncated]` は上限内に収まるときだけ最大 1 回書き、
+  既にマーカーで終わるファイルには追記しない（20 回追記しても上限内・マーカー 1 回を `tests/log.ps1` で確認）
+- Guard の exe 削除失敗を 100 / 300 / 700ms で 3 回再試行し、全滅時のみ warn を出す
+  （既に存在しない `FILE_NOT_FOUND` / `PATH_NOT_FOUND` は警告なし）。`tests/log.ps1` で
+  1 回失敗→再試行成功と 4 回失敗→warn・終了コード 0 を確認
+- sweep が `known.txt` の孤児 exe（同名サービスなし・リモート作成時刻が 60 秒以上前＝転送から 60 秒超）を
+  削除し、known 行も同じ経路で落とす（削除失敗・60 秒未満は exe と行の両方を残し、半端な掃除をしない）。
+  `tests/sweep.ps1` に削除・60 秒未満保持・削除失敗時保持の 3 ケースを追加
+- `StartServiceW` を含む SCM の登録・起動失敗を `-6`（`EXIT_SERVICE_START`）に統一し、
+  エラーに `service=<name> exe=<remote path>` を付ける
+  （`[!] host: StartServiceW: <msg> (service=... exe=...)`）。1053 では exe の有無で
+  「転送ファイルが見つかりません（AV 隔離の可能性）」／「起動直後に終了しました（依存 DLL 不在などの可能性）」
+  のヒントを error レベルで別行に出す（CLI・並列・MCP 共通。MCP は `[!] run hint host=... hint=...`）
+- Win32 エラー経路の終了コードを表に合わせて分類: パイプ系は `-7`、エージェントのジョブ・
+  セッション・トークン・起動系は `-9`、`CopyFileW` / `NetShareGetInfo` は自己コピー `-4` と
+  アプリ転送 `-8` に分離、`WSAStartup` は `-5`。監査結果は `docs/TROUBLESHOOTING.md` に記載
+- テスト追加: MCP `psexec.run` の 1053 → `exitCode: -6` と error レベルの `run error` / `run hint` ログ
+
+### ドキュメント
+
+- `timeout_sec` の超過（最大 3 秒程度、並列では増加）を後始末コストとして許容することを明記
+- `--log-append` + 上限の停止挙動と、sweep による孤児 exe 回収を明記
+
 ## [0.4.10] - 2026-12-16
 
 ### 修正

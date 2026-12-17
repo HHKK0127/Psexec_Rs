@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Pipes::{
 };
 use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 
-use crate::error::{PsexecRsError, Result};
+use crate::error::{PsexecRsError, Result, EXIT_PIPE_COMM};
 use crate::proto::RemMsg;
 use crate::win::Wide;
 
@@ -69,7 +69,7 @@ impl PipeSd {
                 system.as_mut_ptr() as PSID, &mut n,
             ) == 0
             {
-                return Err(PsexecRsError::win32("CreateWellKnownSid(SYSTEM)"));
+                return Err(PsexecRsError::win32_exit("CreateWellKnownSid(SYSTEM)", EXIT_PIPE_COMM));
             }
             n = SID_MAX as u32;
             if CreateWellKnownSid(
@@ -77,28 +77,28 @@ impl PipeSd {
                 admins.as_mut_ptr() as PSID, &mut n,
             ) == 0
             {
-                return Err(PsexecRsError::win32("CreateWellKnownSid(Admins)"));
+                return Err(PsexecRsError::win32_exit("CreateWellKnownSid(Admins)", EXIT_PIPE_COMM));
             }
             if InitializeSecurityDescriptor(sd, SECURITY_DESCRIPTOR_REVISION) == 0 {
-                return Err(PsexecRsError::win32("InitializeSecurityDescriptor"));
+                return Err(PsexecRsError::win32_exit("InitializeSecurityDescriptor", EXIT_PIPE_COMM));
             }
             if InitializeAcl(acl, acl_len as u32, ACL_REVISION) == 0 {
-                return Err(PsexecRsError::win32("InitializeAcl"));
+                return Err(PsexecRsError::win32_exit("InitializeAcl", EXIT_PIPE_COMM));
             }
             if AddAccessAllowedAce(
                 acl, ACL_REVISION, FILE_ALL_ACCESS, system.as_mut_ptr() as PSID,
             ) == 0
             {
-                return Err(PsexecRsError::win32("AddAccessAllowedAce(SYSTEM)"));
+                return Err(PsexecRsError::win32_exit("AddAccessAllowedAce(SYSTEM)", EXIT_PIPE_COMM));
             }
             if AddAccessAllowedAce(
                 acl, ACL_REVISION, FILE_ALL_ACCESS, admins.as_mut_ptr() as PSID,
             ) == 0
             {
-                return Err(PsexecRsError::win32("AddAccessAllowedAce(Admins)"));
+                return Err(PsexecRsError::win32_exit("AddAccessAllowedAce(Admins)", EXIT_PIPE_COMM));
             }
             if SetSecurityDescriptorDacl(sd, 1, acl as *const ACL, 0) == 0 {
-                return Err(PsexecRsError::win32("SetSecurityDescriptorDacl"));
+                return Err(PsexecRsError::win32_exit("SetSecurityDescriptorDacl", EXIT_PIPE_COMM));
             }
         }
 
@@ -136,7 +136,7 @@ pub fn create(name: &str, dir: Direction, sd: &mut PipeSd) -> Result<HANDLE> {
     };
 
     if h == INVALID_HANDLE_VALUE {
-        return Err(PsexecRsError::win32("CreateNamedPipeW"));
+        return Err(PsexecRsError::win32_exit("CreateNamedPipeW", EXIT_PIPE_COMM));
     }
     Ok(h)
 }
@@ -148,7 +148,7 @@ pub fn connect_server(h: HANDLE) -> Result<()> {
     if unsafe { GetLastError() } == ERROR_PIPE_CONNECTED {
         Ok(())
     } else {
-        Err(PsexecRsError::win32("ConnectNamedPipe"))
+        Err(PsexecRsError::win32_exit("ConnectNamedPipe", EXIT_PIPE_COMM))
     }
 }
 
@@ -241,7 +241,7 @@ pub fn read_msg(h: HANDLE) -> Result<RemMsg> {
                 continue;
             }
             ERROR_BROKEN_PIPE => return Err(PsexecRsError::PipeComm("broken pipe".into())),
-            _ => return Err(PsexecRsError::win32("ReadFile")),
+            _ => return Err(PsexecRsError::win32_exit("ReadFile", EXIT_PIPE_COMM)),
         }
     }
 
@@ -255,7 +255,7 @@ pub fn write_msg(h: HANDLE, msg: &RemMsg) -> Result<()> {
         WriteFile(h, data.as_ptr(), data.len() as u32, &mut n, std::ptr::null_mut())
     } == 0
     {
-        return Err(PsexecRsError::win32("WriteFile"));
+        return Err(PsexecRsError::win32_exit("WriteFile", EXIT_PIPE_COMM));
     }
     Ok(())
 }
@@ -268,7 +268,7 @@ pub fn read_raw(h: HANDLE, buf: &mut [u8]) -> Result<usize> {
     if r == 0 {
         return match unsafe { GetLastError() } {
             ERROR_BROKEN_PIPE => Ok(0),
-            _ => Err(PsexecRsError::win32("ReadFile")),
+            _ => Err(PsexecRsError::win32_exit("ReadFile", EXIT_PIPE_COMM)),
         };
     }
     Ok(n as usize)
@@ -280,7 +280,7 @@ pub fn write_raw(h: HANDLE, buf: &[u8]) -> Result<usize> {
         WriteFile(h, buf.as_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut())
     } == 0
     {
-        return Err(PsexecRsError::win32("WriteFile"));
+        return Err(PsexecRsError::win32_exit("WriteFile", EXIT_PIPE_COMM));
     }
     Ok(n as usize)
 }

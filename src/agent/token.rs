@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
 };
 
-use crate::error::{PsexecRsError, Result};
+use crate::error::{PsexecRsError, Result, EXIT_REMOTE_SPAWN};
 use crate::win::Wide;
 
 const SID_MAX: usize = 68;
@@ -52,7 +52,7 @@ impl Drop for Caller {
 fn thread_token() -> Result<HANDLE> {
     let mut token: HANDLE = std::ptr::null_mut();
     if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_ALL_ACCESS, 0, &mut token) } == 0 {
-        return Err(PsexecRsError::win32("OpenThreadToken"));
+        return Err(PsexecRsError::win32_exit("OpenThreadToken", EXIT_REMOTE_SPAWN));
     }
     Ok(token)
 }
@@ -61,7 +61,7 @@ fn sid_of(token: HANDLE) -> Result<[u8; SID_MAX]> {
     let mut needed = 0u32;
     unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed); }
     if needed == 0 {
-        return Err(PsexecRsError::win32("GetTokenInformation(size)"));
+        return Err(PsexecRsError::win32_exit("GetTokenInformation(size)", EXIT_REMOTE_SPAWN));
     }
 
     // 8 バイト境界を保証するため u64 単位で確保する。
@@ -70,7 +70,7 @@ fn sid_of(token: HANDLE) -> Result<[u8; SID_MAX]> {
         GetTokenInformation(token, TokenUser, buf.as_mut_ptr() as *mut c_void, needed, &mut needed)
     } == 0
     {
-        return Err(PsexecRsError::win32("GetTokenInformation"));
+        return Err(PsexecRsError::win32_exit("GetTokenInformation", EXIT_REMOTE_SPAWN));
     }
 
     let user = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
@@ -89,14 +89,14 @@ pub fn account_name(token: HANDLE) -> Result<String> {
     let mut needed = 0u32;
     unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed); }
     if needed == 0 {
-        return Err(PsexecRsError::win32("GetTokenInformation(size)"));
+        return Err(PsexecRsError::win32_exit("GetTokenInformation(size)", EXIT_REMOTE_SPAWN));
     }
     let mut buf = vec![0u64; (needed as usize + 7) / 8];
     if unsafe {
         GetTokenInformation(token, TokenUser, buf.as_mut_ptr() as *mut c_void, needed, &mut needed)
     } == 0
     {
-        return Err(PsexecRsError::win32("GetTokenInformation"));
+        return Err(PsexecRsError::win32_exit("GetTokenInformation", EXIT_REMOTE_SPAWN));
     }
     let user = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
     let mut name = vec![0u16; 256];
@@ -116,7 +116,7 @@ pub fn account_name(token: HANDLE) -> Result<String> {
         )
     } == 0
     {
-        return Err(PsexecRsError::win32("LookupAccountSidW"));
+        return Err(PsexecRsError::win32_exit("LookupAccountSidW", EXIT_REMOTE_SPAWN));
     }
     Ok(String::from_utf16_lossy(&name[..name_len as usize]))
 }
@@ -131,14 +131,14 @@ fn is_admin(token: HANDLE) -> Result<bool> {
         )
     } == 0
     {
-        return Err(PsexecRsError::win32("CreateWellKnownSid"));
+        return Err(PsexecRsError::win32_exit("CreateWellKnownSid", EXIT_REMOTE_SPAWN));
     }
 
     // 偽装トークン（impersonation token）なので CheckTokenMembership が使える。
     let mut member: BOOL = 0;
     if unsafe { CheckTokenMembership(token, admin.as_mut_ptr() as *mut c_void, &mut member) } == 0
     {
-        return Err(PsexecRsError::win32("CheckTokenMembership"));
+        return Err(PsexecRsError::win32_exit("CheckTokenMembership", EXIT_REMOTE_SPAWN));
     }
     Ok(member != 0)
 }
@@ -146,7 +146,7 @@ fn is_admin(token: HANDLE) -> Result<bool> {
 /// 接続元を偽装して Administrators を確認し、複製した primary トークンを返す。
 pub fn verify_admin(pipe: HANDLE) -> Result<Caller> {
     if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
-        return Err(PsexecRsError::win32("ImpersonateNamedPipeClient"));
+        return Err(PsexecRsError::win32_exit("ImpersonateNamedPipeClient", EXIT_REMOTE_SPAWN));
     }
 
     let result = (|| -> Result<Caller> {
@@ -190,7 +190,7 @@ pub fn verify_admin(pipe: HANDLE) -> Result<Caller> {
             return Err(PsexecRsError::Internal("caller is not an administrator".into()));
         }
         if dup == 0 {
-            return Err(PsexecRsError::win32("DuplicateTokenEx"));
+            return Err(PsexecRsError::win32_exit("DuplicateTokenEx", EXIT_REMOTE_SPAWN));
         }
         Ok(Caller { sid, token: primary })
     })();
@@ -202,7 +202,7 @@ pub fn verify_admin(pipe: HANDLE) -> Result<Caller> {
 /// ストリーム接続の主体が制御パイプと同一か。
 pub fn same_caller(expected: &Caller, pipe: HANDLE) -> Result<bool> {
     if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
-        return Err(PsexecRsError::win32("ImpersonateNamedPipeClient"));
+        return Err(PsexecRsError::win32_exit("ImpersonateNamedPipeClient", EXIT_REMOTE_SPAWN));
     }
     let r = (|| -> Result<bool> {
         let t = thread_token()?;
@@ -222,7 +222,7 @@ pub fn enable_privilege(name: windows_sys::core::PCWSTR) -> Result<()> {
             GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token,
         ) == 0
         {
-            return Err(PsexecRsError::win32("OpenProcessToken"));
+            return Err(PsexecRsError::win32_exit("OpenProcessToken", EXIT_REMOTE_SPAWN));
         }
         let mut luid: LUID = std::mem::zeroed();
         let found = LookupPrivilegeValueW(std::ptr::null(), name, &mut luid);
@@ -241,7 +241,7 @@ pub fn enable_privilege(name: windows_sys::core::PCWSTR) -> Result<()> {
         let err = crate::win::last_error();
         CloseHandle(token);
         if found == 0 || set == 0 || err != 0 {
-            return Err(PsexecRsError::win32("AdjustTokenPrivileges"));
+            return Err(PsexecRsError::win32_exit("AdjustTokenPrivileges", EXIT_REMOTE_SPAWN));
         }
         Ok(())
     }
@@ -309,7 +309,7 @@ pub fn system_token_in_session(session_id: u32) -> Result<HANDLE> {
     unsafe {
         let mut me: HANDLE = std::ptr::null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut me) == 0 {
-            return Err(PsexecRsError::win32("OpenProcessToken"));
+            return Err(PsexecRsError::win32_exit("OpenProcessToken", EXIT_REMOTE_SPAWN));
         }
         let mut dup: HANDLE = std::ptr::null_mut();
         let ok = DuplicateTokenEx(
@@ -317,7 +317,7 @@ pub fn system_token_in_session(session_id: u32) -> Result<HANDLE> {
         );
         CloseHandle(me);
         if ok == 0 {
-            return Err(PsexecRsError::win32("DuplicateTokenEx"));
+            return Err(PsexecRsError::win32_exit("DuplicateTokenEx", EXIT_REMOTE_SPAWN));
         }
         if SetTokenInformation(
             dup, TokenSessionId, &session_id as *const u32 as *const c_void, 4,
@@ -339,7 +339,7 @@ pub fn session_user_token(session_id: u32) -> Result<HANDLE> {
     unsafe {
         let mut raw: HANDLE = std::ptr::null_mut();
         if WTSQueryUserToken(session_id, &mut raw) == 0 {
-            return Err(PsexecRsError::win32("WTSQueryUserToken"));
+            return Err(PsexecRsError::win32_exit("WTSQueryUserToken", EXIT_REMOTE_SPAWN));
         }
         let mut primary: HANDLE = std::ptr::null_mut();
         let ok = DuplicateTokenEx(
@@ -348,7 +348,7 @@ pub fn session_user_token(session_id: u32) -> Result<HANDLE> {
         );
         CloseHandle(raw);
         if ok == 0 {
-            return Err(PsexecRsError::win32("DuplicateTokenEx"));
+            return Err(PsexecRsError::win32_exit("DuplicateTokenEx", EXIT_REMOTE_SPAWN));
         }
         Ok(primary)
     }
@@ -358,7 +358,7 @@ pub fn session_user_token(session_id: u32) -> Result<HANDLE> {
 pub fn process_token() -> Result<HANDLE> {
     let mut t: HANDLE = std::ptr::null_mut();
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut t) } == 0 {
-        return Err(PsexecRsError::win32("OpenProcessToken"));
+        return Err(PsexecRsError::win32_exit("OpenProcessToken", EXIT_REMOTE_SPAWN));
     }
     Ok(t)
 }
@@ -377,7 +377,7 @@ pub fn is_elevated(token: HANDLE) -> Result<bool> {
         )
     } == 0
     {
-        return Err(PsexecRsError::win32("GetTokenInformation(TokenElevation)"));
+        return Err(PsexecRsError::win32_exit("GetTokenInformation(TokenElevation)", EXIT_REMOTE_SPAWN));
     }
     Ok(elev.TokenIsElevated != 0)
 }
@@ -405,7 +405,7 @@ pub fn elevation_type(token: HANDLE) -> Result<TOKEN_ELEVATION_TYPE> {
         )
     } == 0
     {
-        return Err(PsexecRsError::win32("GetTokenInformation(TokenElevationType)"));
+        return Err(PsexecRsError::win32_exit("GetTokenInformation(TokenElevationType)", EXIT_REMOTE_SPAWN));
     }
     Ok(v)
 }
@@ -450,7 +450,7 @@ pub fn admin_is_deny_only(token: HANDLE) -> Result<Option<bool>> {
         GetTokenInformation(token, TokenGroups, std::ptr::null_mut(), 0, &mut needed);
     }
     if needed == 0 {
-        return Err(PsexecRsError::win32("GetTokenInformation(TokenGroups)"));
+        return Err(PsexecRsError::win32_exit("GetTokenInformation(TokenGroups)", EXIT_REMOTE_SPAWN));
     }
     // 8 バイト境界を保証するため u64 単位で確保する。
     let mut buf = vec![0u64; (needed as usize + 7) / 8];
@@ -475,7 +475,7 @@ pub fn admin_is_deny_only(token: HANDLE) -> Result<Option<bool>> {
         )
     } == 0
     {
-        return Err(PsexecRsError::win32("CreateWellKnownSid"));
+        return Err(PsexecRsError::win32_exit("CreateWellKnownSid", EXIT_REMOTE_SPAWN));
     }
     let entries = unsafe {
         std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize)
@@ -526,7 +526,7 @@ pub fn linked_token(token: HANDLE) -> Result<Option<HANDLE>> {
     };
     unsafe { CloseHandle(linked.LinkedToken); }
     if ok == 0 {
-        return Err(PsexecRsError::win32("DuplicateTokenEx(linked)"));
+        return Err(PsexecRsError::win32_exit("DuplicateTokenEx(linked)", EXIT_REMOTE_SPAWN));
     }
     Ok(Some(primary))
 }
@@ -555,7 +555,7 @@ pub fn restricted_low_token(base: HANDLE) -> Result<HANDLE> {
         )
     } == 0
     {
-        return Err(PsexecRsError::win32("CreateRestrictedToken"));
+        return Err(PsexecRsError::win32_exit("CreateRestrictedToken", EXIT_REMOTE_SPAWN));
     }
 
     // Low 整合性ラベル SID を作り、TOKEN_MANDATORY_LABEL の直後に置く。
@@ -568,7 +568,7 @@ pub fn restricted_low_token(base: HANDLE) -> Result<HANDLE> {
     } == 0
     {
         unsafe { CloseHandle(restricted); }
-        return Err(PsexecRsError::win32("CreateWellKnownSid(WinLowLabelSid)"));
+        return Err(PsexecRsError::win32_exit("CreateWellKnownSid(WinLowLabelSid)", EXIT_REMOTE_SPAWN));
     }
     let label_size = std::mem::size_of::<TOKEN_MANDATORY_LABEL>();
     // SID を構造体の直後に置く。SID 全体が収まる領域を確保する（`- sizeof(DWORD)` だと
@@ -589,7 +589,7 @@ pub fn restricted_low_token(base: HANDLE) -> Result<HANDLE> {
     } == 0
     {
         unsafe { CloseHandle(restricted); }
-        return Err(PsexecRsError::win32("SetTokenInformation(TokenIntegrityLevel)"));
+        return Err(PsexecRsError::win32_exit("SetTokenInformation(TokenIntegrityLevel)", EXIT_REMOTE_SPAWN));
     }
     Ok(restricted)
 }

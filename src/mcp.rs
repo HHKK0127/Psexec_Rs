@@ -921,6 +921,9 @@ fn run_json(
         }
         Err(e) => {
             crate::log_error!("[!] run error host={} code={} error={}", host, e.code(), e);
+            if let Some(h) = e.hint() {
+                crate::log_error!("[!] run hint host={} hint={}", host, h);
+            }
             json!({
                 "ok": false, "host": host,
                 "error": e.to_string(), "exitCode": e.code()

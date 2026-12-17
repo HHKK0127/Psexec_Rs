@@ -4,7 +4,7 @@
 //! `--debug` は debug の別名、`PSEXEC_RS_TRACE=1` は trace の別名。
 
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -59,9 +59,14 @@ struct Logger {
     level: Level,
     sink: Sink,
     file_path: Option<String>,
-    max_bytes: usize,
+    /// この実行で書いてよい残りバイト数。`None` は無制限（`--log-max-bytes 0`）。
+    limit: Option<usize>,
+    /// この実行で書いたバイト数（上限判定用。既存ファイルのサイズは含めない）。
     written: usize,
+    /// 上限に達して以降の行を捨てたか。
     truncated: bool,
+    /// `[log truncated]` マーカーを書いたか（最大 1 回）。
+    marker_written: bool,
 }
 
 static LOGGER: OnceLock<Mutex<Logger>> = OnceLock::new();
@@ -95,7 +100,9 @@ pub fn init(opts: &LogOptions) {
     let max_bytes = opts.max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
     let mut sink = Sink::Stderr;
     let mut file_path = None;
-    let mut written = 0usize;
+    // 上限は `max_bytes == 0` なら無制限。追記時は open 時点の残り容量
+    // （max - 既存サイズ）で固定し、以降はファイルのメタデータを読み直さない。
+    let mut limit = if max_bytes == 0 { None } else { Some(max_bytes) };
     if let Some(p) = &opts.file {
         let path = resolve_path(p);
         let display = path.to_string_lossy().into_owned();
@@ -111,8 +118,27 @@ pub fn init(opts: &LogOptions) {
         }
         match oo.open(&path) {
             Ok(f) => {
-                if opts.append {
-                    written = f.metadata().map(|m| m.len() as usize).unwrap_or(0);
+                if opts.append && max_bytes > 0 {
+                    let existing = f.metadata().map(|m| m.len() as usize).unwrap_or(0);
+                    let remaining = max_bytes.saturating_sub(existing);
+                    // 既にマーカーで終わっているファイルは「上限で打ち切り済み」とみなし、
+                    // 追記を続けない（マーカーを 2 回書かない）。上限判定の残り容量は
+                    // open 時点の max - existing で固定し、以降メタデータを読み直さない。
+                    if remaining > 0 && existing >= TRUNCATED_MARKER.len() {
+                        if let Ok(mut rf) = std::fs::File::open(&path) {
+                            let mlen = TRUNCATED_MARKER.len() as i64;
+                            let mut tail = [0u8; TRUNCATED_MARKER.len()];
+                            if rf.seek(SeekFrom::End(-mlen)).is_ok()
+                                && rf.read_exact(&mut tail).is_ok()
+                                && tail == TRUNCATED_MARKER.as_bytes()
+                            {
+                                limit = Some(0);
+                            }
+                        }
+                    }
+                    if limit != Some(0) {
+                        limit = Some(remaining);
+                    }
                 }
                 sink = Sink::File(f);
                 file_path = Some(display);
@@ -127,9 +153,10 @@ pub fn init(opts: &LogOptions) {
         level,
         sink,
         file_path,
-        max_bytes,
-        written,
+        limit,
+        written: 0,
         truncated: false,
+        marker_written: false,
     };
     let _ = LOGGER.set(Mutex::new(logger));
 }
@@ -156,21 +183,31 @@ fn emit(line: &str) {
     if g.truncated {
         return;
     }
-    let max = g.max_bytes;
-    let reserve = if max == 0 { 0 } else { TRUNCATED_MARKER.len() };
-    if max > 0 && g.written.saturating_add(line.len()) > max.saturating_sub(reserve) {
-        if max >= reserve {
-            match &mut g.sink {
-                Sink::Stderr => {
-                    let _ = std::io::stderr().write_all(TRUNCATED_MARKER.as_bytes());
-                }
-                Sink::File(f) => {
-                    let _ = f.write_all(TRUNCATED_MARKER.as_bytes());
-                }
-            }
+    if let Some(limit) = g.limit {
+        if limit == 0 {
+            // 残り容量 0（追記先が既に上限以上）: この実行では何も書かない。
+            g.truncated = true;
+            return;
         }
-        g.truncated = true;
-        return;
+        let marker = TRUNCATED_MARKER.as_bytes();
+        let reserve = if limit >= marker.len() { marker.len() } else { 0 };
+        if g.written.saturating_add(line.len()) > limit.saturating_sub(reserve) {
+            // マーカーは上限内に収まるときだけ、1 回だけ書く。
+            if !g.marker_written && g.written.saturating_add(marker.len()) <= limit {
+                match &mut g.sink {
+                    Sink::Stderr => {
+                        let _ = std::io::stderr().write_all(marker);
+                    }
+                    Sink::File(f) => {
+                        let _ = f.write_all(marker);
+                    }
+                }
+                g.written += marker.len();
+                g.marker_written = true;
+            }
+            g.truncated = true;
+            return;
+        }
     }
     let ok = match &mut g.sink {
         Sink::Stderr => std::io::stderr().write_all(line.as_bytes()).is_ok(),

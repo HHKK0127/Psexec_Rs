@@ -161,7 +161,7 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 
 例: `psexec.run({host: "127.0.0.1", command: "cmd", args: ["/c", "echo hi"]})`（`A2`）、終了コード 3 は `exitCode: 3`（`A3`）、stdout/stderr 分離（`A4`）、`timeout_sec` クランプは `C17`。
 
-`opts.timeout_sec` は既定 300 秒、上限 3600、`0` は 300 扱い。**`timeout_sec` は接続・コピー・サービス作成・sweep 待ちの setup を含む壁時計**です。クランプは setup 完了後（`svc-start` の直前）に残り時間を測り直して行い、`min(要求, 残り秒)` を子の `-t` に渡します（`timeoutClamped: true`、`timeoutEffectiveMs` に実効値）。**`-t` は秒単位なので実効秒は残りミリ秒の切り捨て**で、最大 999ms は捨てられます（例: 5 秒予算で setup が 123ms なら残り約 4877ms → 実効 4000ms）。残りが 1 秒未満なら子を起動せず `reason: "deadline"` を返します。`setupMs` は `durationMs` のうち setup が占めた分です。
+`opts.timeout_sec` は既定 300 秒、上限 3600、`0` は 300 扱い。**`timeout_sec` は接続・コピー・サービス作成・sweep 待ちの setup を含む壁時計**です。クランプは setup 完了後（`svc-start` の直前）に残り時間を測り直して行い、`min(要求, 残り秒)` を子の `-t` に渡します（`timeoutClamped: true`、`timeoutEffectiveMs` に実効値）。**`-t` は秒単位なので実効秒は残りミリ秒の切り捨て**で、最大 999ms は捨てられます（例: 5 秒予算で setup が 123ms なら残り約 4877ms → 実効 4000ms）。残りが 1 秒未満なら子を起動せず `reason: "deadline"` を返します。`setupMs` は `durationMs` のうち setup が占めた分です。`timeout_sec` を過ぎた後の後始末（サービス停止・削除・exe 削除の再試行）は上限超過として許容され、**最大 3 秒程度**（並列実行ではホストごとに増え得る。実測: 330 秒予算の 16 並列で 332.2 秒）`durationMs` が予算を上回ることがあります。
 
 既定の `--mcp-time-limit` は 360000 ms（6 分）なので、`timeout_sec` を省略した 1 回の `run`（300 秒）はクランプされません（`A2b`: `timeoutClamped: false`、`timeoutEffectiveMs: 300000`）。
 
@@ -382,12 +382,15 @@ MCP 経由で見える終了コードです。`exit_code`（`psexec_run`）／`e
 
 | 値 | 意味 |
 |---|---|
+| `-6` | サービスの登録・起動失敗（`StartServiceW` 失敗を含む） |
 | `-9` | リモートでの起動失敗 |
 | `-10` | 子プロセス自身の `-t` 超過（`timeout_sec` を `-t` として渡した結果） |
 | `-11` | Ctrl-C による中断 |
 | `-12` | 認証失敗（資格情報が違う / サービスログオン失敗） |
 | `-13` | 非昇格（CLI が接続前に検出。MCP からは `psexec_run` / `execute` の入口で `isError` になる） |
 | `-14` | MCP 側の `timeout_sec`（wall-clock）による打ち切り。クランプ由来の `-10` もここへ寄せる |
+
+`StartServiceW` 失敗の error は `StartServiceW: <msg> (service=<name> exe=<remote path>)` で、`exitCode: -6`・`ok: false` になります。1053（`ERROR_SERVICE_REQUEST_TIMEOUT`）では exe の有無で「転送ファイルが見つかりません（AV 隔離の可能性）」／「起動直後に終了しました（依存 DLL 不在などの可能性）」のヒントを error レベルで `[!] run hint host=... hint=...` に出します（`0xC0000135` などは SCM からは 1053 としか見えないためヒントで補う）。ログには `[!] run error host=... code=-6 error=...` も error レベルで出ます。
 
 `-14` は `-10` と**別の値**です。`-10` は「子自身のタイムアウト（`-t`）で落ちた」、`-14` は「MCP/スクリプトの締切で打ち切った」を意味します。同じ値にすると、呼び出し側が「子が自分でタイムアウトした」のか「呼び出し側が打ち切った」のかを区別できなくなります（`C17` で `-14` と `timeoutClamped: true` を確認）。
 
@@ -401,6 +404,7 @@ MCP 経由で見える終了コードです。`exit_code`（`psexec_run`）／`e
 - **タイムアウトは上限 3600 秒**: `psexec_run` の未指定は 300 秒。3600 を超える指定は 3600 にクランプし、stderr に警告を出します。
 - **`timeout_sec` / `-t` の実用下限は 3 秒程度**: サービス起動だけで 700ms 前後かかるため、コールド時の 3 秒未満は子の出力前に時間切れになりやすい。
 - **`timeout_sec` の構造上の下限は 2 秒（1 秒は必ず `deadline`）**: 子へ渡す `-t` の実効秒は残りミリ秒の切り捨てで、最大 999ms を捨てる。`timeout_sec: 1` は setup 後に残り 1 秒を割り、子を起動せず `{code: "timeout", reason: "deadline"}` で返る。
+- **`timeout_sec` の超過は後始末コストとして許容**: タイムアウト後のサービス停止・削除・exe 削除の再試行で `durationMs` が予算を最大 3 秒程度上回ることがある。並列実行ではホストごとに後始末が重なるため増え得る。
 - **`-i` への入力は不可**（子の stdin が `null` のため）。
 - **`-x` の目視確認は不可**: 画面表示の確認はクライアント側からはできません。
 - **`psexec.hosts` はドメイン参加環境と DC 到達が必須**: ワークグループでは `code: "args"`、DC 不達では `code: "win32"` になります。
@@ -417,7 +421,7 @@ powershell -File tests\mcp.ps1 -NoExec
 
 - `-NoExec` は **SMB を実行するケースを skip** します: `psexec_run exit_code=0`、`A2`〜`A7`、`A2e`、`A11`〜`A14`、`A16`〜`A19`、`A21`〜`A24`、`C17`、`C17b`、`C17c`、`C18`、および非昇格の `psexec_run` メッセージ。
 - 非管理者で実行した場合も SMB ケースは skip され（失敗にはなりません）、`execute` は非昇格のため skip されます。CI は `-NoExec` で実行します。
-- 実測: フル **pass 90** / `-NoExec` **pass 52**（`ALL OK`）。`tests/diag.ps1` は別途 **pass 15**、`tests/log.ps1` は **pass 17**。
+- 実測: フル **pass 91** / `-NoExec` **pass 52**（`ALL OK`）。`tests/diag.ps1` は別途 **pass 15**、`tests/log.ps1` は **pass 23**、`tests/sweep.ps1` は **pass 10**。
 - 各 stdout 行は `ConvertFrom-Json` を通します。非 JSON は即 FAIL（stdout 汚染の検出。`A8b` は `console.log` + 例外時の生応答行が JSON であることを確認）。
 
 ### ケース ID 対応表
@@ -472,4 +476,4 @@ powershell -File tests\mcp.ps1 -NoExec
 | `C21` | 巨大な `return` → `resultTruncated: true`、U+FFFD なし |
 | `C22` | スタック超過後もプロセス生存 |
 
-`tests/mcp.ps1` の `=== MCP execute limits ===`（別サーバ、`--mcp-js-time-limit 500` と小さい上限）は `timeout` / `stack` / `oom` / `too_large` / ログ切り詰め / `resultTruncated` / エラー後の復帰を確認します。`=== MCP protocol ===` は initialize / tools/list / ping 相当の通知無視 / unknown method / parse error / `psexec_run` / `psexec.hosts` / allow-host ガードを確認します。
+`tests/mcp.ps1` の `=== MCP execute limits ===`（別サーバ、`--mcp-js-time-limit 500` と小さい上限）は `timeout` / `stack` / `oom` / `too_large` / ログ切り詰め / `resultTruncated` / エラー後の復帰を確認します。`=== MCP protocol ===` は initialize / tools/list / ping 相当の通知無視 / unknown method / parse error / `psexec_run` / `psexec.hosts` / allow-host ガードを確認します。`=== MCP StartServiceW failure/hint ===`（管理者・非 `-NoExec`）は 1053 注入で `exitCode: -6`、`ok: false`、error レベルの `run error` / `run hint` を確認します。

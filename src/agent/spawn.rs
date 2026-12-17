@@ -15,7 +15,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::agent::job::Job;
-use crate::error::{PsexecRsError, Result};
+use crate::error::{PsexecRsError, Result, EXIT_REMOTE_SPAWN};
 use crate::win::Wide;
 
 pub struct Spawned {
@@ -179,7 +179,7 @@ pub fn wait(process: HANDLE, timeout_ms: u32) -> Result<bool> {
     match unsafe { WaitForSingleObject(process, timeout_ms) } {
         WAIT_OBJECT_0 => Ok(true),
         WAIT_TIMEOUT => Ok(false),
-        _ => Err(PsexecRsError::win32("WaitForSingleObject")),
+        _ => Err(PsexecRsError::win32_exit("WaitForSingleObject", EXIT_REMOTE_SPAWN)),
     }
 }
 
