@@ -9,10 +9,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Threading::{
     CreateProcessAsUserW, CreateProcessW, ResumeThread, SetPriorityClass, SetProcessAffinityMask,
     SetProcessInformation, TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE,
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, IDLE_PRIORITY_CLASS,
-    MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW, PROCESS_INFORMATION,
-    PROCESS_MODE_BACKGROUND_BEGIN, ProcessMemoryPriority, STARTF_USESTDHANDLES, STARTUPINFOW,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
+    IDLE_PRIORITY_CLASS, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW, PROCESS_INFORMATION,
+    PROCESS_MODE_BACKGROUND_BEGIN, ProcessMemoryPriority, STARTF_USESHOWWINDOW,
+    STARTF_USESTDHANDLES, STARTUPINFOW,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::agent::job::Job;
 use crate::error::{PsexecRsError, Result, EXIT_REMOTE_SPAWN};
@@ -38,6 +40,11 @@ pub struct SpawnArgs<'a> {
     pub affinity_mask: usize,
     pub no_profile: bool,
     pub interactive: bool,
+    /// `-i`: 可視の新しいコンソールで起動する（既定は非表示の `CREATE_NO_WINDOW`）。
+    ///
+    /// `-l` はコンソールセッションへ適応するとき `interactive` を真にするが、それは
+    /// デスクトップ指定のためで、窓は出さない。窓を出すのは利用者が `-i` を付けたときだけ。
+    pub visible_console: bool,
     /// `-x`: Winlogon デスクトップ（`winsta0\winlogon`）に出す。
     pub show_on_winlogon: bool,
     /// `-l`: 制限トークン。デスクトップを明示しないと初期化に失敗する。
@@ -46,6 +53,16 @@ pub struct SpawnArgs<'a> {
     /// CreateEnvironmentBlock のブロック（-i 用）。通常は null。
     pub env: *mut c_void,
     pub job: Option<&'a Job>,
+}
+
+/// 子プロセスのコンソール生成フラグ（`CREATE_SUSPENDED` を含む）。
+///
+/// `-i`（可視コンソール）だけが `CREATE_NEW_CONSOLE`。それ以外は `CREATE_NO_WINDOW`
+/// で、窓は出さないがコンソール自体は作る（`GetConsoleWindow` / `title` / `mode` は動く）。
+/// 両者は排他で、併用すると `CREATE_NEW_CONSOLE` が勝って窓が出る。
+fn process_creation_flags(visible_console: bool) -> u32 {
+    let console = if visible_console { CREATE_NEW_CONSOLE } else { CREATE_NO_WINDOW };
+    console | CREATE_SUSPENDED
 }
 
 pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
@@ -76,8 +93,14 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
     if a.interactive || a.show_on_winlogon || a.limited {
         si.lpDesktop = desktop.pwstr();
     }
+    if a.visible_console {
+        // `-i` は窓を出す。`wShowWindow` は `STARTF_USESHOWWINDOW` を dwFlags に
+        // 立てないと効かない。
+        si.dwFlags |= STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_SHOWNORMAL as u16;
+    }
 
-    let mut flags = CREATE_NEW_CONSOLE | CREATE_SUSPENDED;
+    let mut flags = process_creation_flags(a.visible_console);
     // Unicode の環境ブロックを渡すときは必ずこのフラグを付ける（-e で
     // no_profile=true でも、-i などで env が非 null なら必要）。
     if !a.no_profile || !a.env.is_null() {
@@ -265,5 +288,41 @@ fn set_io_priority_very_low(process: HANDLE) {
         // ProcessIoPriority = 33、IO_PRIORITY_VERY_LOW = 0
         let prio: u32 = 0;
         let _ = f(process, 33, &prio as *const u32 as *const c_void, 4);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_is_no_window_not_new_console() {
+        let f = process_creation_flags(false);
+        assert_ne!(f & CREATE_NO_WINDOW, 0, "既定は CREATE_NO_WINDOW");
+        assert_eq!(f & CREATE_NEW_CONSOLE, 0, "既定で CREATE_NEW_CONSOLE を立てない");
+    }
+
+    #[test]
+    fn interactive_uses_new_console_not_no_window() {
+        let f = process_creation_flags(true);
+        assert_ne!(f & CREATE_NEW_CONSOLE, 0, "-i は CREATE_NEW_CONSOLE");
+        assert_eq!(f & CREATE_NO_WINDOW, 0, "-i で CREATE_NO_WINDOW を立てない");
+    }
+
+    #[test]
+    fn console_flags_are_exclusive_and_suspended_always_set() {
+        for visible in [false, true] {
+            let f = process_creation_flags(visible);
+            assert_eq!(
+                f & CREATE_SUSPENDED,
+                CREATE_SUSPENDED,
+                "CREATE_SUSPENDED は常に立つ (visible_console={})",
+                visible
+            );
+            let both = (f & CREATE_NEW_CONSOLE != 0) && (f & CREATE_NO_WINDOW != 0);
+            assert!(!both, "CREATE_NEW_CONSOLE と CREATE_NO_WINDOW は排他");
+            let neither = (f & CREATE_NEW_CONSOLE == 0) && (f & CREATE_NO_WINDOW == 0);
+            assert!(!neither, "どちらか一方は必ず立つ");
+        }
     }
 }

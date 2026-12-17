@@ -267,6 +267,24 @@ if ($r.rc -eq -6 -and $missingHintLine -and -not $r.err.Contains($hintStart)) {
     Ok '1053 hint (exe missing): AV isolation hint at error level'
 } else { Bad "1053 missing: rc=$($r.rc) err=[$($r.err)]" }
 
+# 12. Hidden console (CREATE_NO_WINDOW) keeps console-dependent commands working.
+# The child still has a console (just no window), so title/mode/chcp must not fail.
+# With DETACHED_PROCESS (no console) these would break, so this pins the flag choice.
+$r = Run-Cli 'console-title' @('--log-level', 'error', '\\127.0.0.1', '-t', '30', 'cmd', '/c', 'title T')
+if ($r.rc -eq 0 -and $r.err -notmatch '\[!\]') {
+    Ok 'hidden console: cmd /c title T ok (rc=0, no error)'
+} else { Bad "console title: rc=$($r.rc) err=[$($r.err)]" }
+
+$r = Run-Cli 'console-mode' @('--log-level', 'error', '\\127.0.0.1', '-t', '30', 'cmd', '/c', 'mode')
+if ($r.rc -eq 0 -and $r.out.Trim().Length -gt 0) {
+    Ok 'hidden console: cmd /c mode returns output'
+} else { Bad "console mode: rc=$($r.rc) out=[$($r.out)]" }
+
+$r = Run-Cli 'console-chcp' @('--log-level', 'error', '\\127.0.0.1', '-t', '30', 'cmd', '/c', 'chcp')
+if ($r.rc -eq 0 -and $r.out -match '\d{3,}') {
+    Ok 'hidden console: chcp returns a code page'
+} else { Bad "console chcp: rc=$($r.rc) out=[$($r.out)]" }
+
 Write-Host '----'
 if ($fail -gt 0) { Write-Host "FAILURES: $fail (pass $pass)" -ForegroundColor Red; exit 1 }
 Write-Host "ALL OK (pass $pass)" -ForegroundColor Green

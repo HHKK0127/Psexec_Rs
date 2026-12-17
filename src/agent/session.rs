@@ -391,6 +391,9 @@ impl Session {
             affinity_mask: self.settings.affinity_mask,
             no_profile: self.settings.no_profile,
             interactive,
+            // 窓を出すのは利用者が `-i` を付けたときだけ。`-l` がコンソールセッションへ
+            // 適応した場合（上の `interactive = true`）は非表示のままにする。
+            visible_console: self.settings.interactive,
             show_on_winlogon: self.settings.show_on_winlogon,
             limited: self.settings.run_limited,
             token,

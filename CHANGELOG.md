@@ -24,11 +24,18 @@
   セッション・トークン・起動系は `-9`、`CopyFileW` / `NetShareGetInfo` は自己コピー `-4` と
   アプリ転送 `-8` に分離、`WSAStartup` は `-5`。監査結果は `docs/TROUBLESHOOTING.md` に記載
 - テスト追加: MCP `psexec.run` の 1053 → `exitCode: -6` と error レベルの `run error` / `run hint` ログ
+- 既定（`-i` なし）の子プロセスを `CREATE_NO_WINDOW`（非表示のコンソール）で起動し、子のコンソール窓が
+  前面を奪わないようにした。窓を出すのは `-i` を付けたときだけで、そのときは `CREATE_NEW_CONSOLE` +
+  `STARTF_USESHOWWINDOW` / `SW_SHOWNORMAL` を使う。`-l` がコンソールセッションへ寄せる場合も非表示
+  （`-x` は `-i` 併用時のみ表示）。フラグ決定は純関数にして単体テスト 3 件で固定し、`title` / `mode` /
+  `chcp` の回帰テスト 3 件を `tests/log.ps1` に追加
 
 ### ドキュメント
 
 - `timeout_sec` の超過（最大 3 秒程度、並列では増加）を後始末コストとして許容することを明記
 - `--log-append` + 上限の停止挙動と、sweep による孤児 exe 回収を明記
+- `-i` は子のコンソール窓を出し、既定は非表示（`CREATE_NO_WINDOW`）であることを明記
+  （`docs/TROUBLESHOOTING.md` に「実行時にコンソールの窓が出る／出ない」を追加）
 
 ## [0.4.10] - 2026-12-16
 
