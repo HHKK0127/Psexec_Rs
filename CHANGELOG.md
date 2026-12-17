@@ -2,6 +2,22 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [0.4.12] - 2026-12-17
+
+### 修正
+
+- `tests/mcp.ps1` の A24（既定/`-e` が呼び出し元プロファイルを使う）を文脈依存にした。
+  呼び出し元が `nt authority\system` のときは `systemprofile` を期待する。これで
+  スケジュールタスク（SYSTEM）から回しても 91 pass になる（ユーザー文脈も 91 pass）
+
+### ドキュメント
+
+- `docs/TEST_ENV.md` にテスト専用の環境変数（`PSEXEC_RS_TEST_START_FAIL` /
+  `PSEXEC_RS_TEST_AV_REMOVE_EXE` / `PSEXEC_RS_TEST_GUARD_DELETE_FAIL`）を明記した。
+  本番では未設定で無効、値を入れると起動失敗や exe 削除を注入できる
+- `docs/TROUBLESHOOTING.md` の `-l` 節に、Low 整合性では ICMP の raw ソケットが使えず
+  `ping` が失敗することを追記（疎通確認は `Test-NetConnection` か `-s`）
+
 ## [0.4.11] - 2026-12-16
 
 ### 修正

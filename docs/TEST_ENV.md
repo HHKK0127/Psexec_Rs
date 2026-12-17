@@ -96,6 +96,19 @@ $pid = Get-Content C:\Temp\psreq\worker.pid
 Stop-Process -Id $pid -Force
 ```
 
+## テスト専用の環境変数（フック）
+
+**テスト専用です。本番では未設定なので無効**（既定の挙動は変わりません）。値を入れると失敗経路を注入できます。設定したプロセス（とその子）にだけ効きます。
+
+| 変数 | 値 | 効果 |
+|---|---|---|
+| `PSEXEC_RS_TEST_START_FAIL` | Win32 エラーコード（例 `1053`, `1060`） | `StartServiceW` の失敗を注入する（`tests/log.ps1` の `-6` と 1053 ヒントの確認用） |
+| `PSEXEC_RS_TEST_AV_REMOVE_EXE` | 設定されていれば有効（慣例は `1`） | コピー後に転送 exe を削除し、AV 隔離を模擬する（1053 の「転送ファイルが見つかりません」ヒントの確認用） |
+| `PSEXEC_RS_TEST_GUARD_DELETE_FAIL` | 失敗させる回数（例 `1`, `4`） | Guard の exe 削除をその回数だけ失敗させる（再試行と warn の確認用。プロセスにつき 1 回だけ読む） |
+
+- 実装: `src/scm.rs`（`START_FAIL`）、`src/client.rs`（`AV_REMOVE_EXE` / `GUARD_DELETE_FAIL`）
+- 使い方は `tests/log.ps1` の `Run-Cli -Env` を参照
+
 ## 注意
 
 - ワーカーは昇格した常駐プロセス。不要になったら停止する

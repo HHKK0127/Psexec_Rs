@@ -494,11 +494,20 @@ if ($NoExec -or -not $isAdmin) {
     $d = Run-Env 'def' @()
     $n = Run-Env 'np' @('-e')
     $s = Run-Env 'sys' @('-s')
-    $userOk = ($d.rc -eq 0 -and $d.text -match [regex]::Escape($env:USERPROFILE) -and $d.text -notmatch 'systemprofile')
-    $npOk = ($n.rc -eq 0 -and $n.text -match [regex]::Escape($env:USERPROFILE) -and $n.text -notmatch 'systemprofile')
+    # 既定/-e は「呼び出し元のプロファイル」を使う。呼び出し元が SYSTEM（テストを
+    # スケジュールタスク等から回した場合）なら期待値も systemprofile になる。
+    $callerIsSystem = ((whoami) -match '(?i)nt authority\\system')
+    if ($callerIsSystem) {
+        $userOk = ($d.rc -eq 0 -and $d.text -match 'systemprofile')
+        $npOk = ($n.rc -eq 0 -and $n.text -match 'systemprofile')
+    } else {
+        $userOk = ($d.rc -eq 0 -and $d.text -match [regex]::Escape($env:USERPROFILE) -and $d.text -notmatch 'systemprofile')
+        $npOk = ($n.rc -eq 0 -and $n.text -match [regex]::Escape($env:USERPROFILE) -and $n.text -notmatch 'systemprofile')
+    }
     $sysOk = ($s.rc -eq 0 -and $s.text -match 'systemprofile')
-    if ($userOk -and $npOk -and $sysOk) { Ok 'A24 default/-e env use caller profile, -s systemprofile' }
-    else { Bad "A24 env: def=[$($d.text.Trim())] -e=[$($n.text.Trim())] -s=[$($s.text.Trim())]" }
+    $ctx = if ($callerIsSystem) { 'SYSTEM' } else { 'user' }
+    if ($userOk -and $npOk -and $sysOk) { Ok "A24 default/-e env use caller profile ($ctx), -s systemprofile" }
+    else { Bad "A24 env ($ctx): def=[$($d.text.Trim())] -e=[$($n.text.Trim())] -s=[$($s.text.Trim())]" }
 }
 # A6: disallowed host mixed into runAll (separate server with --allow-host 127.0.0.1)
 Stop-Mcp $script:Proc
