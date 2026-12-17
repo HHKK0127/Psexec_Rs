@@ -64,6 +64,248 @@
   追記（`0.4.12`）
 - `docs/MCP.md` / `README.md` の `--color` 説明を更新（`0.4.8`）
 
+## 0.4.x（参考・タグ未公開）
+
+`0.4.x` はタグを公開していない（公開は `1.0.0` のみ）。開発中の記録として残す。
+
+### [0.4.12] - 2026-12-17
+
+#### 修正
+
+- `tests/mcp.ps1` の A24（既定/`-e` が呼び出し元プロファイルを使う）を文脈依存にした。
+  呼び出し元が `nt authority\system` のときは `systemprofile` を期待する。これで
+  スケジュールタスク（SYSTEM）から回しても 91 pass になる（ユーザー文脈も 91 pass）
+
+#### ドキュメント
+
+- `docs/TEST_ENV.md` にテスト専用の環境変数（`PSEXEC_RS_TEST_START_FAIL` /
+  `PSEXEC_RS_TEST_AV_REMOVE_EXE` / `PSEXEC_RS_TEST_GUARD_DELETE_FAIL`）を明記した。
+  本番では未設定で無効、値を入れると起動失敗や exe 削除を注入できる
+- `docs/TROUBLESHOOTING.md` の `-l` 節に、Low 整合性では ICMP の raw ソケットが使えず
+  `ping` が失敗することを追記（疎通確認は `Test-NetConnection` か `-s`）
+
+### [0.4.11] - 2026-12-16
+
+#### 修正
+
+- `--log-append` + `--log-max-bytes`: open 時点の残り容量 `max - 既存サイズ` で予算を固定し、
+  残りが 0 以下ならその実行では何も書かない。`[log truncated]` は上限内に収まるときだけ最大 1 回書き、
+  既にマーカーで終わるファイルには追記しない（20 回追記しても上限内・マーカー 1 回を `tests/log.ps1` で確認）
+- Guard の exe 削除失敗を 100 / 300 / 700ms で 3 回再試行し、全滅時のみ warn を出す
+  （既に存在しない `FILE_NOT_FOUND` / `PATH_NOT_FOUND` は警告なし）。`tests/log.ps1` で
+  1 回失敗→再試行成功と 4 回失敗→warn・終了コード 0 を確認
+- sweep が `known.txt` の孤児 exe（同名サービスなし・リモート作成時刻が 60 秒以上前＝転送から 60 秒超）を
+  削除し、known 行も同じ経路で落とす（削除失敗・60 秒未満は exe と行の両方を残し、半端な掃除をしない）。
+  `tests/sweep.ps1` に削除・60 秒未満保持・削除失敗時保持の 3 ケースを追加
+- `StartServiceW` を含む SCM の登録・起動失敗を `-6`（`EXIT_SERVICE_START`）に統一し、
+  エラーに `service=<name> exe=<remote path>` を付ける
+  （`[!] host: StartServiceW: <msg> (service=... exe=...)`）。1053 では exe の有無で
+  「転送ファイルが見つかりません（AV 隔離の可能性）」／「起動直後に終了しました（依存 DLL 不在などの可能性）」
+  のヒントを error レベルで別行に出す（CLI・並列・MCP 共通。MCP は `[!] run hint host=... hint=...`）
+- Win32 エラー経路の終了コードを表に合わせて分類: パイプ系は `-7`、エージェントのジョブ・
+  セッション・トークン・起動系は `-9`、`CopyFileW` / `NetShareGetInfo` は自己コピー `-4` と
+  アプリ転送 `-8` に分離、`WSAStartup` は `-5`。監査結果は `docs/TROUBLESHOOTING.md` に記載
+- テスト追加: MCP `psexec.run` の 1053 → `exitCode: -6` と error レベルの `run error` / `run hint` ログ
+- 既定（`-i` なし）の子プロセスを `CREATE_NO_WINDOW`（非表示のコンソール）で起動し、子のコンソール窓が
+  前面を奪わないようにした。窓を出すのは `-i` を付けたときだけで、そのときは `CREATE_NEW_CONSOLE` +
+  `STARTF_USESHOWWINDOW` / `SW_SHOWNORMAL` を使う。`-l` がコンソールセッションへ寄せる場合も非表示
+  （`-x` は `-i` 併用時のみ表示）。フラグ決定は純関数にして単体テスト 3 件で固定し、`title` / `mode` /
+  `chcp` の回帰テスト 3 件を `tests/log.ps1` に追加
+
+#### ドキュメント
+
+- `timeout_sec` の超過（最大 3 秒程度、並列では増加）を後始末コストとして許容することを明記
+- `--log-append` + 上限の停止挙動と、sweep による孤児 exe 回収を明記
+- `-i` は子のコンソール窓を出し、既定は非表示（`CREATE_NO_WINDOW`）であることを明記
+  （`docs/TROUBLESHOOTING.md` に「実行時にコンソールの窓が出る／出ない」を追加）
+
+### [0.4.10] - 2026-12-16
+
+#### 修正
+
+- MCP `psexec.run` / `runAll` の `timeout_sec` クランプを、setup 完了後（`svc-start` 直前）に
+  残時間を測り直して行うようにした。`timeout_sec` は setup を含む壁時計で、残りが 1 秒
+  未満なら子を起動せず `{code:"timeout", reason:"deadline"}` を返し、Guard がサービス/exe を後始末する
+- 結果に `setupMs`（接続・コピー・サービス作成・sweep 待ちの setup 所要）を追加
+- ログの `[i] run end` に `mapped=` と `clamped=` を追加（例: `exit=-10 mapped=-14 clamped=1`）。
+  MCP は mapped をクランプ後の値、CLI 単体は `mapped=exit clamped=0`
+- MCP `execute` の info ログ `[i] exec start` / `[i] exec end code=... ms=...` を追加
+- テスト: `C17b`（`timeout_sec:5` の壁時計）、`C17c`（setup で予算切れ・孤児なし）、
+  `tests/log.ps1` に MCP の `exec`/`run end` ログ確認を追加
+
+### [0.4.9] - 2026-12-16
+
+#### 追加
+
+- ログレベル `--log-level=error|warn|info|debug|trace`（既定 `warn`）と `--debug`（`debug` の別名）。
+  `PSEXEC_RS_TRACE=1` は `trace` の別名として維持
+- `--log-file <path>` / `--log-append` / `--log-max-bytes`（既定 8 MiB）。未指定は stderr のみ、
+  指定時は実行ごとに切り詰め（`--log-append` で追記）。上限超過は `[log truncated]` を書いて以降を捨てる。
+  相対パスは `%LOCALAPPDATA%\psexec_rs\` に置く
+- MCP `execute` の結果（成功・失敗）に `--log-file` 指定時の `logFile` を追加
+
+#### 変更
+
+- 既存の `[!]` / `[info]` / `[trace]` 出力をレベル判定経由に統一。`[trace]` の書式は不変
+- error: 失敗確定、warn: 警告、info: 実行開始/終了と `-d` 投入、debug: コマンドライン・転送先・
+  サービス名・sweep 候補/削除数・トークン/セッション・文字コード判定、trace: stage 計測
+- `-p` の値はログに出さない。子の stdout はログに含めない。コマンドラインには子引数の秘密が入り得る
+
+### [0.4.8] - 2026-12-16
+
+#### 変更
+
+- `--color=auto` は未指定の既定値と同じ経路に落ち、`NO_COLOR` / `CLICOLOR_FORCE` / `FORCE_COLOR` /
+  `CLICOLOR` / TTY の判定を通す（`always` / `never` / `--no-color` だけが環境変数を上書きする）。
+  優先順位の単体テストを追加
+- CI に `tests/diag.ps1` のステップを追加（`mcp.ps1 -NoExec` の後）
+- `docs/MCP.md` / `README.md` の `--color` 説明を更新
+
+### [0.4.7] - 2026-12-16
+
+#### 修正
+
+- `NO_COLOR` は**非空**のときだけ有効にした（`NO_COLOR=""` は未設定扱いで、空文字により色が消えていたのを修正）
+- `FORCE_COLOR` を `CLICOLOR_FORCE` の別名として追加（非空かつ `0` 以外）。色の優先順位を
+  明示フラグ > `NO_COLOR`（非空）> `CLICOLOR_FORCE` / `FORCE_COLOR` > `CLICOLOR=0` > TTY に固定し、
+  単体テストと `tests/diag.ps1` で確認
+- `docs/TEST_ENV.md` の winget 記述を修正: 実行にはそのユーザーの AppX 登録が必要。登録済みなら
+  直接実行できる。登録の無いプロファイルでは `Access denied`（`-ExecutionPolicy Bypass` を付けても同じ）。
+  確認は `-s` で行う
+
+### [0.4.6] - 2026-12-16
+
+#### 追加
+
+- `psexec_rs mcp` の stderr 診断描画: `--render-errors=auto|always|never`（既定 `auto`、TTY のときだけ）、
+  `--color=auto|always|never` / `--no-color`、`--ascii`、`--width N`（既定は stderr の端末幅、無ければ 120、最小 40）、
+  `--context-lines N`（既定 1）。JSON 応答を書いてから枠を描き、空行で区切る
+- エラー JSON に `codeFrame`（ASCII ガター、フェンス 3/5 個、ANSI 無し、120 表示幅以内）。
+  `execute` の `ansi: true` のときだけ `codeFrameAnsi`（annotate-snippets styled）を追加
+- 依存: `anstream` / `anstyle` / `anstyle-query` / `annotate-snippets` / `unicode-width` / `terminal_size`
+- `tests/diag.ps1` と `tests/mcp.ps1` の B16〜B18 を追加
+
+#### 修正
+
+- 全角文字を含む行のキャレット位置を表示幅（unicode-width）で計算するようにした。
+  QuickJS の column（UTF-8 バイト位置）を文字位置へ直す。`sourceLine` / `caret` / `message` に ANSI は入れない
+
+### [0.4.5] - 2026-12-16
+
+#### 修正
+
+- 既定実行の子プロセスに呼び出し元ユーザーの環境ブロックを渡すようにした。プロファイル未ロード
+  （ネットワークログオン）の場合は `LoadUserProfileW` でロードしてから `CreateEnvironmentBlock` する。
+  `USERPROFILE` / `LOCALAPPDATA` が `systemprofile` にならず、winget などのユーザー別ツールが動く。
+  `-e`（プロファイル非ロード）は従来どおり SERVICE 環境を継承する
+- `spawn`: 環境ブロックが非 null のときは `-e` でも `CREATE_UNICODE_ENVIRONMENT` を付ける
+- `-e` は `CreateEnvironmentBlock` だけ行い `LoadUserProfile` はしない（プロファイルを読み込まずに
+  呼び出し元の `USERPROFILE` を環境に載せる。既定と `-s` は変更なし）
+- `scripts/win/winget.ps1` を追加（`Get-AppxPackage -AllUsers Microsoft.DesktopAppInstaller` の
+  `InstallLocation` を解決し、`winget.exe` に `@Args` を渡す。SYSTEM でも machine スコープは動く）
+- `tests/mcp.ps1` に `A24`（既定／`-e`＝呼び出し元プロファイル、`-s`＝`systemprofile`）を追加
+
+### [0.4.4] - 2026-12-16
+
+#### 変更
+
+- sweep の候補を「既定プレフィックス `psexec_rs_` で始まる名前」「`known.txt` に載っている名前」
+  「`-r` 指定名」に限定し、候補以外に `QueryServiceConfigW`（バイナリパス確認）を呼ばないようにした。
+  K25280 の `sweep_ms` は約 2.1〜2.5 秒から 14〜21ms に短縮
+- 既知リストを `\\host\ADMIN$\Temp\psexecrs\known.txt`（リモートの `C:\Windows\Temp\psexecrs\known.txt`）に置く。
+  サービス作成成功後に 1 行追記し、削除した名前・現存しない名前・ファイル更新時刻から 24 時間を超えた行を
+  整理する（UTC の絶対時刻で比較）。書けない環境では既知リストなし（プレフィックスのみ）で動く
+- sweep の join を `svc-start` の直前に移し、`svc-create` も並行実行と重ねた。
+  trace の `sweep_ms` は sweep スレッド自身の実行時間を表す
+- 仕様: 外国名のサービスでも `known.txt` に無ければ掃除しない（名前は既定プレフィックス一致か既知リスト経由のみ）
+- `tests/sweep.ps1` を追加（孤児の掃除・`-r` 名の既知リスト経由・known.txt 不在・24 時間超・外国名の非削除）
+
+### [0.4.3] - 2026-12-16
+
+#### 修正
+
+- `raw` の `maxBody` 切り詰めを payload 開始位置からの相対で 4 の倍数に整列した。
+  オブジェクトの `return` でも、正規表現で抜いた `stdoutBase64` / `stderrBase64` の長さが
+  4 の倍数になり、base64 として復号できる（`A22`）
+
+#### 変更
+
+- sweep（古い転送ファイルと孤児サービスの掃除）を `connect` 後にスレッドで開始し、
+  `copy` / `scm` と並行させるようにした。`svc-create` の直前に join する。
+  trace に `stage=orphans-start` / `stage=orphans-join`（`sweep_ms` 付き）を出し、
+  失敗時は `failed` を付けて続行する（`A23`）
+
+### [0.4.2] - 2026-12-15
+
+#### 追加
+
+- MCP `psexec.run` / `psexec.runAll` の `opts.encoding`（`"auto"` 既定 / `"utf8"` / `"cp932"` / `"raw"`）。
+  CLI の `--encoding` と同じ経路に渡す。不正値・文字列以外は `TypeError`（`code: "type"`）で許可値を列挙する
+- `encoding: "raw"` では `stdout` / `stderr` を `null` にし、`stdoutBase64` / `stderrBase64` に
+  生バイトの標準 base64 を返す。検出しないので `encodingRecovered` は出さない
+- `--mcp-max-response` は base64 後（シリアライズ後）の長さで判定する。`raw` で上限を超えた結果は
+  `stdoutBase64` / `stderrBase64` をマーカーの base64 に置換し、`stdoutTruncated` / `stderrTruncated` を立てる
+
+#### 修正
+
+- `raw` 使用時の `--mcp-max-body` 切り詰めを 4 の倍数境界に丸める（base64 文字列そのものの `return` は復号可能な 4 の倍数文字）
+- `raw` の応答上限超過で `stdoutTruncated` / `stderrTruncated` が立つことをテストで固定（`A2e`）
+- `raw` + 子のタイムアウトは部分出力を `stdoutBase64` に残し、`execute` の `timeout` / `oom` でも途中の `results[]` をエラー JSON に含める
+- `psexec.hosts({encoding})` は黙って無視せず `TypeError`（`code: "type"`）で拒否する
+
+#### その他
+
+- CI ワークフローに `timeout-minutes: 20` を指定
+
+### [0.4.1] - 2026-12-15
+
+**破壊的変更を含む。** 0.4.0 の公開直後だったため、JSON のキー名を同一系列で修正した。
+`v0.4.0` のタグと資産はそのまま残すが、キー名は 0.4.1 以降を使うこと。
+
+#### 変更（破壊的）
+
+- JSON のキーを camelCase に統一: `source_line` → `sourceLine`、`enum_error` → `enumError`
+  （`exitCode` / `timeoutClamped` / `timeoutEffectiveMs` / `logsTruncated` / `logsDropped` / `resultTruncated` は 0.4.0 から変更なし）
+- JS の時間予算と全体予算を分離: `--mcp-js-time-limit`（既定 30000 ms。ホスト呼び出しの前後で張り直す）と
+  `--mcp-time-limit`（既定 360000 ms。`timeout_sec` のクランプと `remaining` 判定に使う）。
+  `psexec.limits` は `jsTimeMs` / `totalTimeMs` を返し、`timeMs` は削除した
+
+#### 追加
+
+- `--mcp-max-response`（既定 4 MiB）。`results[]` の累積が上限を超えたら、その結果の `stdout` / `stderr` を
+  `[... truncated: response budget]` に置換し、`stdoutTruncated` / `stderrTruncated` を立てる（JSON は壊さない）。
+  1 ストリーム 4 MiB を超えた場合も同じフラグを付ける
+
+#### 修正
+
+- 既定のまま `while(true){}` を踏むと 6 分待たされていたのを、JS 予算の 30 秒で打ち切るようにした
+
+### [0.4.0] - 2026-12-15
+
+MCP に Code Mode（`execute` ツール）を追加した機能版。リモート実行を JavaScript から同期呼び出しできる。
+
+#### 追加
+
+- **MCP Code Mode**: 単一の `execute` ツール。スクリプトから見えるのは `psexec.run` / `psexec.runAll` / `psexec.hosts` / `psexec.limits` と `console.*` だけ（同期のみ。FS・ネットワーク・タイマーは不可）。`psexec.run` は子プロセスを二重に起動せず `run_host` を直接呼ぶ
+- **実行制限**（`--mcp-*`）: 時間（既定 6 分）・メモリ 64 MiB・スタック 2 MiB・ログ 1000 件 / 1 件 4096 B / 合計 256 KiB・戻り値 1 MiB・スクリプト 256 KiB。`execute.timeout_sec`（1〜3600 秒）が優先
+- **例外の構造化**: `code` の閉集合（`syntax` / `error` / `throw` / `timeout` / `oom` / `stack` / `too_large`）。1 始まりの行・列、`source_line`、`caret`、自前スタック（10 フレーム・8 KiB）、ホストパス除去、非 Error の throw、エラー時もログ保持
+- **`psexec.hosts`**: DC からのドメイン列挙。戻り値は `{hosts,total,truncated,partial,enum_error}`。正規化・重複排除・ソート、`limit`、`timeoutSec`。列挙は許可リストで絞らない
+- **`psexec.runAll`**: 入力順、`parallel` は 16 クランプ、許可外はその要素だけ `{ok:false}`、1 ホスト 1 回の sweep
+- **`-14`（`EXIT_MCP_TIMEOUT`）**: MCP の wall-clock 打ち切り。クランプ由来の `-10` も `-14` に読み替える
+- `tests/mcp.ps1` に execute 受け入れ A1〜C22（フル 58 チェック、`-NoExec` 42）
+
+#### 変更
+
+- **JSON の面を camelCase に統一**: `exitCode` / `timeoutClamped` / `timeoutEffectiveMs` / `logsTruncated` / `logsDropped` / `resultTruncated`
+- **締切の共有**: `Deadline` をホスト呼び出しにも共有し、`timeout_sec` / `timeoutSec` を残り時間へクランプ。既定の `--mcp-time-limit` は 360000 ms（6 分）にし、`timeout_sec` 省略時の `run`（300 秒）がクランプされないようにした
+- **`-l` の `TokenElevationType` 対応**: `Full` はリンクトークン（フィルタ済み）へ差し替え、`Limited` / `Default` はそのまま使う。Administrators が deny-only にならなければ警告 1 行
+- **ホスト名の匿名化方針**: 検証に使ったホスト名（`K[0-9]{5}`）は資産タグとして残し、DC・ユーザー・ドメイン・氏名・IP は匿名化する（`docs/ROADMAP.md`）
+
+#### 修正
+
+- `-l` でログオン画面のまま（`WTSQueryUserToken` が 1008）のときに `-9` になっていたのを、セッション 0 の制限トークンで続行するよう修正
+- `-l` の `Default` 枝で誤って `[info] ... フィルタ済みトークン` を出していたのを修正
+
 ## [0.3.5] - 2026-12-13
 
 読み取り専用コードレビューの所見を反映した安定化の版。機能追加はなし。
