@@ -38,27 +38,6 @@ pub fn main(args: &[String]) -> i32 {
         }
     };
     crate::log::init(&log_opts);
-    // stdin は読み取りスレッドだけが触る。行はキューへ、EOF はフラグへ。
-    // メインループが実行中でも切断を検出できるようにするため。
-    let (tx, rx) = mpsc::channel::<String>();
-    let eof = Arc::new(AtomicBool::new(false));
-    {
-        let eof = Arc::clone(&eof);
-        std::thread::spawn(move || {
-            let stdin = std::io::stdin();
-            for line in stdin.lock().lines() {
-                match line {
-                    Ok(l) => {
-                        if tx.send(l).is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-            eof.store(true, Ordering::SeqCst);
-        });
-    }
 
     let limits = match parse_limits(args) {
         Ok(l) => l,
@@ -85,9 +64,52 @@ pub fn main(args: &[String]) -> i32 {
         stderr_tty,
         render.color_enabled,
     ));
+    let elevated = crate::win::is_admin();
+    let allow = parse_allow_hosts(args);
+
+    // `--eval`: stdin はスクリプト専用。JSON-RPC ループには入らない（docs/MCP.md 参照）。
+    match parse_eval(args) {
+        Ok(Some(spec)) => {
+            let ctx = Ctx {
+                allow,
+                elevated,
+                eof: Arc::new(AtomicBool::new(false)),
+                limits,
+                render,
+            };
+            return run_eval(&spec, &ctx);
+        }
+        Ok(None) => {}
+        Err(e) => {
+            teprintln!("[mcp] {}", e);
+            return crate::error::EXIT_ARGS;
+        }
+    }
+
+    // stdin は読み取りスレッドだけが触る。行はキューへ、EOF はフラグへ。
+    // メインループが実行中でも切断を検出できるようにするため。
+    let (tx, rx) = mpsc::channel::<String>();
+    let eof = Arc::new(AtomicBool::new(false));
+    {
+        let eof = Arc::clone(&eof);
+        std::thread::spawn(move || {
+            let stdin = std::io::stdin();
+            for line in stdin.lock().lines() {
+                match line {
+                    Ok(l) => {
+                        if tx.send(l).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            eof.store(true, Ordering::SeqCst);
+        });
+    }
     let ctx = Ctx {
-        allow: parse_allow_hosts(args),
-        elevated: crate::win::is_admin(),
+        allow,
+        elevated,
         eof,
         limits,
         render,
@@ -344,6 +366,31 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> (Value, Option<String>) {
         limits.total_time_ms = sec.clamp(1, 3600) * 1000;
     }
 
+    let (body, frame, is_err) = run_script(script, &limits, ctx, ansi, "script");
+    if is_err {
+        return (
+            ok(
+                id,
+                json!({"content": [{"type": "text", "text": body.to_string()}], "isError": true}),
+            ),
+            frame,
+        );
+    }
+    let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
+    (
+        ok(id, json!({"content": [{"type": "text", "text": text}]})),
+        frame,
+    )
+}
+
+/// スクリプトを実行し、(結果本文, stderr 枠, is_error) を返す。`execute` と `--eval` で共有。
+fn run_script(
+    script: &str,
+    limits: &crate::jsengine::Limits,
+    ctx: &Ctx,
+    ansi: bool,
+    path: &str,
+) -> (Value, Option<String>, bool) {
     let api = std::sync::Arc::new(McpApi {
         allow: ctx.allow.clone(),
         results: std::sync::Mutex::new(Vec::new()),
@@ -352,7 +399,7 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> (Value, Option<String>) {
     });
     let start = std::time::Instant::now();
     crate::log_info!("[i] exec start");
-    match crate::jsengine::run(script, &limits, api.clone()) {
+    match crate::jsengine::run(script, limits, api.clone()) {
         Ok(o) => {
             // ロックは push/clone の短い区間だけ。JS スレッドが panic してポイズンしても
             // 中身は読めるので `into_inner` で受ける（結果を落とさない）。
@@ -379,12 +426,8 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> (Value, Option<String>) {
                     obj.insert("logFile".to_string(), Value::String(p));
                 }
             }
-            let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
             crate::log_info!("[i] exec end code=ok ms={}", start.elapsed().as_millis());
-            (
-                ok(id, json!({"content": [{"type": "text", "text": text}]})),
-                None,
-            )
+            (body, None, false)
         }
         Err(e) => {
             // 失敗は構造化 JSON（`code` / `name` / `message` / `line` / `column` /
@@ -422,21 +465,98 @@ fn tool_execute(id: Value, args: &Value, ctx: &Ctx) -> (Value, Option<String>) {
             crate::log_error!("[!] exec_err code={} line={:?}", e.code, e.line);
             crate::log_info!("[i] exec end code={} ms={}", e.code, start.elapsed().as_millis());
             let stderr_frame = if ctx.render.render_errors {
-                Some(crate::diag::render_cli_frame(script, &e, &ctx.render))
+                Some(crate::diag::render_cli_frame(script, &e, &ctx.render, path))
             } else {
                 None
             };
-            (
-                ok(
-                    id,
-                    json!({
-                        "content": [{"type": "text", "text": body.to_string()}],
-                        "isError": true
-                    }),
-                ),
-                stderr_frame,
-            )
+            (body, stderr_frame, true)
         }
+    }
+}
+
+/// `--eval <file>` / `--eval=<file>` を読む。無ければ `None`。値の省略はエラー。
+fn parse_eval(args: &[String]) -> Result<Option<String>, String> {
+    for (i, a) in args.iter().enumerate() {
+        if let Some(v) = a.strip_prefix("--eval=") {
+            if v.is_empty() {
+                return Err("--eval requires a value".to_string());
+            }
+            return Ok(Some(v.to_string()));
+        }
+        if a == "--eval" {
+            let v = args
+                .get(i + 1)
+                .ok_or_else(|| "--eval requires a value".to_string())?;
+            if v.is_empty() {
+                return Err("--eval requires a value".to_string());
+            }
+            return Ok(Some(v.clone()));
+        }
+    }
+    Ok(None)
+}
+
+/// `--eval` の実行。結果 JSON を stdout（常に UTF-8）、枠を stderr に出し、終了コードを返す。
+fn run_eval(spec: &str, ctx: &Ctx) -> i32 {
+    let (script, file_field) = match read_script(spec, ctx.limits.max_code) {
+        Ok(v) => v,
+        Err((code, msg)) => {
+            print_json(&json!({"error": {"code": code, "message": msg}}));
+            return crate::error::EXIT_ARGS;
+        }
+    };
+    let frame_path = if spec == "-" { "stdin" } else { spec };
+    let (mut body, frame, is_err) = run_script(&script, &ctx.limits, ctx, false, frame_path);
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("file".to_string(), file_field);
+    }
+    print_json(&body);
+    if let Some(f) = frame {
+        let text = format!("\n{}\n\n", f.trim_end_matches('\n'));
+        crate::terminal::err_str(&text);
+    }
+    if is_err {
+        exit_code_for(&body)
+    } else {
+        0
+    }
+}
+
+/// 結果 JSON を stdout に書く。常に UTF-8（`--console-encoding` の対象外）。
+fn print_json(body: &Value) {
+    let text = serde_json::to_string_pretty(body).unwrap_or_else(|_| body.to_string());
+    let _ = writeln!(std::io::stdout(), "{}", text);
+}
+
+/// スクリプトを読む。`-` は stdin。`max_code` 超のファイルは**読む前に**弾く。
+fn read_script(spec: &str, max_code: usize) -> Result<(String, Value), (&'static str, String)> {
+    if spec == "-" {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
+            .map_err(|e| ("error", format!("stdin: {}", e)))?;
+        return Ok((s, Value::Null));
+    }
+    let md = std::fs::metadata(spec).map_err(|e| ("error", format!("{}: {}", spec, e)))?;
+    if md.len() as usize > max_code {
+        return Err((
+            "too_large",
+            format!(
+                "script is too large: {} bytes (limit {})",
+                md.len(),
+                max_code
+            ),
+        ));
+    }
+    let s = std::fs::read_to_string(spec).map_err(|e| ("error", format!("{}: {}", spec, e)))?;
+    Ok((s, Value::String(spec.to_string())))
+}
+
+/// JS エラーの `code` を終了コードに写す（`execute` の分類に合わせる）。
+fn exit_code_for(body: &Value) -> i32 {
+    match body.get("code").and_then(|v| v.as_str()).unwrap_or("") {
+        "timeout" => crate::error::EXIT_MCP_TIMEOUT,
+        "too_large" => crate::error::EXIT_ARGS,
+        _ => crate::error::EXIT_INTERNAL,
     }
 }
 

@@ -374,7 +374,7 @@ pub fn code_frame_ansi(err: &JsError) -> Option<String> {
 
 /// CLI（`psexec_rs mcp` の stderr）に出す枠。タイトル行は出さず、`message` は
 /// 別行に素で出す。前後の空行は呼び出し側で付ける。
-pub fn render_cli_frame(script: &str, err: &JsError, cfg: &RenderConfig) -> String {
+pub fn render_cli_frame(script: &str, err: &JsError, cfg: &RenderConfig, path: &str) -> String {
     let msg = crate::terminal::current().linkify(&clip_display(&err.message, cfg.width));
     let mut out = String::new();
     out.push_str(&msg);
@@ -409,7 +409,7 @@ pub fn render_cli_frame(script: &str, err: &JsError, cfg: &RenderConfig) -> Stri
     let span = start_b..end_b.max(start_b + 0);
 
     let snippet = Snippet::source(&source)
-        .path("script")
+        .path(path)
         .line_start(start)
         .fold(false)
         .annotation(AnnotationKind::Primary.span(span));
@@ -421,8 +421,43 @@ pub fn render_cli_frame(script: &str, err: &JsError, cfg: &RenderConfig) -> Stri
     };
     renderer = renderer.term_width(cfg.width).decor_style(cfg.decor);
     let frame = renderer.render(&[group]);
-    out.push_str(frame.trim_end_matches('\n'));
+    out.push_str(&link_header_path(frame.trim_end_matches('\n'), path));
     out
+}
+
+/// 枠のヘッダ行（`--> <path>:<line>:<col>`）のパスだけを OSC 8 にする。
+/// `--hyperlink` 無効・`script`・`file://` にできないパス・CP932 で表せないパスはそのまま。
+fn link_header_path(frame: &str, path: &str) -> String {
+    if path.is_empty() || path == "script" || !crate::terminal::current().hyperlink {
+        return frame.to_string();
+    }
+    // 絶対パスだけリンクにする（`stdin` などは対象外）。
+    let is_abs = path.starts_with('/') || (path.len() >= 2 && path.as_bytes()[1] == b':');
+    if !is_abs {
+        return frame.to_string();
+    }
+    if !crate::terminal::label_representable(path) {
+        return frame.to_string();
+    }
+    let Some(url) = crate::terminal::file_url(path) else {
+        return frame.to_string();
+    };
+    let linked = format!("\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\", url, path);
+    // ヘッダは「path:行:列」の形。`path:` の直後の 1 箇所だけ置換する
+    // （デコレーションが ASCII/Unicode のどちらでも効く）。
+    let mut search = 0;
+    while let Some(rel) = frame[search..].find(path) {
+        let abs = search + rel;
+        if frame[abs + path.len()..].starts_with(':') {
+            let mut out = String::with_capacity(frame.len() + linked.len());
+            out.push_str(&frame[..abs]);
+            out.push_str(&linked);
+            out.push_str(&frame[abs + path.len()..]);
+            return out;
+        }
+        search = abs + path.len();
+    }
+    frame.to_string()
 }
 
 /// ステータスや終了コードを変えず、stderr が TTY かだけを返す。
@@ -611,6 +646,7 @@ mod tests {
             caret: Some("           ^".into()),
             value: None,
             logs: vec![],
+            log_levels: vec![],
             logs_truncated: false,
             logs_dropped: 0,
         };
@@ -624,7 +660,7 @@ mod tests {
             false,
             None,
         );
-        let out = render_cli_frame(script, &err, &cfg);
+        let out = render_cli_frame(script, &err, &cfg, "script");
         let lines: Vec<&str> = out.lines().collect();
         // message, header, gutter, code, caret
         let code_line = lines.iter().find(|l| l.contains("let 日本 = ;")).unwrap();
@@ -650,6 +686,7 @@ mod tests {
             caret: Some("        ^".into()),
             value: None,
             logs: vec![],
+            log_levels: vec![],
             logs_truncated: false,
             logs_dropped: 0,
         };
@@ -663,7 +700,7 @@ mod tests {
             false,
             None,
         );
-        let out = render_cli_frame(script, &err, &cfg);
+        let out = render_cli_frame(script, &err, &cfg, "script");
         assert!(!out.contains('\x1b'));
         assert!(out.starts_with("unexpected token\n"));
         for line in out.lines() {

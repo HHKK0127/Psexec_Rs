@@ -211,6 +211,8 @@ pub struct Outcome {
     pub value: Value,
     /// `console.*` の出力。
     pub logs: Vec<String>,
+    /// 各ログのレベル（0=log, 1=warn, 2=error）。`logs` と同じ長さ。
+    pub log_levels: Vec<u8>,
     /// ログを切った（1 件の切り詰め、または件数/合計超過で捨てた）なら true。
     pub logs_truncated: bool,
     /// 件数/合計超過で捨てたログの件数。
@@ -239,6 +241,8 @@ pub struct JsError {
     pub value: Option<Value>,
     /// 例外時も保持するログ。
     pub logs: Vec<String>,
+    /// 各ログのレベル（0=log, 1=warn, 2=error）。`logs` と同じ長さ。
+    pub log_levels: Vec<u8>,
     pub logs_truncated: bool,
     pub logs_dropped: usize,
 }
@@ -256,6 +260,7 @@ impl JsError {
             caret: None,
             value: None,
             logs: Vec::new(),
+            log_levels: Vec::new(),
             logs_truncated: false,
             logs_dropped: 0,
         }
@@ -386,13 +391,15 @@ impl std::error::Error for JsError {}
 #[derive(Default)]
 struct LogBuf {
     logs: Vec<String>,
+    /// 各ログのレベル（0=log, 1=warn, 2=error）。`logs` と同じ長さ。
+    levels: Vec<u8>,
     dropped: usize,
     truncated: bool,
     total_bytes: usize,
 }
 
 impl LogBuf {
-    fn push(&mut self, mut s: String, limits: &Limits) {
+    fn push(&mut self, level: u8, mut s: String, limits: &Limits) {
         if self.logs.len() >= limits.max_logs {
             self.dropped += 1;
             return;
@@ -412,6 +419,7 @@ impl LogBuf {
         }
         self.total_bytes += s.len();
         self.logs.push(s);
+        self.levels.push(level);
     }
 }
 
@@ -485,20 +493,27 @@ fn run_inner(script: &str, limits: &Limits, api: Arc<dyn PsexecApi>) -> Result<O
     // 応答前に必ず外す（次の実行に持ち越さない）。
     rt.set_interrupt_handler(None);
 
-    let (logs, truncated, dropped) = {
+    let (logs, levels, truncated, dropped) = {
         let b = logs.borrow();
-        (b.logs.clone(), b.truncated || b.dropped > 0, b.dropped)
+        (
+            b.logs.clone(),
+            b.levels.clone(),
+            b.truncated || b.dropped > 0,
+            b.dropped,
+        )
     };
     // 成功・失敗どちらでも logs を返す（失敗時に捨てない）。
     match result {
         Ok(mut outcome) => {
             outcome.logs = logs;
+            outcome.log_levels = levels;
             outcome.logs_truncated = truncated;
             outcome.logs_dropped = dropped;
             Ok(outcome)
         }
         Err(mut e) => {
             e.logs = logs;
+            e.log_levels = levels;
             e.logs_truncated = truncated;
             e.logs_dropped = dropped;
             Err(e)
@@ -533,6 +548,7 @@ fn run_script<'js>(
     Ok(Outcome {
         value,
         logs: Vec::new(),
+        log_levels: Vec::new(),
         logs_truncated: false,
         logs_dropped: 0,
         result_truncated,
@@ -615,7 +631,8 @@ fn install_console<'js>(
     limits: &Limits,
 ) -> Result<(), JsError> {
     let console = rquickjs::Object::new(ctx.clone()).map_err(js_err)?;
-    for name in ["log", "warn", "error"] {
+    for (level, name) in ["log", "warn", "error"].iter().enumerate() {
+        let level = level as u8;
         let logs = logs.clone();
         let limits = *limits;
         // 注意: クロージャに JS の値（Function 等）を持たせると、それが JS 側に保持されて
@@ -638,11 +655,11 @@ fn install_console<'js>(
                             .unwrap_or_else(|_| "[unserializable]".into())
                     })
                     .collect();
-                logs.borrow_mut().push(parts.join(" "), &limits);
+                logs.borrow_mut().push(level, parts.join(" "), &limits);
             },
         )
         .map_err(js_err)?;
-        console.set(name, f).map_err(js_err)?;
+        console.set(*name, f).map_err(js_err)?;
     }
     ctx.globals().set("console", console).map_err(js_err)?;
     Ok(())

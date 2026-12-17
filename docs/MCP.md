@@ -239,6 +239,21 @@ maxLogsTotal / maxBody / maxCode / maxResponse
 
 引数を `String()` で文字列化して空白で連結し、`logs` に溜めます。子プロセスの stdout とは混ざりません（`A8`: `console.log("log-line-xyz")` は `logs[0]` に入り、`return` は別）。上限を超えた分は切る／捨てます（`C20`）。
 
+## `--eval`（CLI 評価器）
+
+MCP クライアント無しでスクリプトを 1 回だけ実行します。
+
+```
+psexec_rs mcp --eval <file>   ファイルを実行
+psexec_rs mcp --eval -        stdin から
+```
+
+- **`--eval` のとき stdin はスクリプト専用です。** JSON-RPC のループには入りません（`--eval -` は stdin を全部読んでから実行）。`--eval` の値の省略はエラー（終了コード `-2`）
+- 結果は `execute` と同じ形の JSON を stdout に出します（**常に UTF-8**。`--console-encoding` の対象外）。`file` に実行したパス（`--eval -` は `null`）が入ります
+- エラー枠は stderr に出て、`--render-errors` / `--color` / `--ascii` / `--width` / `--context-lines` / `--hyperlink` が効きます。`--hyperlink` が有効なら枠のパスを `file://` のリンクにします（`--console-encoding` で表せないパスはリンクしません）
+- 制限（`--mcp-js-time-limit` / `--mcp-time-limit` / メモリ / スタック / `--mcp-max-code`）と `--allow-host` は `execute` と同じです。`--mcp-max-code` 超のファイルは**読む前に** `too_large` で拒否します
+- 終了コード: 成功 `0` / 時間切れ `-14` / 引数・`too_large` `-2` / その他の JS エラー `-1`
+
 ## 結果
 
 ### `execute` の成功時

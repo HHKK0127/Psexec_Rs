@@ -119,6 +119,59 @@ impl Terminal {
     }
 }
 
+/// ローカルパスを `file://` URL にする（`--eval` の枠のパス欄用）。
+/// 除外は unreserved（`A-Za-z0-9-._~`）と `/` `:` のみで、それ以外は `%XX`。
+/// Windows の `\` は `/` に直し、先頭を `file:///C:/...` の形にする。
+pub fn file_url(path: &str) -> Option<String> {
+    if path.is_empty() {
+        return None;
+    }
+    let p = path.replace('\\', "/");
+    let p = p.trim_start_matches('/');
+    let mut out = String::from("file:///");
+    for ch in p.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '~' | '/' | ':') {
+            out.push(ch);
+        } else {
+            let mut buf = [0u8; 4];
+            for b in ch.encode_utf8(&mut buf).as_bytes() {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// `console_enc` でラベルを表示できるか（CP932 で表現できない文字があれば false）。
+pub fn label_representable(s: &str) -> bool {
+    match current().console_enc {
+        ConsoleEnc::Cp932 => !cp932_unmappable(s),
+        ConsoleEnc::Utf8 | ConsoleEnc::Raw => true,
+    }
+}
+
+/// CP932 に変換できない文字を含むか。
+fn cp932_unmappable(s: &str) -> bool {
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    if wide.is_empty() {
+        return false;
+    }
+    let mut used: i32 = 0;
+    let n = unsafe {
+        WideCharToMultiByte(
+            932,
+            WC_NO_BEST_FIT_CHARS,
+            wide.as_ptr(),
+            wide.len() as i32,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            &mut used,
+        )
+    };
+    n <= 0 || used != 0
+}
+
 /// 符号化の解決。`auto` はコンソールなら `GetConsoleOutputCP`（65001→utf8 / 932→cp932 /
 /// それ以外→raw）、リダイレクト（非 TTY）なら utf8。
 fn resolve_console_enc(mode: ConsoleEncMode, is_tty: bool) -> ConsoleEnc {
@@ -506,5 +559,18 @@ mod tests {
     fn cp932_roundtrip_basic() {
         let b = encode_cp932("テスト");
         assert_eq!(b, vec![0x83, 0x65, 0x83, 0x58, 0x83, 0x67]);
+    }
+
+    #[test]
+    fn file_url_percent_encodes() {
+        assert_eq!(
+            file_url("C:\\Temp\\a b.js").as_deref(),
+            Some("file:///C:/Temp/a%20b.js")
+        );
+        assert_eq!(
+            file_url("C:\\Temp\\x#y.js").as_deref(),
+            Some("file:///C:/Temp/x%23y.js")
+        );
+        assert_eq!(file_url("").as_deref(), None);
     }
 }
