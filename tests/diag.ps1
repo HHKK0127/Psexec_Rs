@@ -158,6 +158,62 @@ $rUtf = Run-Diag 'console-utf8' @('--render-errors=always', '--color=never', '--
 if ($rUtf.jsonOk -and $rUtf.stderr -match ([regex]::Escape($jp))) { Ok 'console-encoding=utf8 emits UTF-8 bytes' }
 else { Bad "utf8 output: [$($rUtf.stderr)]" }
 
+# 9. --eval (#060): JSON on stdout (UTF-8), frame + file:// link on stderr, stdin script
+$evalDir = Join-Path $env:TEMP 'psexec_rs_eval'
+New-Item -ItemType Directory -Force -Path $evalDir | Out-Null
+$okFile = Join-Path $evalDir 'ok.js'
+$badFile = Join-Path $evalDir 'bad.js'
+[IO.File]::WriteAllText($okFile, "console.log('hi'); console.warn('w'); console.error('e'); 1 + 2", $script:Utf8NoBom)
+[IO.File]::WriteAllText($badFile, "let a = ;", $script:Utf8NoBom)
+
+function Run-Eval {
+    param([string[]]$ArgList, [string]$Stdin = $null)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = 'mcp ' + ($ArgList -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    foreach ($k in @('NO_COLOR','CLICOLOR','CLICOLOR_FORCE','FORCE_COLOR','NO_HYPERLINK','FORCE_HYPERLINK')) {
+        $psi.EnvironmentVariables.Remove($k)
+    }
+    $p = [System.Diagnostics.Process]::Start($psi)
+    if ($null -ne $Stdin) {
+        $b = $script:Utf8NoBom.GetBytes($Stdin)
+        $p.StandardInput.BaseStream.Write($b, 0, $b.Length)
+        $p.StandardInput.BaseStream.Flush()
+    }
+    $p.StandardInput.Close()
+    $o = $p.StandardOutput.ReadToEnd()
+    $e = $p.StandardError.ReadToEnd()
+    $p.WaitForExit()
+    return @{ out = $o; err = $e; rc = $p.ExitCode }
+}
+function Get-Field($obj, $name) { return $obj.PSObject.Properties[$name].Value }
+
+$rE = Run-Eval @('--eval', $okFile)
+$jE = $null; try { $jE = $rE.out | ConvertFrom-Json } catch {}
+if ($rE.rc -eq 0 -and (Get-Field $jE 'return') -eq 3 -and (Get-Field $jE 'file') -eq $okFile) {
+    Ok '--eval file: JSON with file and return'
+} else { Bad "--eval ok rc=$($rE.rc) out=[$($rE.out)]" }
+
+$rB = Run-Eval @('--eval', $badFile, '--render-errors=always', '--color=never', '--hyperlink=always')
+if ($rB.rc -eq -1 -and $rB.err -match 'file:///' -and $rB.err -match 'bad\.js') {
+    Ok '--eval error: frame links file:// path'
+} else { Bad "--eval bad rc=$($rB.rc) err=[$($rB.err)]" }
+
+$rS = Run-Eval @('--eval', '-') '1+1'
+$jS = $null; try { $jS = $rS.out | ConvertFrom-Json } catch {}
+if ($rS.rc -eq 0 -and (Get-Field $jS 'return') -eq 2 -and $null -eq (Get-Field $jS 'file')) {
+    Ok '--eval -: stdin script, file=null'
+} else { Bad "--eval stdin rc=$($rS.rc) out=[$($rS.out)]" }
+
+$rM = Run-Eval @('--eval')
+if ($rM.rc -eq -2) { Ok '--eval without value: exit -2' } else { Bad "--eval missing rc=$($rM.rc)" }
+
 Write-Host '----'
 if ($fail -gt 0) {
     Write-Host "FAILURES: $fail (pass $pass)" -ForegroundColor Red
