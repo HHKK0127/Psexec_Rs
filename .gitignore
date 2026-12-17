@@ -7,3 +7,4 @@ build_output.txt
 PsExec64.exe
 .claude/worktrees/
 docs/PHASE_*.md
+docs/todo.md

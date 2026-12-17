@@ -11,6 +11,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: No raw println! in src (local output must go through terminal)
+        shell: bash
+        run: |
+          hits=$(git grep -nE '\b(e?print(ln)?)!' -- src/ | grep -v 'macro_rules' || true)
+          if [ -n "$hits" ]; then
+            echo "$hits"
+            echo "raw println!/print! left in src/: use tprintln!/teprintln! (UTF-8 JSON on stdout is exempt)"
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.93.1

@@ -16,7 +16,9 @@ fn main() {
         exit(psexec_rs::cred::main(&args[1..]));
     }
     if args.first().map(|a| a.as_str()) == Some("mcp") {
-        exit(psexec_rs::mcp::main(&args[1..]));
+        let code = psexec_rs::mcp::main(&args[1..]);
+        psexec_rs::terminal::restore();
+        exit(code);
     }
 
     if args.len() == 1 && args[0] == "--version" {
@@ -52,15 +54,16 @@ fn main() {
         cli.console_encoding,
         matches!(cli.encoding, psexec_rs::encoding::EncMode::Raw),
         psexec_rs::diag::stderr_is_tty(),
+        false, // CLI のローカル出力に色は無い（-h と log だけ）
     ));
 
     if cli.show_help {
         print_help();
-        exit(0);
+        exit_restored(0);
     }
     if cli.show_usage {
         print_usage();
-        exit(EXIT_ARGS);
+        exit_restored(EXIT_ARGS);
     }
     psexec_rs::log::init(&cli.log);
 
@@ -71,10 +74,16 @@ fn main() {
     let needs_admin = remote || cli.use_system_account || cli.interactive;
     if needs_admin && !cli.dry_run && !psexec_rs::win::is_admin() {
         psexec_rs::log_error!("[!] {}", psexec_rs::error::ELEVATION_MSG);
-        exit(psexec_rs::error::EXIT_NOT_ELEVATED);
+        exit_restored(psexec_rs::error::EXIT_NOT_ELEVATED);
     }
     let code = if remote { run_remote(cli) } else { run_local(cli) };
-    exit(code);
+    exit_restored(code);
+}
+
+/// VT を元に戻してから終了する（`terminal::init` 後の終了経路）。
+fn exit_restored(code: i32) -> ! {
+    psexec_rs::terminal::restore();
+    exit(code)
 }
 
 /// ローカル実行。コンピュータ名を省略した場合の既定。

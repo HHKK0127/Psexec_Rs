@@ -77,13 +77,14 @@ pub fn main(args: &[String]) -> i32 {
     let stderr_tty = crate::diag::stderr_is_tty();
     let stderr_width = terminal_size::terminal_size_of(std::io::stderr())
         .map(|(w, _)| w.0 as usize);
+    let render = crate::diag::RenderConfig::resolve(&render_opts, stderr_tty, stderr_width);
     crate::terminal::init(crate::terminal::Terminal::resolve(
         render_opts.hyperlink,
         render_opts.console_enc,
         false,
         stderr_tty,
+        render.color_enabled,
     ));
-    let render = crate::diag::RenderConfig::resolve(&render_opts, stderr_tty, stderr_width);
     let ctx = Ctx {
         allow: parse_allow_hosts(args),
         elevated: crate::win::is_admin(),
@@ -103,6 +104,8 @@ pub fn main(args: &[String]) -> i32 {
         }
         if let Some((resp, frame)) = handle(&line, &ctx) {
             // 応答を先に書く。stderr が詰まってもクライアントを待たせない。
+            // JSON-RPC の応答は常に UTF-8 で書く。`--console-encoding` の対象外にして、
+            // UTF-8 前提のクライアントを壊さない（符号化経路に通さない）。
             let _ = writeln!(out, "{}", resp);
             let _ = out.flush();
             if let Some(f) = frame {

@@ -84,11 +84,19 @@ pub enum ConsoleEnc {
 #[derive(Debug, Clone, Copy)]
 pub struct Terminal {
     pub hyperlink: bool,
+    /// 色が有効か（VT を有効化するかの判定に使う）。
+    pub color_enabled: bool,
     pub console_enc: ConsoleEnc,
 }
 
 impl Terminal {
-    pub fn resolve(mode: HyperlinkMode, enc: ConsoleEncMode, child_enc_is_raw: bool, is_tty: bool) -> Self {
+    pub fn resolve(
+        mode: HyperlinkMode,
+        enc: ConsoleEncMode,
+        child_enc_is_raw: bool,
+        is_tty: bool,
+        color_enabled: bool,
+    ) -> Self {
         // `--encoding raw` は復号していないバイトの再出力なので、`--console-encoding` を無視する。
         let console_enc = if child_enc_is_raw {
             ConsoleEnc::Raw
@@ -97,6 +105,7 @@ impl Terminal {
         };
         Self {
             hyperlink: resolve_hyperlink(mode, is_tty),
+            color_enabled,
             console_enc,
         }
     }
@@ -247,22 +256,35 @@ static WARNED_CP932: AtomicBool = AtomicBool::new(false);
 /// 起動時に 1 回だけ設定する。未設定なら既定（utf8・リンクなし）を使う。
 pub fn init(t: Terminal) {
     let _ = TERMINAL.set(t);
-    enable_vt();
+    // 色かリンクのどちらかが有効なら VT を有効化する（OSC 8 も VT シーケンス）。
+    if t.color_enabled || t.hyperlink {
+        enable_vt();
+    }
 }
 
 pub fn current() -> Terminal {
     *TERMINAL.get_or_init(|| Terminal {
         hyperlink: false,
+        color_enabled: false,
         console_enc: ConsoleEnc::Utf8,
     })
 }
 
-/// Windows のコンソールで ANSI を解釈させる（anstream 経由でない書き出しのため）。
+/// 有効化したコンソールモード（handle, 元のモード）。終了時に戻す。
+static VT_STATE: OnceLock<std::sync::Mutex<Vec<(isize, u32)>>> = OnceLock::new();
+
+/// Windows のコンソールで ANSI/OSC を解釈させる（anstream 経由でない書き出しのため）。
+/// 元のモードを保存し、`restore()` で戻す。
 fn enable_vt() {
     use windows_sys::Win32::System::Console::{
         GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
         STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
     };
+    let state = VT_STATE.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
+    if !g.is_empty() {
+        return; // 既に有効化済み
+    }
     for h in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
         unsafe {
             let handle = GetStdHandle(h);
@@ -270,9 +292,25 @@ fn enable_vt() {
                 continue;
             }
             let mut mode: u32 = 0;
-            if GetConsoleMode(handle, &mut mode) != 0 {
-                let _ = SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+            if GetConsoleMode(handle, &mut mode) != 0
+                && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0
+                && SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
+            {
+                g.push((handle as isize, mode));
             }
+        }
+    }
+}
+
+/// `enable_vt` で変えたコンソールモードを元に戻す。終了経路で呼ぶ。
+pub fn restore() {
+    let Some(state) = VT_STATE.get() else {
+        return;
+    };
+    let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
+    for (h, mode) in g.drain(..) {
+        unsafe {
+            let _ = windows_sys::Win32::System::Console::SetConsoleMode(h as _, mode);
         }
     }
 }
@@ -388,8 +426,9 @@ pub fn resolve_for_test(
     enc: ConsoleEncMode,
     child_raw: bool,
     is_tty: bool,
+    color_enabled: bool,
 ) -> Terminal {
-    Terminal::resolve(mode, enc, child_raw, is_tty)
+    Terminal::resolve(mode, enc, child_raw, is_tty, color_enabled)
 }
 
 macro_rules! tprintln {
@@ -427,37 +466,37 @@ mod tests {
 
     #[test]
     fn raw_child_encoding_forces_raw_console() {
-        let t = resolve_for_test(HyperlinkMode::Auto, ConsoleEncMode::Cp932, true, false);
+        let t = resolve_for_test(HyperlinkMode::Auto, ConsoleEncMode::Cp932, true, false, false);
         assert_eq!(t.console_enc, ConsoleEnc::Raw);
     }
 
     #[test]
     fn non_tty_auto_is_utf8() {
-        let t = resolve_for_test(HyperlinkMode::Auto, ConsoleEncMode::Auto, false, false);
+        let t = resolve_for_test(HyperlinkMode::Auto, ConsoleEncMode::Auto, false, false, false);
         assert_eq!(t.console_enc, ConsoleEnc::Utf8);
     }
 
     #[test]
     fn explicit_hyperlink_wins() {
-        let t = resolve_for_test(HyperlinkMode::Always, ConsoleEncMode::Utf8, false, false);
+        let t = resolve_for_test(HyperlinkMode::Always, ConsoleEncMode::Utf8, false, false, false);
         assert!(t.hyperlink);
-        let t = resolve_for_test(HyperlinkMode::Never, ConsoleEncMode::Utf8, false, true);
+        let t = resolve_for_test(HyperlinkMode::Never, ConsoleEncMode::Utf8, false, true, false);
         assert!(!t.hyperlink);
     }
 
     #[test]
     fn linkify_wraps_http_only() {
-        let t = Terminal { hyperlink: true, console_enc: ConsoleEnc::Utf8 };
+        let t = Terminal { hyperlink: true, color_enabled: false, console_enc: ConsoleEnc::Utf8 };
         let s = t.linkify("see https://example.com/a for docs");
         assert!(s.contains("\x1b]8;;https://example.com/a\x1b\\"));
         // 非対応（hyperlink=false）はそのまま
-        let t2 = Terminal { hyperlink: false, console_enc: ConsoleEnc::Utf8 };
+        let t2 = Terminal { hyperlink: false, color_enabled: false, console_enc: ConsoleEnc::Utf8 };
         assert_eq!(t2.linkify("see https://example.com"), "see https://example.com");
     }
 
     #[test]
     fn linkify_trims_trailing_punctuation() {
-        let t = Terminal { hyperlink: true, console_enc: ConsoleEnc::Utf8 };
+        let t = Terminal { hyperlink: true, color_enabled: false, console_enc: ConsoleEnc::Utf8 };
         let s = t.linkify("(see https://example.com/x).");
         assert!(s.contains("\x1b]8;;https://example.com/x\x1b\\"));
         assert!(s.ends_with(")."));
