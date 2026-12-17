@@ -21,8 +21,6 @@ jobs:
             exit 1
           fi
       - uses: dtolnay/rust-toolchain@1.93.1
-        with:
-          toolchain: 1.93.1
       - name: Build
         run: cargo build --release
       - name: Test
