@@ -67,6 +67,9 @@ function Run-Diag {
         try { $null = $raw | ConvertFrom-Json; $jsonOk = $true } catch { $jsonOk = $false }
     }
     try { $p.StandardInput.Close() } catch {}
+    # 枠は応答の後に stderr へ書く。stdin を閉じて自然終了を待ってから kill する
+    # （即 kill すると枠の書き込みと競合し、CI で stderr が欠ける）。
+    try { [void]$p.WaitForExit(2000) } catch {}
     try { if (-not $p.HasExited) { $p.Kill() } } catch {}
     try { [void]$p.WaitForExit(5000) } catch {}
     $stderrText = $errTask.Result
