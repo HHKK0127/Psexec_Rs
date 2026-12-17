@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! ローカル端末への書き出し（符号化・ハイパーリンク・能力検出）を 1 か所にまとめる。
+//!
+//! - `--console-encoding`（#052）: **自分が端末へ書く**符号化。子の復号（`--encoding`）とは別物。
+//!   `--encoding raw` のときは二重変換を避けるため `Raw`（素通し）に固定する。
+//! - `--hyperlink`（#058）: メッセージ中の http(s) URL を OSC 8 のリンクにする。
+//!   対象は stderr のエラー枠だけで、子出力や JSON には入れない。
+//!
+//! 書き出しは `out_line` / `err_line` 等を経由する。`--console-encoding` が `utf8` 以外のときは
+//! 表示幅（unicode-width）ではなく CP で符号化した `Vec<u8>` を直接書く（anstream は `&str` しか
+//! 受けないため）。
+
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+
+use windows_sys::Win32::Globalization::{WideCharToMultiByte, WC_NO_BEST_FIT_CHARS};
+
+/// `--hyperlink` の値。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HyperlinkMode {
+    Auto,
+    Always,
+    Never,
+}
+
+impl HyperlinkMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "auto" => Some(Self::Auto),
+            "always" => Some(Self::Always),
+            "never" => Some(Self::Never),
+            _ => None,
+        }
+    }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Always => "always",
+            Self::Never => "never",
+        }
+    }
+}
+
+/// `--console-encoding` の値。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleEncMode {
+    Auto,
+    Utf8,
+    Cp932,
+    Raw,
+}
+
+impl ConsoleEncMode {
+    /// 不明なら `None`（呼び出し側で `-2`）。`sjis` は `cp932` の別名。
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "utf8" | "utf-8" => Some(Self::Utf8),
+            "cp932" | "sjis" | "shift_jis" | "shift-jis" => Some(Self::Cp932),
+            "raw" => Some(Self::Raw),
+            _ => None,
+        }
+    }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Utf8 => "utf8",
+            Self::Cp932 => "cp932",
+            Self::Raw => "raw",
+        }
+    }
+}
+
+/// 解決済みの書き出し符号化。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleEnc {
+    Utf8,
+    Cp932,
+    Raw,
+}
+
+/// 端末への書き出し設定（不変）。
+#[derive(Debug, Clone, Copy)]
+pub struct Terminal {
+    pub hyperlink: bool,
+    pub console_enc: ConsoleEnc,
+}
+
+impl Terminal {
+    pub fn resolve(mode: HyperlinkMode, enc: ConsoleEncMode, child_enc_is_raw: bool, is_tty: bool) -> Self {
+        // `--encoding raw` は復号していないバイトの再出力なので、`--console-encoding` を無視する。
+        let console_enc = if child_enc_is_raw {
+            ConsoleEnc::Raw
+        } else {
+            resolve_console_enc(enc, is_tty)
+        };
+        Self {
+            hyperlink: resolve_hyperlink(mode, is_tty),
+            console_enc,
+        }
+    }
+
+    /// メッセージ中の http(s) URL を OSC 8 でリンクにする。無効時はそのまま返す。
+    pub fn linkify(&self, text: &str) -> String {
+        if !self.hyperlink {
+            return text.to_string();
+        }
+        linkify_urls(text)
+    }
+}
+
+/// 符号化の解決。`auto` はコンソールなら `GetConsoleOutputCP`（65001→utf8 / 932→cp932 /
+/// それ以外→raw）、リダイレクト（非 TTY）なら utf8。
+fn resolve_console_enc(mode: ConsoleEncMode, is_tty: bool) -> ConsoleEnc {
+    match mode {
+        ConsoleEncMode::Utf8 => ConsoleEnc::Utf8,
+        ConsoleEncMode::Cp932 => ConsoleEnc::Cp932,
+        ConsoleEncMode::Raw => ConsoleEnc::Raw,
+        ConsoleEncMode::Auto => {
+            if !is_tty {
+                return ConsoleEnc::Utf8;
+            }
+            match console_output_cp() {
+                65001 => ConsoleEnc::Utf8,
+                932 => ConsoleEnc::Cp932,
+                _ => ConsoleEnc::Raw,
+            }
+        }
+    }
+}
+
+/// 優先順位: 明示フラグ > NO_HYPERLINK(非空) > FORCE_HYPERLINK(非空かつ0以外) > TTY と能力。
+/// `--hyperlink=auto` は環境変数を素通りさせる（`--color=auto` と同じ扱い）。
+fn resolve_hyperlink(mode: HyperlinkMode, is_tty: bool) -> bool {
+    match mode {
+        HyperlinkMode::Always => true,
+        HyperlinkMode::Never => false,
+        HyperlinkMode::Auto => {
+            if env_nonempty("NO_HYPERLINK") {
+                return false;
+            }
+            if env_nonempty_nonzero("FORCE_HYPERLINK") {
+                return true;
+            }
+            is_tty && hyperlink_capable()
+        }
+    }
+}
+
+fn env_nonempty(name: &str) -> bool {
+    matches!(std::env::var_os(name), Some(v) if !v.is_empty())
+}
+
+fn env_nonempty_nonzero(name: &str) -> bool {
+    matches!(std::env::var_os(name), Some(v) if !v.is_empty() && v != "0")
+}
+
+/// OSC 8 対応とみなす端末か。`WT_SESSION`（Windows Terminal / VS Code）か、
+/// 既知の `TERM_PROGRAM` / `KITTY_WINDOW_ID` / `VTE_VERSION` で判定する。
+/// conhost（`WT_SESSION` なし）は非対応として扱う（ビルド依存でクリックも保証されない）。
+fn hyperlink_capable() -> bool {
+    if std::env::var_os("WT_SESSION").is_some() {
+        return true;
+    }
+    if std::env::var_os("KITTY_WINDOW_ID").is_some() {
+        return true;
+    }
+    if let Some(v) = std::env::var_os("VTE_VERSION") {
+        if v.to_string_lossy().parse::<u32>().map(|n| n >= 5000).unwrap_or(false) {
+            return true;
+        }
+    }
+    if let Some(tp) = std::env::var_os("TERM_PROGRAM") {
+        let tp = tp.to_string_lossy().to_ascii_lowercase();
+        // Apple_Terminal は OSC 8 非対応。既知の対応端末だけ true。
+        return matches!(
+            tp.as_str(),
+            "iterm.app" | "wezterm" | "vscode" | "hyper" | "ghostty" | "kitty"
+        );
+    }
+    false
+}
+
+fn console_output_cp() -> u32 {
+    unsafe { windows_sys::Win32::System::Console::GetConsoleOutputCP() }
+}
+
+/// メッセージ中の http:// / https:// を OSC 8 で囲む。URL は ASCII のみ。
+fn linkify_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let rest = &text[i..];
+        let scheme = if rest.starts_with("https://") {
+            Some("https://")
+        } else if rest.starts_with("http://") {
+            Some("http://")
+        } else {
+            None
+        };
+        let Some(scheme) = scheme else {
+            // 次の文字境界まで進める
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        };
+        // URL 本体（空白まで）。末尾の句読点は URL に含めない。
+        let mut end = i + scheme.len();
+        while end < bytes.len() {
+            let c = bytes[end];
+            if c.is_ascii_whitespace() || c == b'`' || c == b'"' || c == b'<' || c == b'>' {
+                break;
+            }
+            end += 1;
+        }
+        while end > i + scheme.len() {
+            let c = bytes[end - 1];
+            if matches!(c, b'.' | b',' | b')' | b']' | b'}' | b';' | b':') {
+                end -= 1;
+            } else {
+                break;
+            }
+        }
+        let url = &text[i..end];
+        if url.is_ascii() {
+            out.push_str("\x1b]8;;");
+            out.push_str(url);
+            out.push_str("\x1b\\");
+            out.push_str(url);
+            out.push_str("\x1b]8;;\x1b\\");
+        } else {
+            out.push_str(url);
+        }
+        i = end;
+    }
+    out
+}
+
+// ---- グローバルな Terminal ----
+
+static TERMINAL: OnceLock<Terminal> = OnceLock::new();
+static WARNED_CP932: AtomicBool = AtomicBool::new(false);
+
+/// 起動時に 1 回だけ設定する。未設定なら既定（utf8・リンクなし）を使う。
+pub fn init(t: Terminal) {
+    let _ = TERMINAL.set(t);
+    enable_vt();
+}
+
+pub fn current() -> Terminal {
+    *TERMINAL.get_or_init(|| Terminal {
+        hyperlink: false,
+        console_enc: ConsoleEnc::Utf8,
+    })
+}
+
+/// Windows のコンソールで ANSI を解釈させる（anstream 経由でない書き出しのため）。
+fn enable_vt() {
+    use windows_sys::Win32::System::Console::{
+        GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+        STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for h in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        unsafe {
+            let handle = GetStdHandle(h);
+            if handle.is_null() {
+                continue;
+            }
+            let mut mode: u32 = 0;
+            if GetConsoleMode(handle, &mut mode) != 0 {
+                let _ = SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+            }
+        }
+    }
+}
+
+/// CP932 で表現できない文字は `?` に落ちる。握り潰さず 1 回だけ警告する。
+fn warn_unmappable() {
+    if !WARNED_CP932.swap(true, Ordering::Relaxed) {
+        let _ = std::io::stderr().write_all(
+            "[!] --console-encoding=cp932: 一部の文字は CP932 に無いため '?' になります\n"
+                .as_bytes(),
+        );
+    }
+}
+
+fn encode_cp932(s: &str) -> Vec<u8> {
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    if wide.is_empty() {
+        return Vec::new();
+    }
+    let mut used_default: i32 = 0;
+    let n = unsafe {
+        WideCharToMultiByte(
+            932,
+            WC_NO_BEST_FIT_CHARS,
+            wide.as_ptr(),
+            wide.len() as i32,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            &mut used_default,
+        )
+    };
+    if n <= 0 {
+        return s.as_bytes().to_vec();
+    }
+    let mut buf = vec![0u8; n as usize];
+    let mut used2: i32 = 0;
+    let n2 = unsafe {
+        WideCharToMultiByte(
+            932,
+            WC_NO_BEST_FIT_CHARS,
+            wide.as_ptr(),
+            wide.len() as i32,
+            buf.as_mut_ptr(),
+            n,
+            std::ptr::null(),
+            &mut used2,
+        )
+    };
+    if n2 <= 0 {
+        return s.as_bytes().to_vec();
+    }
+    if used_default != 0 || used2 != 0 {
+        warn_unmappable();
+    }
+    buf
+}
+
+fn write_enc<W: Write>(w: &mut W, s: &str) {
+    match current().console_enc {
+        ConsoleEnc::Utf8 | ConsoleEnc::Raw => {
+            let _ = w.write_all(s.as_bytes());
+        }
+        ConsoleEnc::Cp932 => {
+            let b = encode_cp932(s);
+            let _ = w.write_all(&b);
+        }
+    }
+}
+
+pub fn out_str(s: &str) {
+    let mut o = std::io::stdout().lock();
+    write_enc(&mut o, s);
+    let _ = o.flush();
+}
+
+pub fn out_line(s: &str) {
+    let mut o = std::io::stdout().lock();
+    write_enc(&mut o, s);
+    let _ = o.write_all(b"\n");
+    let _ = o.flush();
+}
+
+pub fn err_str(s: &str) {
+    let mut e = std::io::stderr().lock();
+    write_enc(&mut e, s);
+    let _ = e.flush();
+}
+
+pub fn err_line(s: &str) {
+    let mut e = std::io::stderr().lock();
+    write_enc(&mut e, s);
+    let _ = e.write_all(b"\n");
+    let _ = e.flush();
+}
+
+/// 符号化を経由せずそのまま書く（`--encoding raw` の子出力など、既にバイト列のもの）。
+pub fn out_bytes(b: &[u8]) {
+    let mut o = std::io::stdout().lock();
+    let _ = o.write_all(b);
+    let _ = o.flush();
+}
+
+pub fn err_bytes(b: &[u8]) {
+    let mut e = std::io::stderr().lock();
+    let _ = e.write_all(b);
+    let _ = e.flush();
+}
+
+/// テスト用に解決だけを行う（グローバルを触らない）。
+pub fn resolve_for_test(
+    mode: HyperlinkMode,
+    enc: ConsoleEncMode,
+    child_raw: bool,
+    is_tty: bool,
+) -> Terminal {
+    Terminal::resolve(mode, enc, child_raw, is_tty)
+}
+
+macro_rules! tprintln {
+    () => {{ $crate::terminal::out_line("") }};
+    ($($arg:tt)*) => {{ $crate::terminal::out_line(&format!($($arg)*)) }};
+}
+
+#[allow(unused_macros)]
+macro_rules! tprint {
+    () => {{ $crate::terminal::out_str("") }};
+    ($($arg:tt)*) => {{ $crate::terminal::out_str(&format!($($arg)*)) }};
+}
+
+macro_rules! teprintln {
+    () => {{ $crate::terminal::err_line("") }};
+    ($($arg:tt)*) => {{ $crate::terminal::err_line(&format!($($arg)*)) }};
+}
+
+macro_rules! teprint {
+    () => {{ $crate::terminal::err_str("") }};
+    ($($arg:tt)*) => {{ $crate::terminal::err_str(&format!($($arg)*)) }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn console_enc_modes() {
+        assert_eq!(ConsoleEncMode::parse("cp932"), Some(ConsoleEncMode::Cp932));
+        assert_eq!(ConsoleEncMode::parse("SJIS"), Some(ConsoleEncMode::Cp932));
+        assert_eq!(ConsoleEncMode::parse("utf8"), Some(ConsoleEncMode::Utf8));
+        assert_eq!(ConsoleEncMode::parse("nope"), None);
+    }
+
+    #[test]
+    fn raw_child_encoding_forces_raw_console() {
+        let t = resolve_for_test(HyperlinkMode::Auto, ConsoleEncMode::Cp932, true, false);
+        assert_eq!(t.console_enc, ConsoleEnc::Raw);
+    }
+
+    #[test]
+    fn non_tty_auto_is_utf8() {
+        let t = resolve_for_test(HyperlinkMode::Auto, ConsoleEncMode::Auto, false, false);
+        assert_eq!(t.console_enc, ConsoleEnc::Utf8);
+    }
+
+    #[test]
+    fn explicit_hyperlink_wins() {
+        let t = resolve_for_test(HyperlinkMode::Always, ConsoleEncMode::Utf8, false, false);
+        assert!(t.hyperlink);
+        let t = resolve_for_test(HyperlinkMode::Never, ConsoleEncMode::Utf8, false, true);
+        assert!(!t.hyperlink);
+    }
+
+    #[test]
+    fn linkify_wraps_http_only() {
+        let t = Terminal { hyperlink: true, console_enc: ConsoleEnc::Utf8 };
+        let s = t.linkify("see https://example.com/a for docs");
+        assert!(s.contains("\x1b]8;;https://example.com/a\x1b\\"));
+        // 非対応（hyperlink=false）はそのまま
+        let t2 = Terminal { hyperlink: false, console_enc: ConsoleEnc::Utf8 };
+        assert_eq!(t2.linkify("see https://example.com"), "see https://example.com");
+    }
+
+    #[test]
+    fn linkify_trims_trailing_punctuation() {
+        let t = Terminal { hyperlink: true, console_enc: ConsoleEnc::Utf8 };
+        let s = t.linkify("(see https://example.com/x).");
+        assert!(s.contains("\x1b]8;;https://example.com/x\x1b\\"));
+        assert!(s.ends_with(")."));
+    }
+
+    #[test]
+    fn cp932_roundtrip_basic() {
+        let b = encode_cp932("テスト");
+        assert_eq!(b, vec![0x83, 0x65, 0x83, 0x58, 0x83, 0x67]);
+    }
+}

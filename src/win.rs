@@ -54,7 +54,7 @@ pub fn ok(b: i32) -> bool {
 /// `PSEXEC_RS_TRACE` が非空なら 1 行 stderr に出す。
 pub fn trace(msg: &str) {
     if std::env::var_os("PSEXEC_RS_TRACE").is_some_and(|v| !v.is_empty()) {
-        eprintln!("[trace] {}", msg);
+        teprintln!("[trace] {}", msg);
     }
 }
 

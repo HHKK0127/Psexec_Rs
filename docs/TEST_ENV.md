@@ -109,6 +109,28 @@ Stop-Process -Id $pid -Force
 - 実装: `src/scm.rs`（`START_FAIL`）、`src/client.rs`（`AV_REMOVE_EXE` / `GUARD_DELETE_FAIL`）
 - 使い方は `tests/log.ps1` の `Run-Cli -Env` を参照
 
+## 端末描画（`--hyperlink` / `--console-encoding`）
+
+`psexec_rs` が**自分の出力**を端末へどう書くか。子の出力の復号（`--encoding`）とは別物。
+
+- `--console-encoding auto|utf8|cp932|raw`（既定 `auto`）: ローカル出力の符号化。
+  `auto` は stderr がコンソールなら `GetConsoleOutputCP`（65001→utf8 / 932→cp932 / 他→raw）、
+  リダイレクトなら utf8。`--encoding raw` のときは二重変換を避けるため無視して素通しになる
+- `--hyperlink auto|always|never`（既定 `auto`）: メッセージ中の http(s) URL を OSC 8 のリンクにする。
+  優先順位は 明示フラグ > `NO_HYPERLINK`(非空) > `FORCE_HYPERLINK`(非空かつ0以外) > TTY と能力。
+  能力判定は `WT_SESSION` / `KITTY_WINDOW_ID` / `VTE_VERSION>=5000` / 既知の `TERM_PROGRAM`
+  （`iTerm.app` / `wezterm` / `vscode` / `hyper` / `ghostty` / `kitty`）。**conhost は非対応扱い**
+- 枠（stderr）の書き出しは anstream を通さない。anstream は `--color=never` のとき
+  OSC 8 も落とすため（2026-12-17 実測）。色は `render_cli_frame` が styled/plain を選び、
+  VT は `terminal::init` が `ENABLE_VIRTUAL_TERMINAL_PROCESSING` を有効化する
+
+### conhost の OSC 8（実機確認 2026-12-17）
+
+- K25280（Windows 11 Pro build 26300 / 26H2）と K25099 の双方で `WT_SESSION` は未設定（＝conhost）
+- conhost へ OSC 8 シーケンスを出力しても、クリック可能なリンクになるかは**プログラムから確認できなかった**
+  （画面バッファにハイパーリンク属性は載らない）。ビルド依存の報告があるため、
+  対応は `WT_SESSION` / 既知の `TERM_PROGRAM` のみで判定し、**conhost では出さない**
+
 ## 注意
 
 - ワーカーは昇格した常駐プロセス。不要になったら停止する

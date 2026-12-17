@@ -130,7 +130,7 @@ pub(crate) fn prompt_password() -> Result<String> {
     let mut mode = 0u32;
     let is_console = !h.is_null() && unsafe { GetConsoleMode(h, &mut mode) } != 0;
 
-    eprint!("Password: ");
+    teprint!("Password: ");
     if is_console {
         unsafe {
             SetConsoleMode(h, mode & !ENABLE_ECHO_INPUT);
@@ -144,7 +144,7 @@ pub(crate) fn prompt_password() -> Result<String> {
         unsafe {
             SetConsoleMode(h, mode);
         }
-        eprintln!();
+        teprintln!();
     }
     r.map_err(|e| PsexecRsError::Args(format!("password input: {}", e)))?;
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
@@ -249,7 +249,7 @@ pub fn run(opts: &RunOptions) -> i32 {
                 break;
             }
             let host = host.trim_start_matches('\\');
-            println!("=== {} ===", host);
+            tprintln!("=== {} ===", host);
             match run_host(
                 opts,
                 host,
@@ -477,19 +477,19 @@ pub fn dry_run(opts: &RunOptions) -> i32 {
         }
     };
 
-    println!("[dry-run] 接続・サービス作成・コピーは行いません");
+    tprintln!("[dry-run] 接続・サービス作成・コピーは行いません");
     if local {
-        println!("mode: ローカル実行（コンピュータ名の指定なし）");
+        tprintln!("mode: ローカル実行（コンピュータ名の指定なし）");
     } else {
-        println!("hosts: {} 台", hosts.len());
+        tprintln!("hosts: {} 台", hosts.len());
         let shown = 20.min(hosts.len());
-        println!("  {}", hosts[..shown].join(", "));
+        tprintln!("  {}", hosts[..shown].join(", "));
         if hosts.len() > shown {
-            println!("  ... ほか {} 台", hosts.len() - shown);
+            tprintln!("  ... ほか {} 台", hosts.len() - shown);
         }
     }
-    println!("local_exe: {}", local_exe.display());
-    println!("encoding: {}", opts.encoding.as_str());
+    tprintln!("local_exe: {}", local_exe.display());
+    tprintln!("encoding: {}", opts.encoding.as_str());
 
     let s = &opts.settings;
     let mut flags: Vec<&str> = Vec::new();
@@ -517,26 +517,26 @@ pub fn dry_run(opts: &RunOptions) -> i32 {
     if s.background {
         flags.push("-background");
     }
-    println!("flags: {}", if flags.is_empty() { "(none)".into() } else { flags.join(" ") });
-    println!("timeout_secs: {}", s.timeout_secs);
-    println!("connect_timeout_secs: {}", opts.connect_timeout_secs);
+    tprintln!("flags: {}", if flags.is_empty() { "(none)".into() } else { flags.join(" ") });
+    tprintln!("timeout_secs: {}", s.timeout_secs);
+    tprintln!("connect_timeout_secs: {}", opts.connect_timeout_secs);
     if !s.working_dir.is_empty() {
-        println!("working_dir: {}", s.working_dir);
+        tprintln!("working_dir: {}", s.working_dir);
     }
     if s.affinity_mask != 0 {
-        println!("affinity_mask: 0x{:x}", s.affinity_mask);
+        tprintln!("affinity_mask: 0x{:x}", s.affinity_mask);
     }
-    println!("priority_class: 0x{:x}", s.priority_class);
+    tprintln!("priority_class: 0x{:x}", s.priority_class);
     if let Some(u) = &opts.user {
-        println!("user: {}", u);
+        tprintln!("user: {}", u);
     }
     if let Some(p) = &opts.profile {
-        println!("profile: {}", p);
+        tprintln!("profile: {}", p);
     }
     if let Some(n) = &opts.service_name_override {
-        println!("service_name: {}", n);
+        tprintln!("service_name: {}", n);
     }
-    println!("command_line: \"{}\" {}", s.app, s.args);
+    tprintln!("command_line: \"{}\" {}", s.app, s.args);
 
     // `-c` のコピー元と SHA-256（接続しないのでローカルだけで計算できる）。
     if !s.copy_files.is_empty() {
@@ -553,22 +553,22 @@ pub fn dry_run(opts: &RunOptions) -> i32 {
                 let sha = crate::share::sha256_file(&local)
                     .map(|h| crate::share::hex32(&h))
                     .unwrap_or_else(|e| format!("<error: {}>", e));
-                println!("copy_source: {} size={} sha256={}", src, size, sha);
-                println!("copy_remote: C:\\WINDOWS\\{}", remote_name);
+                tprintln!("copy_source: {} size={} sha256={}", src, size, sha);
+                tprintln!("copy_remote: C:\\WINDOWS\\{}", remote_name);
             }
-            Err(e) => println!("copy_source: {} <error: {}>", src, e),
+            Err(e) => tprintln!("copy_source: {} <error: {}>", src, e),
         }
     }
 
     if hosts.len() <= 5 {
         for host in &hosts {
             let service = format!("{}{}", SERVICE_PREFIX, rand_suffix());
-            println!("--- {} ---", host);
-            println!("  service: {}", service);
-            println!("  remote_exe: C:\\WINDOWS\\{}.exe", service);
+            tprintln!("--- {} ---", host);
+            tprintln!("  service: {}", service);
+            tprintln!("  remote_exe: C:\\WINDOWS\\{}.exe", service);
         }
     }
-    println!("(ADMIN$ の実パスとサービス名は接続時に確定します)");
+    tprintln!("(ADMIN$ の実パスとサービス名は接続時に確定します)");
     0
 }
 
@@ -1467,7 +1467,7 @@ fn run_host(
                 log.extend_from_slice(format!($($arg)*).as_bytes());
                 log.push(b'\n');
             } else {
-                eprintln!($($arg)*);
+                teprintln!($($arg)*);
             }
         };
     }

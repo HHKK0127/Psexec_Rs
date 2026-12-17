@@ -20,7 +20,11 @@ fn main() {
     }
 
     if args.len() == 1 && args[0] == "--version" {
-        println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        psexec_rs::terminal::out_line(&format!(
+            "{} {}",
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION")
+        ));
         exit(0);
     }
 
@@ -37,11 +41,18 @@ fn main() {
     let cli = match parse_command_line_args(&args) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{}", e);
+            psexec_rs::terminal::err_line(&format!("{}", e));
             print_usage();
             exit(EXIT_ARGS);
         }
     };
+
+    psexec_rs::terminal::init(psexec_rs::terminal::Terminal::resolve(
+        cli.hyperlink,
+        cli.console_encoding,
+        matches!(cli.encoding, psexec_rs::encoding::EncMode::Raw),
+        psexec_rs::diag::stderr_is_tty(),
+    ));
 
     if cli.show_help {
         print_help();

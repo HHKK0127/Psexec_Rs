@@ -33,7 +33,7 @@ pub fn main(args: &[String]) -> i32 {
     let log_opts = match crate::log::parse_mcp_args(args) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("[mcp] {}", e);
+            teprintln!("[mcp] {}", e);
             return 2;
         }
     };
@@ -63,23 +63,27 @@ pub fn main(args: &[String]) -> i32 {
     let limits = match parse_limits(args) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("[mcp] {}", e);
+            teprintln!("[mcp] {}", e);
             return 2;
         }
     };
     let render_opts = match crate::diag::parse_render_options(args) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("[mcp] {}", e);
+            teprintln!("[mcp] {}", e);
             return 2;
         }
     };
     let stderr_tty = crate::diag::stderr_is_tty();
     let stderr_width = terminal_size::terminal_size_of(std::io::stderr())
         .map(|(w, _)| w.0 as usize);
+    crate::terminal::init(crate::terminal::Terminal::resolve(
+        render_opts.hyperlink,
+        render_opts.console_enc,
+        false,
+        stderr_tty,
+    ));
     let render = crate::diag::RenderConfig::resolve(&render_opts, stderr_tty, stderr_width);
-    // stderr の AutoStream は 1 回だけ作る（書き込みごとに色判定を揺らさない）。
-    let mut err_stream = anstream::AutoStream::new(std::io::stderr(), render.color);
     let ctx = Ctx {
         allow: parse_allow_hosts(args),
         elevated: crate::win::is_admin(),
@@ -88,9 +92,9 @@ pub fn main(args: &[String]) -> i32 {
         render,
     };
     if !ctx.elevated {
-        eprintln!("{}", ELEVATION_MSG);
+        teprintln!("{}", ELEVATION_MSG);
     }
-    eprintln!("[mcp] ready");
+    teprintln!("[mcp] ready");
 
     let mut out = std::io::stdout();
     while let Ok(line) = rx.recv() {
@@ -102,9 +106,10 @@ pub fn main(args: &[String]) -> i32 {
             let _ = writeln!(out, "{}", resp);
             let _ = out.flush();
             if let Some(f) = frame {
+                // anstream は color=never のとき OSC 8 も落とすため、枠は自前の符号化経路で書く
+                // （色は render_cli_frame が styled/plain を選び、VT は terminal::init が有効化する）。
                 let text = format!("\n{}\n\n", f.trim_end_matches('\n'));
-                let _ = err_stream.write_all(text.as_bytes());
-                let _ = err_stream.flush();
+                crate::terminal::err_str(&text);
             }
         }
     }
@@ -1080,7 +1085,7 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
         timeout = 300;
     }
     if timeout > 3600 {
-        eprintln!("[mcp] timeout_sec {} を 3600 にクランプしました", timeout);
+        teprintln!("[mcp] timeout_sec {} を 3600 にクランプしました", timeout);
         timeout = 3600;
     }
 
@@ -1140,7 +1145,7 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             Err(e) => {
-                eprintln!("[mcp] 子プロセスの状態を取得できません: {}", e);
+                teprintln!("[mcp] 子プロセスの状態を取得できません: {}", e);
                 let _ = child.kill();
                 let _ = child.wait();
                 stopped = Some("error");
@@ -1163,14 +1168,14 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
     }
     match stopped {
         Some("stdin") => {
-            eprintln!("[mcp] stdin が閉じられたため子プロセスを停止しました");
+            teprintln!("[mcp] stdin が閉じられたため子プロセスを停止しました");
             if !se.is_empty() && !se.ends_with('\n') {
                 se.push('\n');
             }
             se.push_str("[mcp] クライアントの stdin が閉じられたため子プロセスを停止しました");
         }
         Some("timeout") => {
-            eprintln!("[mcp] timeout_sec={} を超えたため子プロセスを停止しました", timeout);
+            teprintln!("[mcp] timeout_sec={} を超えたため子プロセスを停止しました", timeout);
             if !se.is_empty() && !se.ends_with('\n') {
                 se.push('\n');
             }

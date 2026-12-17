@@ -144,7 +144,7 @@ pub fn init(opts: &LogOptions) {
                 file_path = Some(display);
             }
             Err(e) => {
-                eprintln!("[!] log file open failed ({}): {}", display, e);
+                teprintln!("[!] log file open failed ({}): {}", display, e);
                 // 失敗しても実行は続ける（stderr に出す）。
             }
         }
@@ -176,7 +176,7 @@ pub fn file_path() -> Option<String> {
 
 fn emit(line: &str) {
     let Some(m) = LOGGER.get() else {
-        eprint!("{}", line);
+        teprint!("{}", line);
         return;
     };
     let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -210,14 +210,17 @@ fn emit(line: &str) {
         }
     }
     let ok = match &mut g.sink {
-        Sink::Stderr => std::io::stderr().write_all(line.as_bytes()).is_ok(),
+        Sink::Stderr => {
+            crate::terminal::err_str(line);
+            true
+        }
         Sink::File(f) => f.write_all(line.as_bytes()).is_ok(),
     };
     if ok {
         g.written += line.len();
     } else {
         // 書き込み失敗で実行を落とさない。stderr に 1 行出して以降は stderr へ。
-        eprintln!("[!] log write failed; switching to stderr");
+        teprintln!("[!] log write failed; switching to stderr");
         g.sink = Sink::Stderr;
     }
 }

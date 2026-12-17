@@ -37,6 +37,8 @@ pub struct RenderOptions {
     pub width: Option<usize>,
     pub context_lines: usize,
     pub render_errors: RenderErrors,
+    pub hyperlink: crate::terminal::HyperlinkMode,
+    pub console_enc: crate::terminal::ConsoleEncMode,
 }
 
 impl Default for RenderOptions {
@@ -47,6 +49,8 @@ impl Default for RenderOptions {
             width: None,
             context_lines: 1,
             render_errors: RenderErrors::Auto,
+            hyperlink: crate::terminal::HyperlinkMode::Auto,
+            console_enc: crate::terminal::ConsoleEncMode::Auto,
         }
     }
 }
@@ -171,7 +175,12 @@ pub fn parse_render_options(args: &[String]) -> Result<RenderOptions, String> {
         };
         let takes_value = matches!(
             name,
-            "--color" | "--width" | "--context-lines" | "--render-errors"
+            "--color"
+                | "--width"
+                | "--context-lines"
+                | "--render-errors"
+                | "--hyperlink"
+                | "--console-encoding"
         );
         if !takes_value {
             i += 1;
@@ -232,6 +241,19 @@ pub fn parse_render_options(args: &[String]) -> Result<RenderOptions, String> {
                         ))
                     }
                 }
+            }
+            "--hyperlink" => {
+                o.hyperlink = crate::terminal::HyperlinkMode::parse(&value).ok_or_else(|| {
+                    format!("--hyperlink: invalid value '{}' (auto|always|never)", value)
+                })?;
+            }
+            "--console-encoding" => {
+                o.console_enc = crate::terminal::ConsoleEncMode::parse(&value).ok_or_else(|| {
+                    format!(
+                        "--console-encoding: invalid value '{}' (auto|utf8|cp932|raw)",
+                        value
+                    )
+                })?;
             }
             _ => unreachable!(),
         }
@@ -353,7 +375,7 @@ pub fn code_frame_ansi(err: &JsError) -> Option<String> {
 /// CLI（`psexec_rs mcp` の stderr）に出す枠。タイトル行は出さず、`message` は
 /// 別行に素で出す。前後の空行は呼び出し側で付ける。
 pub fn render_cli_frame(script: &str, err: &JsError, cfg: &RenderConfig) -> String {
-    let msg = clip_display(&err.message, cfg.width);
+    let msg = crate::terminal::current().linkify(&clip_display(&err.message, cfg.width));
     let mut out = String::new();
     out.push_str(&msg);
     out.push('\n');

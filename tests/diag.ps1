@@ -36,7 +36,8 @@ function Run-Diag {
         [string]$Label,
         [string[]]$Extra,
         [string]$Script,
-        [hashtable]$Env = @{}
+        [hashtable]$Env = @{},
+        [int]$ErrCp = 65001
     )
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $Exe
@@ -46,8 +47,8 @@ function Run-Diag {
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
-    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
-    foreach ($k in @('NO_COLOR','CLICOLOR','CLICOLOR_FORCE','FORCE_COLOR')) {
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::GetEncoding($ErrCp)
+    foreach ($k in @('NO_COLOR','CLICOLOR','CLICOLOR_FORCE','FORCE_COLOR','NO_HYPERLINK','FORCE_HYPERLINK')) {
         $psi.EnvironmentVariables.Remove($k)
     }
     foreach ($k in $Env.Keys) { $psi.EnvironmentVariables[$k] = $Env[$k] }
@@ -128,6 +129,34 @@ $rF = Run-Diag 'fullwidth' @('--render-errors=always', '--color=never', '--width
 $fl = @($rF.stderr -split "`r?`n")
 if ($rF.jsonOk -and $rF.stderr -match ([regex]::Escape($jp))) { Ok 'fullwidth syntax error frame rendered' }
 else { Bad "fullwidth frame: [$($rF.stderr)]" }
+
+# 7. OSC 8 hyperlink (#058): http(s) only; explicit flag > NO_HYPERLINK > FORCE_HYPERLINK > TTY
+$urlScript = "throw new Error('see https://example.com/x for details');"
+$rH = Run-Diag 'hyperlink-always' @('--render-errors=always', '--color=never', '--hyperlink=always') $urlScript
+if ($rH.jsonOk -and $rH.stderr -match [regex]::Escape(']8;;https://example.com/x')) { Ok 'hyperlink=always emits OSC 8' }
+else { Bad "hyperlink=always: [$($rH.stderr)]" }
+$rHn = Run-Diag 'hyperlink-never' @('--render-errors=always', '--color=never', '--hyperlink=never') $urlScript
+if ($rHn.jsonOk -and $rHn.stderr -notmatch '\]8;;') { Ok 'hyperlink=never emits no OSC 8' } else { Bad 'hyperlink=never emitted OSC 8' }
+$rHa = Run-Diag 'hyperlink-auto' @('--render-errors=always', '--color=never') $urlScript
+if ($rHa.jsonOk -and $rHa.stderr -notmatch '\]8;;') { Ok 'hyperlink=auto on non-TTY emits no OSC 8' } else { Bad 'auto emitted OSC 8 on non-TTY' }
+$rHno = Run-Diag 'hyperlink-noenv' @('--render-errors=always', '--color=never', '--hyperlink=auto') $urlScript @{ 'NO_HYPERLINK' = '1' }
+if ($rHno.jsonOk -and $rHno.stderr -notmatch '\]8;;') { Ok 'NO_HYPERLINK=1 suppresses OSC 8 (auto)' } else { Bad 'NO_HYPERLINK=1 did not suppress' }
+$rHflag = Run-Diag 'hyperlink-flag-beats-noenv' @('--render-errors=always', '--color=never', '--hyperlink=always') $urlScript @{ 'NO_HYPERLINK' = '1' }
+if ($rHflag.jsonOk -and $rHflag.stderr -match [regex]::Escape(']8;;https://example.com/x')) { Ok 'hyperlink=always overrides NO_HYPERLINK=1' } else { Bad 'hyperlink=always did not override NO_HYPERLINK=1' }
+$rHf = Run-Diag 'hyperlink-force' @('--render-errors=always', '--color=never') $urlScript @{ 'FORCE_HYPERLINK' = '1' }
+if ($rHf.jsonOk -and $rHf.stderr -match [regex]::Escape(']8;;https://example.com/x')) { Ok 'FORCE_HYPERLINK=1 forces OSC 8 on non-TTY' }
+else { Bad "FORCE_HYPERLINK=1: [$($rHf.stderr)]" }
+$rHp = Run-Diag 'hyperlink-prio' @('--render-errors=always', '--color=never') $urlScript @{ 'NO_HYPERLINK' = '1'; 'FORCE_HYPERLINK' = '1' }
+if ($rHp.jsonOk -and $rHp.stderr -notmatch '\]8;;') { Ok 'NO_HYPERLINK=1 beats FORCE_HYPERLINK=1' } else { Bad 'FORCE_HYPERLINK beat NO_HYPERLINK' }
+
+# 8. --console-encoding (#052): our own output is encoded to the requested CP
+$jpScript = "let $jp = ;"
+$r932 = Run-Diag 'console-cp932' @('--render-errors=always', '--color=never', '--console-encoding=cp932') $jpScript @{} 932
+if ($r932.jsonOk -and $r932.stderr -match ([regex]::Escape($jp))) { Ok 'console-encoding=cp932 emits CP932 bytes' }
+else { Bad "cp932 output: [$($r932.stderr)]" }
+$rUtf = Run-Diag 'console-utf8' @('--render-errors=always', '--color=never', '--console-encoding=utf8') $jpScript @{} 65001
+if ($rUtf.jsonOk -and $rUtf.stderr -match ([regex]::Escape($jp))) { Ok 'console-encoding=utf8 emits UTF-8 bytes' }
+else { Bad "utf8 output: [$($rUtf.stderr)]" }
 
 Write-Host '----'
 if ($fail -gt 0) {

@@ -1,3 +1,6 @@
+#[macro_use]
+pub mod terminal;
+
 pub mod agent;
 pub mod cli;
 pub mod client;

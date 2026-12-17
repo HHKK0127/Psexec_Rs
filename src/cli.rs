@@ -60,6 +60,8 @@ pub struct CliArgs {
 
     // Output encoding (client-side)
     pub encoding: EncMode,                  // --encoding auto|utf8|cp932|raw
+    pub hyperlink: crate::terminal::HyperlinkMode, // --hyperlink auto|always|never
+    pub console_encoding: crate::terminal::ConsoleEncMode, // --console-encoding auto|utf8|cp932|raw
     pub log: crate::log::LogOptions,        // --log-level / --log-file 等
     pub dry_run: bool,                      // --dry-run
     pub parallel: u32,                      // --parallel N
@@ -137,6 +139,8 @@ impl CliArgs {
             console: false,
             elevate: false,
             encoding: EncMode::Auto,
+            hyperlink: crate::terminal::HyperlinkMode::Auto,
+            console_encoding: crate::terminal::ConsoleEncMode::Auto,
             log: crate::log::LogOptions::default(),
             dry_run: false,
             parallel: 1,
@@ -190,7 +194,7 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                     .collect();
                 if computers.len() == 1 && computers[0] == "*" {
                     if !cli.computer_list.is_empty() {
-                        eprintln!("[!] \\\\* が優先されます（他のホスト指定は無視）");
+                        teprintln!("[!] \\\\* が優先されます（他のホスト指定は無視）");
                     }
                     cli.star_hosts = true;
                 }
@@ -284,6 +288,38 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                     None => {
                         return Err(format!(
                             "--encoding: unknown value '{}' (auto|utf8|cp932|sjis|raw)",
+                            args[i]
+                        ))
+                    }
+                }
+            }
+
+            "--hyperlink" => {
+                if i + 1 >= args.len() {
+                    return Err(format!("{} requires a value", arg));
+                }
+                i += 1;
+                match crate::terminal::HyperlinkMode::parse(&args[i]) {
+                    Some(m) => cli.hyperlink = m,
+                    None => {
+                        return Err(format!(
+                            "--hyperlink: unknown value '{}' (auto|always|never)",
+                            args[i]
+                        ))
+                    }
+                }
+            }
+
+            "--console-encoding" => {
+                if i + 1 >= args.len() {
+                    return Err(format!("{} requires a value", arg));
+                }
+                i += 1;
+                match crate::terminal::ConsoleEncMode::parse(&args[i]) {
+                    Some(m) => cli.console_encoding = m,
+                    None => {
+                        return Err(format!(
+                            "--console-encoding: unknown value '{}' (auto|utf8|cp932|raw)",
                             args[i]
                         ))
                     }
@@ -549,7 +585,7 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                     && (cli.computer_list.is_empty() || cli.star_hosts)
                 {
                     if cli.star_hosts {
-                        eprintln!("[!] \\\\* が優先されます（@file は無視）");
+                        teprintln!("[!] \\\\* が優先されます（@file は無視）");
                     } else {
                         cli.computer_list = read_computer_list(&arg[1..])?;
                     }
@@ -566,7 +602,7 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
 
     if cli.star_hosts {
         if cli.computer_list.len() != 1 || cli.computer_list[0] != "*" {
-            eprintln!("[!] \\\\* が優先されます（他のホスト指定は無視）");
+            teprintln!("[!] \\\\* が優先されます（他のホスト指定は無視）");
         }
         cli.computer_list = vec!["*".to_string()];
     }
@@ -792,95 +828,98 @@ fn read_computer_list(path: &str) -> Result<Vec<String>, String> {
 }
 
 pub fn print_usage() {
-    println!();
-    println!("Psexec_rs - Execute programs on remote systems");
-    println!("Usage: psexec_rs [\\\\computer[,computer2[,...]] | @file]");
-    println!("                [-u user [-p password] | -s] [-i [session]]");
-    println!("                [-c [-f | -v]] [-d] [-w directory] [-high | -low | etc.]");
-    println!("                [-a processors] [-n timeout] program [arguments]");
-    println!();
-    println!("Type: psexec_rs -? for detailed help");
-    println!();
+    tprintln!();
+    tprintln!("Psexec_rs - Execute programs on remote systems");
+    tprintln!("Usage: psexec_rs [\\\\computer[,computer2[,...]] | @file]");
+    tprintln!("                [-u user [-p password] | -s] [-i [session]]");
+    tprintln!("                [-c [-f | -v]] [-d] [-w directory] [-high | -low | etc.]");
+    tprintln!("                [-a processors] [-n timeout] program [arguments]");
+    tprintln!();
+    tprintln!("Type: psexec_rs -? for detailed help");
+    tprintln!();
 }
 
 pub fn print_help() {
-    println!("Psexec_rs - Execute processes remotely");
-    println!();
-    println!("Usage: psexec_rs [\\\\computer[,computer[,...]] | @file] [options] program [arguments]");
-    println!();
-    println!("Options:");
-    println!("  -? /? --help             Show this help");
-    println!("  -u user                  Username for authentication");
-    println!("  -p password              Password for authentication");
-    println!("  --profile name           Password from Credential Manager (psexec_rs/<name>, requires -u)");
-    println!("  --encoding mode          Output encoding: auto|utf8|cp932|sjis|raw (default auto)");
-    println!("  --dry-run                Resolve and print the plan without connecting");
-    println!("  --parallel N             Run up to N hosts concurrently (1..=16, default 1)");
-    println!("  -ntlm                    Use NTLM authentication");
-    println!("  -k / -kerberos           Use Kerberos authentication");
-    println!();
-    println!("Process Execution:");
-    println!("  -s                       Run as SYSTEM account (with -i: SYSTEM in the target session)");
-    println!("  -i [session]             Run interactively (optionally specify session ID)");
-    println!("  -l                       Run with limited privileges (low integrity)");
-    println!("  -noprofile               Do not load user profile");
-    println!();
-    println!("File Copy:");
-    println!("  -c [-f|-v]               Copy program to remote and execute");
-    println!("                           -f: Force copy (overwrite existing)");
-    println!("                           -v: Copy only if newer or different version");
-    println!("  -csrc path               Copy from this local path");
-    println!();
-    println!("Working Environment:");
-    println!("  -w directory             Set working directory");
-    println!("  -e VAR=VALUE             Set environment variable");
-    println!();
-    println!("Process Control:");
-    println!("  -d                       Don't wait for process to terminate");
-    println!("  -n seconds               Timeout for connection (default: 60)");
-    println!("  -t seconds               Terminate process after specified seconds");
-    println!("  -killhung                Kill process if hung");
-    println!();
-    println!("Priority:");
-    println!("  -realtime / -r           Run with REALTIME priority");
-    println!("  -high                    Run with HIGH priority");
-    println!("  -abovenormal / -an       Run with ABOVE_NORMAL priority");
-    println!("  -belownormal / -bn       Run with BELOW_NORMAL priority");
-    println!("  -low / -idle             Run with IDLE priority");
-    println!();
-    println!("Processor Affinity:");
-    println!("  -a processors            Run on specified processors, 1-based (e.g., 1,2 or 1-3)");
-    println!();
-    println!("Console:");
-    println!("  -x                       Show UI on the Winlogon desktop (requires -s)");
-    println!("  -h / -elevated           Run with the elevated (linked) token");
-    println!();
-    println!("Service:");
-    println!("  -r name                  Use this service name (default psexec_rs_<hex>, alias -sname)");
-    println!("  -sdname name             Use this service display name");
-    println!("  -rpath path              Path to Psexec_rs on remote");
-    println!();
-    println!("I/O Redirection:");
-    println!("  -stdin file              Redirect stdin from file");
-    println!("  -stdout file             Redirect stdout to file");
-    println!("  -stderr file             Redirect stderr to file");
-    println!();
-    println!("Other:");
-    println!("  -accepteula              Accept EULA");
-    println!("  -background / -bg        Background mode (CPU=Idle, memory=Low, I/O=VeryLow; -low differs only in memory/I/O)");
-    println!();
-    println!("Exit codes (tool errors are negative; child exit codes pass through):");
-    println!("  -1 internal   -2 args      -3 local spawn  -4 ADMIN$ copy  -5 timeout");
-    println!("  -6 service    -7 pipe      -8 app copy     -9 remote spawn -10 timeout exceeded");
-    println!("  -11 interrupted           -12 authentication failed");
-    println!();
-    println!("Examples:");
-    println!("  psexec_rs \\\\server cmd");
-    println!("  psexec_rs \\\\server1,server2 -u admin -p pass -s cmd");
-    println!("  psexec_rs \\\\server -i 1 -d notepad");
-    println!("  psexec_rs \\\\server -c -f app.exe arg1 arg2");
-    println!("  psexec_rs @computers.txt -u domain\\\\user -p pass -s powershell");
-    println!();
+    tprintln!("Psexec_rs - Execute processes remotely");
+    tprintln!();
+    tprintln!("Usage: psexec_rs [\\\\computer[,computer[,...]] | @file] [options] program [arguments]");
+    tprintln!();
+    tprintln!("Options:");
+    tprintln!("  -? /? --help             Show this help");
+    tprintln!("  -u user                  Username for authentication");
+    tprintln!("  -p password              Password for authentication");
+    tprintln!("  --profile name           Password from Credential Manager (psexec_rs/<name>, requires -u)");
+    tprintln!("  --encoding mode          Output encoding: auto|utf8|cp932|sjis|raw (default auto)");
+    tprintln!("  --console-encoding mode  Local output encoding: auto|utf8|cp932|raw (default auto).");
+    tprintln!("                           --encoding decodes the child; this encodes our own output");
+    tprintln!("  --hyperlink mode         OSC 8 links for http(s) URLs: auto|always|never (default auto)");
+    tprintln!("  --dry-run                Resolve and print the plan without connecting");
+    tprintln!("  --parallel N             Run up to N hosts concurrently (1..=16, default 1)");
+    tprintln!("  -ntlm                    Use NTLM authentication");
+    tprintln!("  -k / -kerberos           Use Kerberos authentication");
+    tprintln!();
+    tprintln!("Process Execution:");
+    tprintln!("  -s                       Run as SYSTEM account (with -i: SYSTEM in the target session)");
+    tprintln!("  -i [session]             Run interactively (optionally specify session ID)");
+    tprintln!("  -l                       Run with limited privileges (low integrity)");
+    tprintln!("  -noprofile               Do not load user profile");
+    tprintln!();
+    tprintln!("File Copy:");
+    tprintln!("  -c [-f|-v]               Copy program to remote and execute");
+    tprintln!("                           -f: Force copy (overwrite existing)");
+    tprintln!("                           -v: Copy only if newer or different version");
+    tprintln!("  -csrc path               Copy from this local path");
+    tprintln!();
+    tprintln!("Working Environment:");
+    tprintln!("  -w directory             Set working directory");
+    tprintln!("  -e VAR=VALUE             Set environment variable");
+    tprintln!();
+    tprintln!("Process Control:");
+    tprintln!("  -d                       Don't wait for process to terminate");
+    tprintln!("  -n seconds               Timeout for connection (default: 60)");
+    tprintln!("  -t seconds               Terminate process after specified seconds");
+    tprintln!("  -killhung                Kill process if hung");
+    tprintln!();
+    tprintln!("Priority:");
+    tprintln!("  -realtime / -r           Run with REALTIME priority");
+    tprintln!("  -high                    Run with HIGH priority");
+    tprintln!("  -abovenormal / -an       Run with ABOVE_NORMAL priority");
+    tprintln!("  -belownormal / -bn       Run with BELOW_NORMAL priority");
+    tprintln!("  -low / -idle             Run with IDLE priority");
+    tprintln!();
+    tprintln!("Processor Affinity:");
+    tprintln!("  -a processors            Run on specified processors, 1-based (e.g., 1,2 or 1-3)");
+    tprintln!();
+    tprintln!("Console:");
+    tprintln!("  -x                       Show UI on the Winlogon desktop (requires -s)");
+    tprintln!("  -h / -elevated           Run with the elevated (linked) token");
+    tprintln!();
+    tprintln!("Service:");
+    tprintln!("  -r name                  Use this service name (default psexec_rs_<hex>, alias -sname)");
+    tprintln!("  -sdname name             Use this service display name");
+    tprintln!("  -rpath path              Path to Psexec_rs on remote");
+    tprintln!();
+    tprintln!("I/O Redirection:");
+    tprintln!("  -stdin file              Redirect stdin from file");
+    tprintln!("  -stdout file             Redirect stdout to file");
+    tprintln!("  -stderr file             Redirect stderr to file");
+    tprintln!();
+    tprintln!("Other:");
+    tprintln!("  -accepteula              Accept EULA");
+    tprintln!("  -background / -bg        Background mode (CPU=Idle, memory=Low, I/O=VeryLow; -low differs only in memory/I/O)");
+    tprintln!();
+    tprintln!("Exit codes (tool errors are negative; child exit codes pass through):");
+    tprintln!("  -1 internal   -2 args      -3 local spawn  -4 ADMIN$ copy  -5 timeout");
+    tprintln!("  -6 service    -7 pipe      -8 app copy     -9 remote spawn -10 timeout exceeded");
+    tprintln!("  -11 interrupted           -12 authentication failed");
+    tprintln!();
+    tprintln!("Examples:");
+    tprintln!("  psexec_rs \\\\server cmd");
+    tprintln!("  psexec_rs \\\\server1,server2 -u admin -p pass -s cmd");
+    tprintln!("  psexec_rs \\\\server -i 1 -d notepad");
+    tprintln!("  psexec_rs \\\\server -c -f app.exe arg1 arg2");
+    tprintln!("  psexec_rs @computers.txt -u domain\\\\user -p pass -s powershell");
+    tprintln!();
 }
 
 #[cfg(test)]

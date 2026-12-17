@@ -110,7 +110,7 @@ fn self_cleanup(app: &str) {
                 spawn::move_file_delay_until_reboot(p);
             }
         }
-        eprintln!("[!] self-delete helper failed; scheduled deletion at reboot");
+        teprintln!("[!] self-delete helper failed; scheduled deletion at reboot");
     }
 }
 
@@ -141,7 +141,7 @@ fn run_body() {
     let mut session = match session::open(&base) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("[!] session setup failed: {}", e);
+            teprintln!("[!] session setup failed: {}", e);
             report(SERVICE_STOPPED, 0, 1);
             return;
         }
@@ -258,7 +258,7 @@ pub fn service_main() -> i32 {
 
     // SCM 以外（コンソール）から起動された場合は直接実行する
     if unsafe { GetLastError() } == ERROR_FAILED_SERVICE_CONTROLLER_CONNECT {
-        eprintln!("[!] not started by SCM; running service body directly");
+        teprintln!("[!] not started by SCM; running service body directly");
         // Ctrl-C で STOP を立てる
         unsafe {
             windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(ctrl), 1);

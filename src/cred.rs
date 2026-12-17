@@ -23,7 +23,7 @@ pub fn main(args: &[String]) -> i32 {
         Some("del") | Some("delete") | Some("rm") => del(args.get(1).map(|s| s.as_str())),
         Some("list") | Some("ls") => list(),
         _ => {
-            eprintln!("usage: psexec_rs cred <set|del|list> [profile]");
+            teprintln!("usage: psexec_rs cred <set|del|list> [profile]");
             EXIT_ARGS
         }
     }
@@ -31,40 +31,40 @@ pub fn main(args: &[String]) -> i32 {
 
 fn set(profile: Option<&str>) -> i32 {
     let Some(profile) = profile.filter(|p| !p.is_empty()) else {
-        eprintln!("[!] cred set: profile を指定してください");
+        teprintln!("[!] cred set: profile を指定してください");
         return EXIT_ARGS;
     };
     let password = match crate::client::prompt_password() {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("[!] {}", e);
+            teprintln!("[!] {}", e);
             return e.code();
         }
     };
     if password.is_empty() {
-        eprintln!("[!] cred set: パスワードが空です");
+        teprintln!("[!] cred set: パスワードが空です");
         return EXIT_ARGS;
     }
     if write(profile, &password) {
-        eprintln!("[+] cred set: {}", target_name(profile));
+        teprintln!("[+] cred set: {}", target_name(profile));
         0
     } else {
-        eprintln!("[!] cred set: CredWrite に失敗しました (os error {})", last_error());
+        teprintln!("[!] cred set: CredWrite に失敗しました (os error {})", last_error());
         -1
     }
 }
 
 fn del(profile: Option<&str>) -> i32 {
     let Some(profile) = profile.filter(|p| !p.is_empty()) else {
-        eprintln!("[!] cred del: profile を指定してください");
+        teprintln!("[!] cred del: profile を指定してください");
         return EXIT_ARGS;
     };
     let target = Wide::new(&target_name(profile));
     if unsafe { CredDeleteW(target.pcwstr(), CRED_TYPE_GENERIC, 0) } != 0 {
-        eprintln!("[+] cred del: {}", target_name(profile));
+        teprintln!("[+] cred del: {}", target_name(profile));
         0
     } else {
-        eprintln!("[!] cred del: 見つかりません (os error {})", last_error());
+        teprintln!("[!] cred del: 見つかりません (os error {})", last_error());
         -1
     }
 }
@@ -85,7 +85,7 @@ fn list() -> i32 {
             }
             let name = from_wide_ptr((*cred).TargetName);
             if let Some(p) = name.strip_prefix(CRED_PREFIX) {
-                println!("{}", p);
+                tprintln!("{}", p);
             }
         }
         CredFree(ptr as *const _);
