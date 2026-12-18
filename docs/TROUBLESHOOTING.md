@@ -98,6 +98,7 @@ sweep（古い転送ファイルと孤児サービスの掃除）は `connect` �
 | 発生元 | Win32 | 終了コード |
 |---|---|---|
 | `WNetAddConnection2W` | 1326 / 5 | `-12` |
+| `WNetAddConnection2W` | 1219（`-u` 明示時、既存セッションと資格情報競合） | `-12`（`net use \\host\IPC$ /delete` を案内） |
 | `CreateServiceW` | 1069 | `-12` |
 | `WNetAddConnection2W` | 53（共有なし） | `-4` |
 | `WNetAddConnection2W` | 1231（到達不能）/ `-n` プローブ timeout | `-5` |

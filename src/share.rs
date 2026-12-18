@@ -98,13 +98,46 @@ impl Drop for Session {
     }
 }
 
+/// `WNetAddConnection2W` が 1219（既存セッションの資格情報競合）を返したときの扱い。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Conflict1219 {
+    /// 資格情報を明示していないので、既存セッションの identity のまま続行する。
+    Allow,
+    /// `-u` を明示したので、既存セッションの identity で走らせず認証失敗にする。
+    AuthFail,
+}
+
+impl Conflict1219 {
+    fn result(self, host: &str) -> Result<()> {
+        match self {
+            Self::Allow => Ok(()),
+            Self::AuthFail => Err(PsexecRsError::Auth(format!(
+                "既存の SMB セッションが別の資格情報で張られています (1219)。\n    net use \\\\{}\\IPC$ /delete してから再実行してください。",
+                host
+            ))),
+        }
+    }
+}
+
+/// 1219 の判定。`-u` 明示時だけ失敗にする。
+///
+/// `WNetCancelConnection2W` で張り直す案は採らない。ユーザーが自分で張った
+/// 既存セッションを黙って切ることになり、別の事故になるため。
+fn classify_1219(explicit_cred: bool) -> Conflict1219 {
+    if explicit_cred {
+        Conflict1219::AuthFail
+    } else {
+        Conflict1219::Allow
+    }
+}
+
 fn connect_one(
     host: &str,
     share: &str,
     user: Option<&str>,
     pass: Option<&str>,
     kind: u32,
-) -> Result<String> {
+) -> Result<(String, bool)> {
     let mut remote = Wide::new(&format!("\\\\{}\\{}", host, share));
     let user_w = user.map(Wide::new);
     // drop でゼロ化される（早期 return でも潰れる）
@@ -130,8 +163,15 @@ fn connect_one(
         )
     };
 
-    if rc == 0 || rc == ERROR_SESSION_CREDENTIAL_CONFLICT {
-        Ok(format!("\\\\{}\\{}", host, share))
+    let path = format!("\\\\{}\\{}", host, share);
+    if rc == 0 {
+        Ok((path, true))
+    } else if rc == ERROR_SESSION_CREDENTIAL_CONFLICT {
+        classify_1219(user.is_some()).result(host)?;
+        // 既存セッションを利用しただけで、こちらで張った接続ではない。
+        // Drop で WNetCancelConnection2W を呼ぶと、ユーザーが自分で張った
+        // 既存セッションを切ってしまうため、後始末の対象にしない。
+        Ok((path, false))
     } else if rc == ERROR_LOGON_FAILURE || rc == ERROR_ACCESS_DENIED {
         // 認証失敗（資格情報が違う / アクセス権不足）。5 も返るため断定はしない。
         Err(PsexecRsError::Auth(format!(
@@ -243,8 +283,14 @@ pub fn probe_smb(host: &str, timeout_secs: u32) -> Result<()> {
 /// SCM 用に IPC$、コピー用に ADMIN$ へ接続する。
 pub fn open(host: &str, user: Option<&str>, pass: Option<&str>) -> Result<Session> {
     let mut s = Session { host: host.to_string(), connected: Vec::new() };
-    s.connected.push(connect_one(host, "IPC$", user, pass, RESOURCETYPE_ANY)?);
-    s.connected.push(connect_one(host, "ADMIN$", user, pass, RESOURCETYPE_DISK)?);
+    let (ipc, added_ipc) = connect_one(host, "IPC$", user, pass, RESOURCETYPE_ANY)?;
+    if added_ipc {
+        s.connected.push(ipc);
+    }
+    let (admin, added_admin) = connect_one(host, "ADMIN$", user, pass, RESOURCETYPE_DISK)?;
+    if added_admin {
+        s.connected.push(admin);
+    }
     Ok(s)
 }
 
@@ -454,6 +500,25 @@ pub fn delete_remote(&self, file_name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classify_1219_with_explicit_cred_is_auth_failure() {
+        let c = classify_1219(true);
+        assert_eq!(c, Conflict1219::AuthFail);
+        let err = c.result("srv01").unwrap_err();
+        assert_eq!(err.code(), crate::error::EXIT_AUTH);
+        let msg = err.to_string();
+        assert!(msg.contains("1219"), "msg={msg}");
+        assert!(msg.contains("srv01"), "msg={msg}");
+        assert!(msg.contains("net use \\\\srv01\\IPC$ /delete"), "msg={msg}");
+    }
+
+    #[test]
+    fn classify_1219_without_explicit_cred_is_allowed() {
+        let c = classify_1219(false);
+        assert_eq!(c, Conflict1219::Allow);
+        assert!(c.result("srv01").is_ok());
+    }
 
     #[test]
     fn sha256_of_known_bytes() {

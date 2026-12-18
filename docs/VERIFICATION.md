@@ -18,6 +18,9 @@
 |------|------|
 | `-l -i cmd /c whoami /groups`（`\\127.0.0.1`、K25099 の昇格ワーカー経由、21:5x） | rc=0、`BUILTIN\Administrators` は「拒否のみに使用するグループ」（deny-only）、`Mandatory Label\Low Mandatory Level`、警告なし（検査を `-l` 全体に広げても誤警告なし） |
 | `-l -s cmd /c whoami /groups`（同上） | rc=0、`nt authority\system`、Administrators は有効だが `-l -s` は SYSTEM 起動のため検査対象外（警告なし） |
+| 既存 SMB セッション（`net use \\127.0.0.1\IPC$`、現在の identity）ありで `-u KAICO\DCADMIN03 -p <redacted> cmd /c whoami`（#076 修正前） | rc=-6（`StartServiceW` 1069）。`WNetAddConnection2W` の 1219 を成功扱いにして既存セッションのまま先へ進み、後段のサービスログオン失敗になっていた（黙殺を確認） |
+| 同上（#076 修正後） | rc=-12、stderr に `既存の SMB セッションが別の資格情報で張られています (1219)。` と `net use \\127.0.0.1\IPC$ /delete してから再実行してください。`。既存の `net use` は残り、テスト後に手動 delete が成功（自動切断されない） |
+| `-u` なしで同上（`cmd /c whoami`） | rc=0、`kaico\hiroki.kogarumai`（既存セッションの identity で実行、従来どおり成功扱い） |
 | `tests/diag.ps1` | ALL OK（pass 37、`-l -i` の deny-only 検査と非昇格コンソールの誤警告なしを含む） |
 
 ### v0.4.0（2026-12-14、DC 復旧後）
