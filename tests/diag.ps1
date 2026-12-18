@@ -265,25 +265,44 @@ function Run-CliRaw {
 }
 $jpText = [string]::Concat([char]0x65E5, [char]0x672C, [char]0x8A9E, [char]0x30C6, [char]0x30B9, [char]0x30C8)
 $cp932 = [System.Text.Encoding]::GetEncoding(932)
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PsexecRsDiagCp {
+    [DllImport("kernel32.dll")] public static extern uint GetConsoleOutputCP();
+}
+'@
+$consoleCp = [PsexecRsDiagCp]::GetConsoleOutputCP()
+$encDir = Join-Path $env:TEMP 'psexec_rs_diag_enc'
+New-Item -ItemType Directory -Force -Path $encDir | Out-Null
+$encFile = Join-Path $encDir 'cp932.txt'
+$cp932Bytes = $cp932.GetBytes($jpText + "`r`n")
+[IO.File]::WriteAllBytes($encFile, $cp932Bytes)
 $hdr = [System.Text.Encoding]::ASCII.GetBytes("=== 127.0.0.1 ===`n")
-$expChild = $cp932.GetBytes($jpText + "`r`n")
+# auto: console CP != 65001 -> passthrough CP932; CP 65001 -> sniff CP932 and emit UTF-8.
+$expChild = if ($consoleCp -eq 65001) { $script:Utf8NoBom.GetBytes($jpText + "`r`n") } else { $cp932Bytes }
 $expAll = New-Object byte[] ($hdr.Length + $expChild.Length)
 [Array]::Copy($hdr, 0, $expAll, 0, $hdr.Length)
 [Array]::Copy($expChild, 0, $expAll, $hdr.Length, $expChild.Length)
-$rA = Run-CliRaw @('--encoding', 'auto', '\\127.0.0.1', 'cmd', '/c', 'echo', $jpText)
+$rA = Run-CliRaw @('--encoding', 'auto', '\\127.0.0.1', 'cmd', '/c', 'type', $encFile)
 $okA = ($rA.rc -eq 0 -and $rA.out.Length -eq $expAll.Length)
 if ($okA) {
     for ($i = 0; $i -lt $expAll.Length; $i++) { if ($rA.out[$i] -ne $expAll[$i]) { $okA = $false; break } }
 }
-if ($okA) { Ok 'auto child output equals CP932 bytes' }
-else { Bad "auto child output rc=$($rA.rc) got=[$([BitConverter]::ToString($rA.out))] exp=[$([BitConverter]::ToString($expAll))] err=[$($rA.err)]" }
-$rR = Run-CliRaw @('--encoding', 'raw', '\\127.0.0.1', 'cmd', '/c', 'echo', $jpText)
-$okR = ($rR.rc -eq 0 -and $rR.out.Length -eq $expAll.Length)
+if ($okA) { Ok "auto child output matches console CP plan (cp=$consoleCp)" }
+else { Bad "auto child output cp=$consoleCp rc=$($rA.rc) got=[$([BitConverter]::ToString($rA.out))] exp=[$([BitConverter]::ToString($expAll))] err=[$($rA.err)]" }
+# raw: always child raw bytes (CP932 file) regardless of console CP.
+$expRaw = New-Object byte[] ($hdr.Length + $cp932Bytes.Length)
+[Array]::Copy($hdr, 0, $expRaw, 0, $hdr.Length)
+[Array]::Copy($cp932Bytes, 0, $expRaw, $hdr.Length, $cp932Bytes.Length)
+$rR = Run-CliRaw @('--encoding', 'raw', '\\127.0.0.1', 'cmd', '/c', 'type', $encFile)
+$okR = ($rR.rc -eq 0 -and $rR.out.Length -eq $expRaw.Length)
 if ($okR) {
-    for ($i = 0; $i -lt $expAll.Length; $i++) { if ($rR.out[$i] -ne $expAll[$i]) { $okR = $false; break } }
+    for ($i = 0; $i -lt $expRaw.Length; $i++) { if ($rR.out[$i] -ne $expRaw[$i]) { $okR = $false; break } }
 }
 if ($okR) { Ok 'raw child output equals child raw CP932 bytes' }
-else { Bad "raw child output rc=$($rR.rc) got=[$([BitConverter]::ToString($rR.out))] exp=[$([BitConverter]::ToString($expAll))] err=[$($rR.err)]" }
+else { Bad "raw child output rc=$($rR.rc) got=[$([BitConverter]::ToString($rR.out))] exp=[$([BitConverter]::ToString($expRaw))] err=[$($rR.err)]" }
+Remove-Item -Recurse -Force -Path $encDir -ErrorAction SilentlyContinue
 $rU = Run-CliRaw @('--bogus-option', 'cmd')
 if ($rU.rc -eq -2 -and $rU.err -match 'unknown option: --bogus-option') { Ok 'unknown option exits -2' }
 else { Bad "unknown option rc=$($rU.rc) err=[$($rU.err)]" }
