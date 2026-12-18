@@ -257,7 +257,7 @@ psexec_rs mcp --eval -        stdin から
 - 結果は `execute` と同じ形の JSON を stdout に出します（**常に UTF-8**。`--console-encoding` の対象外）。`file` に実行したパス（`--eval -` は `null`）が入ります
 - エラー枠は stderr に出て、`--render-errors` / `--color` / `--ascii` / `--width` / `--context-lines` / `--hyperlink` が効きます。`--hyperlink` が有効なら枠のパスを `file://` のリンクにします（`--console-encoding` で表せないパスはリンクしません）
 - 制限（`--mcp-js-time-limit` / `--mcp-time-limit` / メモリ / スタック / `--mcp-max-code`）と `--allow-host` は `execute` と同じです。`--mcp-max-code` 超のファイルは**読む前に** `too_large` で拒否します
-- 終了コード: 成功 `0` / 時間切れ `-14` / 引数・`too_large` `-2` / その他の JS エラー `-1`
+- 終了コード: 成功 `0` / 時間切れ `-14` / 引数・`too_large` `-2` / その他の JS エラー `-1` / Ctrl-C `-11`（実行中の子を停止し、進捗バーを消して端末を復元）
 
 ## 結果
 

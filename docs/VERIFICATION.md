@@ -23,6 +23,7 @@
 | 同上（#076 修正後） | rc=-12、stderr に `既存の SMB セッションが別の資格情報で張られています (1219)。` と `net use \\127.0.0.1\IPC$ /delete してから再実行してください。`。既存の `net use` は残り、テスト後に手動 delete が成功（自動切断されない） |
 | `-u` なしで同上（`cmd /c whoami`） | rc=0、`kaico\hiroki.kogarumai`（既存セッションの identity で実行、従来どおり成功扱い） |
 | `tests/diag.ps1` | ALL OK（pass 37、`-l -i` の deny-only 検査と非昇格コンソールの誤警告なしを含む） |
+| TTY 7 項目（2026-12-18 23:0x、実 conhost に `AttachConsole` して画面バッファとコンソールモードを自動採取。手入力の目視ではなく自動検証） | (1) 既定バー: 78 回描画→消去、`done ok=2 fail=0`、rc=0、VT_AFTER=0。(2) `encoding: "cp932"` 子出力: `日本語テスト` 正常、バー描画正常、`done ok=2 fail=0`、rc=0。(3) `--color=never`: バー描画、終了後 VT_AFTER=0（復帰）、rc=0。(4a) `NO_PROGRESS=1` / (4b) `--no-progress`: バー 0 回、rc=0、結果 ok=2。(5) Ctrl-C: rc=-11（raw 4294967285）、バー消去、`done ok=0 fail=2`、VT_AFTER=0（修正後）。(6) 非 TTY（`2>&1 | Out-String` 相当）: stderr 0 バイト、バー無し、rc=0、結果 ok=2。(7) `--log-file` + `--log-level info`: バー正常、`done ok=2 fail=0`、`tty.log` は UTF-8 6 行。補助: `--log-level info`（ログ stderr）でログ行とバーの併走・再描画を確認 |
 | `--help` / 未実装フラグ警告（#074、`C:\Temp\psexec_rs-build\target\release\psexec_rs.exe`） | `cargo test --release` 167 passed（HELP_OPTIONS とパーサ受理・実行時警告の一致を検証）。実機 `--help` で `-ntlm` / `-k / -kerberos` / `-env` / `-killhung` / `-sdname` / `-rpath` / `-stdin` / `-stdout` / `-stderr` に `(未実装)`、`-e / -noprofile` と `-realtime` の正しい表記、`-n` 既定 30 秒を確認。`-ntlm` / `-killhung` / `-stdout` / `-k` の実行で `[!] <flag>: 未実装（無視されます）` を確認 |
 
 ### v0.4.0（2026-12-14、DC 復旧後）

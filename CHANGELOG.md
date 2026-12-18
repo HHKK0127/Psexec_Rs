@@ -22,6 +22,7 @@
 - **`-l -i` でも Administrators の deny-only 検査を行う（#075）**: `-l` の検査を `used_session_token` ではなく `-l` 指定そのものに紐づけ、`-l -i` で Administrators が deny-only でない場合に警告を出す（`-l -s` は SYSTEM 起動のため対象外）。`tests/diag.ps1` に `-l -i` の `whoami /groups` ケースと非昇格コンソールでの誤警告なし確認を追加。
 - **SMB 1219 の黙殺を止める（#076）**: `-u` を明示して `WNetAddConnection2W` が 1219（既存セッションの資格情報競合）を返したら `-12` にし、ホスト名と `net use \\<host>\IPC$ /delete` の対処を出す。`-u` なしの 1219 は従来どおり成功扱いとする。既存セッションを利用しただけの接続は後始末で切断しない。純粋関数 `classify_1219` の単体テスト 2 本と実機確認（`docs/VERIFICATION.md`）を追加。
 - **未実装フラグの扱いを統一（#074）**: `--help` の未実装オプション（`-ntlm` / `-k` / `-kerberos` / `-env` / `-killhung` / `-rpath` / `-sdname` / `-stdin` / `-stdout` / `-stderr`）に `(未実装)` を明記し、実行時はすべて `[!] <flag>: 未実装（無視されます）` を stderr に出して続行するようにした（`-ntlm` / `-killhung` の黙殺を解消、`-stdin/-stdout/-stderr` は個別警告）。ヘルプの `-e`（プロファイル非ロード）/ `-env`（環境変数）の食い違い、`-realtime / -r` の誤記載、`-n` の既定値（30 秒）を修正。`--help` を単一定数 `HELP_OPTIONS` から生成し、全ヘルプ項目がパーサに受理され実装済み／未実装の別と実行時警告が一致することを単体テストで検証。
+- **`mcp --eval` の Ctrl-C と `--color=never` の VT 復帰（#059）**: `--eval` 実行中の Ctrl-C で子を停止し、進捗バーを消して端末を復元し、終了コード `-11` を返すようにした（`client::install_ctrl_handler` を CLI と共有）。また進捗バー表示前に `terminal::ensure_vt()` で元のコンソールモードを記録し、`--color=never` でも終了後に VT モードが戻るようにした（indicatif/console が色判定の初期化で VT モードを直接変えるため）。
 
 ### ドキュメント
 

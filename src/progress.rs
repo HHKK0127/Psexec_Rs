@@ -162,6 +162,9 @@ impl RunProgress {
         if bar.is_hidden() {
             return Self::empty();
         }
+        // `console` crate が色判定の初期化で VT モードを直接変えるため、
+        // バーを描き始める前に元のモードを記録しておき終了時に戻す。
+        crate::terminal::ensure_vt();
         let style = ProgressStyle::with_template(TEMPLATE)
             .expect("valid progress template")
             .progress_chars("=>-")

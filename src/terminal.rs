@@ -328,6 +328,16 @@ pub fn current() -> Terminal {
 /// 有効化したコンソールモード（handle, 元のモード）。終了時に戻す。
 static VT_STATE: OnceLock<std::sync::Mutex<Vec<(isize, u32)>>> = OnceLock::new();
 
+/// VT モードを有効化して元のモードを記録する（TTY の進捗バー表示前にも呼ぶ）。
+///
+/// `console` crate（indicatif 経由）が `colors_enabled_stderr()` の初期化で
+/// `SetConsoleMode(ENABLE_VIRTUAL_TERMINAL_PROCESSING)` を直接呼び、元のモードを
+/// 戻さないことがある。`--color=never` で `terminal::init` が VT を触らない場合でも
+/// バーを出す前にここで元のモードを記録しておき、終了時に `restore()` で戻す。
+pub(crate) fn ensure_vt() {
+    enable_vt();
+}
+
 /// Windows のコンソールで ANSI/OSC を解釈させる（anstream 経由でない書き出しのため）。
 /// 元のモードを保存し、`restore()` で戻す。
 fn enable_vt() {

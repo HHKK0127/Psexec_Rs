@@ -162,9 +162,7 @@ pub fn run(opts: &RunOptions) -> i32 {
     // Ctrl-C ハンドラはここで 1 回だけ登録する（ホストごとに登録しない）。
     // 送信先の制御パイプは各中継が `CTRL_HANDLE` を更新し、並列でも `INTERRUPTED`
     // 経由で全ホストに効く。
-    unsafe {
-        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_ctrl), 1);
-    }
+    install_ctrl_handler();
 
     // ホストごとにプロンプトが出ないよう、ここで1回だけ解決する。
     let password = match resolve_password(opts) {
@@ -1128,6 +1126,19 @@ fn log_error_hint(host: &str, e: &PsexecRsError) {
     if let Some(h) = e.hint() {
         crate::log_error!("[!] {}: {}", host, h);
     }
+}
+
+/// Ctrl-C ハンドラを登録する（CLI と `mcp --eval` で共有）。
+/// ハンドラは `INTERRUPTED` を立てて現在の中継へ STOP を送る。
+pub(crate) fn install_ctrl_handler() {
+    unsafe {
+        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_ctrl), 1);
+    }
+}
+
+/// Ctrl-C を受けたか（`mcp --eval` の終了コード判定に使う）。
+pub(crate) fn was_interrupted() -> bool {
+    INTERRUPTED.load(Ordering::Relaxed)
 }
 
 /// Ctrl-C でサービスへ STOP を送る。

@@ -512,6 +512,10 @@ fn run_eval(spec: &str, ctx: &Ctx) -> i32 {
         }
     };
     let frame_path = if spec == "-" { "stdin" } else { spec };
+    // `--eval` の実行中に Ctrl-C を受けたら、子を止めてバーを消し、端末を復元して
+    // 終了コード -11 を返す（CLI と同じ扱い）。ハンドラ未登録だと Windows の既定動作で
+    // プロセスが即終了し、進捗バーが残ったまま VT モードも戻らない。
+    crate::client::install_ctrl_handler();
     let (mut body, frame, is_err) = run_script(&script, &ctx.limits, ctx, false, frame_path);
     if let Some(obj) = body.as_object_mut() {
         obj.insert("file".to_string(), file_field);
@@ -523,6 +527,8 @@ fn run_eval(spec: &str, ctx: &Ctx) -> i32 {
     }
     if is_err {
         exit_code_for(&body)
+    } else if crate::client::was_interrupted() {
+        crate::error::EXIT_INTERRUPTED
     } else {
         0
     }
