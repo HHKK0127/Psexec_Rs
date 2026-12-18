@@ -2,20 +2,26 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
-## [Unreleased]
+## [1.1.0] - 2026-12-18
+
+### 追加
+
+- **ローカル出力の符号化と OSC 8 ハイパーリンク（#052 / #058）**: `--console-encoding auto|utf8|cp932|raw`（psexec_rs 自身のローカル出力の符号化。子出力の復号 `--encoding` とは別物）と `--hyperlink auto|always|never`（stderr のエラー枠の http(s) URL を OSC 8 リンクにする）を追加。VT モードの保存・復帰、JSON 出力は常に UTF-8 固定。
+- **`psexec.runAll` の進捗バー（#059）**: stderr が TTY のときだけ表示（ASCII 固定）。`--no-progress` / `NO_PROGRESS`（非空）/ `TERM=dumb` で抑止し、ログ行はバーを一時停止して書く。
+- **`mcp --eval` CLI 評価器（#060）**: MCP クライアント無しでスクリプトを 1 回実行する `psexec_rs mcp --eval <file>|-` を追加。`execute` と同じ JSON を UTF-8 で出力し、エラー枠は `--render-errors` / `--hyperlink` などが効く。
 
 ### 変更
 
-- **末尾ホストの認識（PsExec 互換）**: ホストは先頭でも末尾でもよい。オプションの値を除き、最初の `\\` 始まりをホストとする（例: `psexec_rs -t 30 -h cmd /c hostname \\srv01`）。副作用: ホスト未指定で先頭に UNC を置くとホストとして食われる（PsExec 同挙動）。ローカル実行で UNC を渡すときは `\\127.0.0.1` を明示するか `-w` を使う。
-- **子出力の符号化修正**: 子出力の中継を `GetConsoleOutputCP()` 基準の書き出しに統一。`--encoding auto` はコンソール CP が 65001 以外なら sniff せずその CP のまま（CP932 コンソールでは CP932 素通し）、65001（またはコンソール無し）のときだけ UTF-8 を sniff。`raw` は生バイト素通し、`--console-encoding` は psexec_rs 自身のローカル出力のみ。`--parallel` も同じ解決に統一。未知の `-` / `--` オプションは `unknown option: ...` で終了コード `-2` にし、`-nobanner` は no-op として受理。
-- **子出力の符号化まわりの不具合修正**: 単一ダッシュの `-log-file` / `-log-level` / `-log-max-bytes` の値を末尾ホスト走査から保護。符号化できない文字の警告を端末符号化に統一。子出力の `WriteFile` 部分書き込みに対応。
-- **子プロセスの引用符付き引数を保持**: リモート実行でコマンドラインを再構築するとき、各引数を Windows の規則（`CommandLineToArgvW` / MSVC CRT）で引用符囲みするようにした（`quote_windows_arg` / `join_windows_args`）。`cmd /c dir "C:\Program Files"` や `powershell -File "C:\Program Files\x.ps1"` で空白を含む引数の引用符が落ちなくなる。単体テストと `tests/diag.ps1` の実機テストを追加。
+- **末尾ホストの認識（PsExec 互換、#069）**: ホストは先頭でも末尾でもよい。オプションの値を除き、最初の `\\` 始まりをホストとする（例: `psexec_rs -t 30 -h cmd /c hostname \\srv01`）。副作用: ホスト未指定で先頭に UNC を置くとホストとして食われる（PsExec 同挙動）。ローカル実行で UNC を渡すときは `\\127.0.0.1` を明示するか `-w` を使う。
+- **子出力の符号化修正（#071）**: 子出力の中継を `GetConsoleOutputCP()` 基準の書き出しに統一。`--encoding auto` はコンソール CP が 65001 以外なら sniff せずその CP のまま（CP932 コンソールでは CP932 素通し）、65001（またはコンソール無し）のときだけ UTF-8 を sniff。`raw` は生バイト素通し、`--console-encoding` は psexec_rs 自身のローカル出力のみ。`--parallel` も同じ解決に統一。未知の `-` / `--` オプションは `unknown option: ...` で終了コード `-2` にし、`-nobanner` は no-op として受理。
+- **子出力の符号化まわりの不具合修正（#072）**: 単一ダッシュの `-log-file` / `-log-level` / `-log-max-bytes` の値を末尾ホスト走査から保護。符号化できない文字の警告を端末符号化に統一。子出力の `WriteFile` 部分書き込みに対応。
+- **子プロセスの引用符付き引数を保持（#073）**: リモート実行でコマンドラインを再構築するとき、各引数を Windows の規則（`CommandLineToArgvW` / MSVC CRT）で引用符囲みするようにした（`quote_windows_arg` / `join_windows_args`）。`cmd /c dir "C:\Program Files"` や `powershell -File "C:\Program Files\x.ps1"` で空白を含む引数の引用符が落ちなくなる。単体テストと `tests/diag.ps1` の実機テストを追加。
 
 ### 修正
 
-- **`-l -i` でも Administrators の deny-only 検査を行う**: `-l` の検査を `used_session_token` ではなく `-l` 指定そのものに紐づけ、`-l -i` で Administrators が deny-only でない場合に警告を出す（`-l -s` は SYSTEM 起動のため対象外）。`tests/diag.ps1` に `-l -i` の `whoami /groups` ケースと非昇格コンソールでの誤警告なし確認を追加。
-- **SMB 1219 の黙殺を止める**: `-u` を明示して `WNetAddConnection2W` が 1219（既存セッションの資格情報競合）を返したら `-12` にし、ホスト名と `net use \\<host>\IPC$ /delete` の対処を出す。`-u` なしの 1219 は従来どおり成功扱いとする。既存セッションを利用しただけの接続は後始末で切断しない。純粋関数 `classify_1219` の単体テスト 2 本と実機確認（`docs/VERIFICATION.md`）を追加。
-- **未実装フラグの扱いを統一**: `--help` の未実装オプション（`-ntlm` / `-k` / `-kerberos` / `-env` / `-killhung` / `-rpath` / `-sdname` / `-stdin` / `-stdout` / `-stderr`）に `(未実装)` を明記し、実行時はすべて `[!] <flag>: 未実装（無視されます）` を stderr に出して続行するようにした（`-ntlm` / `-killhung` の黙殺を解消、`-stdin/-stdout/-stderr` は個別警告）。ヘルプの `-e`（プロファイル非ロード）/ `-env`（環境変数）の食い違い、`-realtime / -r` の誤記載、`-n` の既定値（30 秒）を修正。`--help` を単一定数 `HELP_OPTIONS` から生成し、全ヘルプ項目がパーサに受理され実装済み／未実装の別と実行時警告が一致することを単体テストで検証。
+- **`-l -i` でも Administrators の deny-only 検査を行う（#075）**: `-l` の検査を `used_session_token` ではなく `-l` 指定そのものに紐づけ、`-l -i` で Administrators が deny-only でない場合に警告を出す（`-l -s` は SYSTEM 起動のため対象外）。`tests/diag.ps1` に `-l -i` の `whoami /groups` ケースと非昇格コンソールでの誤警告なし確認を追加。
+- **SMB 1219 の黙殺を止める（#076）**: `-u` を明示して `WNetAddConnection2W` が 1219（既存セッションの資格情報競合）を返したら `-12` にし、ホスト名と `net use \\<host>\IPC$ /delete` の対処を出す。`-u` なしの 1219 は従来どおり成功扱いとする。既存セッションを利用しただけの接続は後始末で切断しない。純粋関数 `classify_1219` の単体テスト 2 本と実機確認（`docs/VERIFICATION.md`）を追加。
+- **未実装フラグの扱いを統一（#074）**: `--help` の未実装オプション（`-ntlm` / `-k` / `-kerberos` / `-env` / `-killhung` / `-rpath` / `-sdname` / `-stdin` / `-stdout` / `-stderr`）に `(未実装)` を明記し、実行時はすべて `[!] <flag>: 未実装（無視されます）` を stderr に出して続行するようにした（`-ntlm` / `-killhung` の黙殺を解消、`-stdin/-stdout/-stderr` は個別警告）。ヘルプの `-e`（プロファイル非ロード）/ `-env`（環境変数）の食い違い、`-realtime / -r` の誤記載、`-n` の既定値（30 秒）を修正。`--help` を単一定数 `HELP_OPTIONS` から生成し、全ヘルプ項目がパーサに受理され実装済み／未実装の別と実行時警告が一致することを単体テストで検証。
 
 ### ドキュメント
 
