@@ -10,12 +10,12 @@ The scope verified on real machines and the remaining untested items are summari
 
 ![Rust](https://img.shields.io/badge/Rust-1.93.1-red)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-blue)
-![Status](https://img.shields.io/badge/Status-1.0.0-blue)
+![Status](https://img.shields.io/badge/Status-1.1.0-blue)
 ![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-green)
 
 ## Implementation status
 
-**v1.0.0 has been released, and changes for the next version (1.1.0) are in development. This table is updated so that the README stays in sync with the implementation.**
+**v1.1.0 has been released. This table is updated so that the README stays in sync with the implementation.**
 
 | Feature | Status |
 |---|---|
@@ -251,7 +251,7 @@ cargo build --release
 - Visual Studio Build Tools with the "Desktop development with C++" workload (`cl.exe`) are required (Code Mode's QuickJS is built from C)
 - The first build only needs access to crates.io
 
-The binary is unsigned, so SmartScreen warns on first run. It is published on GitHub Releases, but no binary is attached (build it with `cargo build --release`).
+The binary is unsigned, so SmartScreen warns on first run. GitHub Releases provides `psexec_rs.exe` and `SHA256SUMS.txt`; verify the hash before running (or build it yourself with `cargo build --release`).
 
 ## How it works
 
@@ -356,7 +356,7 @@ Common symptoms and solutions are collected in [docs/TROUBLESHOOTING.md](docs/TR
 - [x] M6 Multiple hosts and remaining flags, polish
 - [x] 1.0.0 release (2026-12-17)
 - [x] Work for 1.1.0 (`--console-encoding` / `--hyperlink` / `mcp --eval` / progress bar / trailing host / child output encoding fixes)
-- [ ] 1.1.0 release
+- [x] 1.1.0 release (2026-12-18)
 
 ## Tests
 
