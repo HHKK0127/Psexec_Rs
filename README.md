@@ -73,8 +73,14 @@ psexec_rs \\computer[,computer2[,...] | @file]
           [-c [-f|-v]] [-w directory] [-d] [-t secs] [-r name]
           [-env KEY=VAL ...] [-<priority>] [-a n,n,...]
           [--encoding auto|utf8|cp932|raw] [--parallel n] [--dry-run]
-          cmd [arguments]
+          cmd [arguments] [\\computer[,computer2[,...]]]
 ```
+
+ホストは先頭でも末尾でもよい（PsExec 互換）。オプションの値を除き、最初の `\\` 始まりをホストとする
+（例: `psexec_rs -u user -p pass -h cmd /c hostname \\\\srv01`）。
+
+副作用: ホスト未指定で先頭に UNC を置くとホストとして食われる（PsExec 同挙動）。ローカル実行で UNC を
+渡すときは `\\127.0.0.1` を明示するか `-w` を使う。
 
 ### 例
 
@@ -93,6 +99,9 @@ psexec_rs \\srv01 -w C:\Temp cmd
 
 :: ローカルの exe を配布して実行
 psexec_rs \\srv01 -c -f .\tool.exe
+
+:: ホストは末尾でもよい（PsExec 互換）
+psexec_rs -t 30 -h cmd /c hostname \\srv01
 
 :: 待たずに起動（サービスは子の終了まで残る）
 psexec_rs \\srv01 -d -s notepad.exe

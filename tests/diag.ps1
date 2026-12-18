@@ -217,6 +217,32 @@ if ($rS.rc -eq 0 -and (Get-Field $jS 'return') -eq 2 -and $null -eq (Get-Field $
 $rM = Run-Eval @('--eval')
 if ($rM.rc -eq -2) { Ok '--eval without value: exit -2' } else { Bad "--eval missing rc=$($rM.rc)" }
 
+# 10. trailing host (#069, PsExec compatible): \\host after options/command.
+function Run-Cli {
+    param([string[]]$ArgList)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = ($ArgList | ForEach-Object { if ($_ -match '[\s|&<>^]') { '"' + ($_ -replace '"','\"') + '"' } else { $_ } }) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $ot = $p.StandardOutput.ReadToEndAsync()
+    $et = $p.StandardError.ReadToEndAsync()
+    $p.WaitForExit()
+    return @{ out = $ot.Result; err = $et.Result; rc = $p.ExitCode }
+}
+$rT1 = Run-Cli @('-t', '30', '-h', 'cmd', '/c', 'hostname', '\\127.0.0.1')
+if ($rT1.rc -eq 0 -and $rT1.out -match ('(?m)^' + [regex]::Escape($env:COMPUTERNAME) + '\s*$')) {
+    Ok 'tail host after options: -h cmd /c hostname \\127.0.0.1'
+} else { Bad "tail host after options rc=$($rT1.rc) out=[$($rT1.out)] err=[$($rT1.err)]" }
+$rT2 = Run-Cli @('-t', '30', '\\127.0.0.1', 'cmd', '/c', 'dir', '\\127.0.0.1\C$')
+if ($rT2.rc -eq 0 -and $rT2.out -match '\\127\.0\.0\.1\\C\$') {
+    Ok 'trailing UNC stays an argument: \\127.0.0.1 cmd /c dir \\127.0.0.1\C$'
+} else { Bad "trailing UNC rc=$($rT2.rc) out=[$($rT2.out)] err=[$($rT2.err)]" }
+
 Write-Host '----'
 if ($fail -gt 0) {
     Write-Host "FAILURES: $fail (pass $pass)" -ForegroundColor Red

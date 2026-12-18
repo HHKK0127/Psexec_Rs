@@ -158,9 +158,107 @@ impl CliArgs {
     }
 }
 
+/// Options whose next token is a value consumed during the pre-scan for a
+/// trailing `\\host` (not an app argument or host).
+fn takes_value(opt: &str) -> bool {
+    matches!(
+        opt,
+        "-u" | "-p" | "-w" | "-c" | "-t" | "-n" | "-a" | "-r" | "-g"
+            | "--log-file" | "--log-level" | "--log-max-bytes" | "--eval"
+            | "--console-encoding" | "--mcp-max-code"
+            // Existing CLI aliases that also consume one value.
+            | "-user" | "-pass" | "-password" | "-p@" | "-p@d"
+            | "-workingdir" | "-workingdirectory" | "-copy" | "-csrc"
+            | "-terminate" | "-timeout" | "-affinity" | "-processors"
+            | "-sname" | "-servicename" | "-rpath" | "-sdname" | "-servicedisplayname"
+            | "-env" | "-environment" | "-stdin" | "-stdout" | "-stderr"
+            | "-profile" | "--profile" | "-encoding" | "--encoding" | "--hyperlink"
+            | "-parallel" | "--parallel"
+    )
+}
+
+struct PreScan {
+    args: Vec<String>,
+    hosts: Option<Vec<String>>,
+    /// Positions in `args` that were consumed as an option value (aligned
+    /// with `args`). Such tokens must not be reclassified as `\\host`.
+    protected: Vec<bool>,
+}
+
+/// Pre-scan for the first unconsumed token that starts with `\\` (PsExec
+/// allows the host both before options and after the command). Only the
+/// first one is extracted; subsequent `\\` tokens stay for the main loop.
+fn prescan_tail_host(args: &[String]) -> PreScan {
+    let mut consumed = vec![false; args.len()];
+    let mut host_idx: Option<usize> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "-i" {
+            consumed[i] = true;
+            // `-i` takes an optional numeric session id. Do not eat a
+            // following `\\host` (or the command) when it is not numeric.
+            if i + 1 < args.len() && args[i + 1].parse::<i32>().is_ok() {
+                consumed[i + 1] = true;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if takes_value(a) {
+            consumed[i] = true;
+            if i + 1 < args.len() {
+                consumed[i + 1] = true;
+            }
+            i += 2;
+            continue;
+        }
+        if a.starts_with("\\\\") && a != "\\\\" && a != "\\\\*" {
+            host_idx = Some(i);
+            break;
+        }
+        i += 1;
+    }
+
+    if let Some(idx) = host_idx {
+        let hosts: Vec<String> = args[idx][2..]
+            .split(',')
+            .map(|s| s.to_string())
+            .collect();
+        let mut out = Vec::with_capacity(args.len() - 1);
+        let mut prot = Vec::with_capacity(args.len() - 1);
+        for (j, a) in args.iter().enumerate() {
+            if j == idx {
+                continue;
+            }
+            out.push(a.clone());
+            prot.push(consumed[j]);
+        }
+        PreScan {
+            args: out,
+            hosts: Some(hosts),
+            protected: prot,
+        }
+    } else {
+        PreScan {
+            args: args.to_vec(),
+            hosts: None,
+            protected: consumed,
+        }
+    }
+}
+
 /// Parse command line arguments with error handling
 pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
+    let pre = prescan_tail_host(args);
+    let args_owned = pre.args;
+    let args: &[String] = &args_owned;
+    let protected = pre.protected;
     let mut cli = CliArgs::new();
+    if let Some(hosts) = pre.hosts {
+        cli.computer_list = hosts;
+    }
     let mut i = 0;
 
     while i < args.len() {
@@ -187,8 +285,11 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                 return Ok(cli);
             }
 
-            // Computer list (\\computer or bare hostname as first positional)
-            arg if arg.starts_with("\\\\") => {
+            // Computer list (\\computer or bare hostname as first positional).
+            // A tail host is extracted by prescan_tail_host; this arm keeps
+            // handling later `\\` tokens (second and subsequent hosts) and
+            // `\\*`. A token that is an option value is never a host.
+            arg if arg.starts_with("\\\\") && !protected.get(i).copied().unwrap_or(false) => {
                 let computers: Vec<String> = arg[2..].split(',')
                     .map(|s| s.to_string())
                     .collect();
@@ -197,8 +298,12 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                         teprintln!("[!] \\\\* が優先されます（他のホスト指定は無視）");
                     }
                     cli.star_hosts = true;
+                    cli.computer_list = computers;
+                } else if cli.computer_list.is_empty() {
+                    cli.computer_list = computers;
+                } else {
+                    cli.computer_list.extend(computers);
                 }
-                cli.computer_list = computers;
             }
 
             // File with computer list
@@ -1297,5 +1402,104 @@ mod tests {
         assert!(cli.accept_eula);
         assert_eq!(cli.app, "cmd");
         assert_eq!(cli.app_args, vec!["/c", "whoami"]);
+    }
+    fn args_of(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn test_parse_tail_host_after_options_and_command() {
+        // -u u -p p -h -i cmd \\h: host is after every option and the command.
+        let args = args_of(&["-u", "u", "-p", "p", "-h", "-i", "cmd", "\\\\h"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.computer_list, vec!["h"]);
+        assert_eq!(cli.app, "cmd");
+        assert!(cli.app_args.is_empty());
+        assert!(cli.elevate);
+        assert!(cli.interactive);
+        assert_eq!(cli.session_id, None);
+        assert_eq!(cli.user.as_deref(), Some("u"));
+        assert_eq!(cli.password.as_deref(), Some("p"));
+    }
+
+    #[test]
+    fn test_parse_tail_host_with_command() {
+        let args = args_of(&["\\\\h", "cmd", "/c", "dir"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.computer_list, vec!["h"]);
+        assert_eq!(cli.app, "cmd");
+        assert_eq!(cli.app_args, vec!["/c", "dir"]);
+    }
+
+    #[test]
+    fn test_parse_tail_host_leaves_later_unc_as_arg() {
+        let args = args_of(&["\\\\h", "cmd", "/c", "dir", "\\\\s\\share"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.computer_list, vec!["h"]);
+        assert_eq!(cli.app, "cmd");
+        assert_eq!(cli.app_args, vec!["/c", "dir", "\\\\s\\share"]);
+    }
+
+    #[test]
+    fn test_parse_tail_host_i_numeric_consumes_session_only() {
+        let args = args_of(&["-i", "3", "cmd", "\\\\h"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.session_id, Some(3));
+        assert_eq!(cli.app, "cmd");
+        assert_eq!(cli.computer_list, vec!["h"]);
+    }
+
+    #[test]
+    fn test_parse_tail_host_i_non_numeric_does_not_consume_command() {
+        let args = args_of(&["-i", "cmd", "\\\\h"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        assert!(cli.interactive);
+        assert_eq!(cli.session_id, None);
+        assert_eq!(cli.app, "cmd");
+        assert_eq!(cli.computer_list, vec!["h"]);
+    }
+
+    #[test]
+    fn test_parse_tail_host_i_does_not_eat_host() {
+        let args = args_of(&["-i", "\\\\h", "cmd"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.computer_list, vec!["h"]);
+        assert_eq!(cli.app, "cmd");
+        assert!(cli.interactive);
+        assert_eq!(cli.session_id, None);
+    }
+
+    #[test]
+    fn test_parse_option_value_unc_is_not_host_for_copy() {
+        let args = args_of(&["-c", "\\\\s\\share\\a.exe", "\\\\h"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.computer_list, vec!["h"]);
+        assert!(cli.copy_files);
+        assert_eq!(cli.app, "\\\\s\\share\\a.exe");
+    }
+
+    #[test]
+    fn test_parse_option_value_unc_is_not_host_for_log_file() {
+        let args = args_of(&["--log-file", "\\\\s\\share\\l.txt", "\\\\h", "cmd"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.computer_list, vec!["h"]);
+        assert_eq!(cli.app, "cmd");
+        assert_eq!(cli.log.file.as_deref(), Some("\\\\s\\share\\l.txt"));
+    }
+
+    #[test]
+    fn test_parse_multiple_tail_and_leading_hosts() {
+        let args = args_of(&["\\\\a", "\\\\b", "cmd"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.computer_list, vec!["a", "b"]);
+        assert_eq!(cli.app, "cmd");
+    }
+
+    #[test]
+    fn test_parse_no_host_is_local() {
+        let args = args_of(&["cmd"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        assert!(cli.computer_list.is_empty());
+        assert_eq!(cli.app, "cmd");
     }
 }
