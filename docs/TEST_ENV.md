@@ -80,6 +80,7 @@ WSL から昇格コマンドをヘッドレスに実行するための常駐ワ�
 - `.cmd` の拡張子ディスパッチはしない。cmd を実行したいときは `req.ps1` の中で `cmd.exe /d /c ...` を呼ぶ
 - **1 リクエストの上限は 600 秒。** 超えたら子とその子孫を `taskkill /PID <pid> /T /F` で止め、`out.txt` に `TIMEOUT` を書いて次のリクエストを受け付ける（ハングした MCP がワーカーを道連れにしない）
 - WSL 側の `runreq.sh` もタイムアウト時にハングした `psexec_rs.exe` を WMI（`Win32_Process.Terminate`）で止める。非昇格からでも効く
+- **`req.ps1` の中で `Start-Process -NoNewWindow` を使わない。** 子はワーカーのリダイレクト済み stdout ハンドルを継承するため、`$p.Kill()` で親だけ殺すと孫（`net.exe` 等）がパイプを掴んだまま残り、ワーカーの `$outTask.Result` が永久に返らない（ワーカーが恒久停止する）。時間制限つきで外部コマンドを呼ぶときは `[Diagnostics.Process]` + `WaitForExit(ms)` とし、超過時は `taskkill /PID <pid> /T /F` で**ツリーごと**止める（2026-12-18 に `net use` で実際に踏んだ）
 
 ### 実行側の規約
 
