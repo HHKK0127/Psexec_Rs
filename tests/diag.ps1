@@ -243,6 +243,51 @@ if ($rT2.rc -eq 0 -and $rT2.out -match '\\127\.0\.0\.1\\C\$') {
     Ok 'trailing UNC stays an argument: \\127.0.0.1 cmd /c dir \\127.0.0.1\C$'
 } else { Bad "trailing UNC rc=$($rT2.rc) out=[$($rT2.out)] err=[$($rT2.err)]" }
 
+# 11. child output encoding (#071): auto -> CP932 bytes, raw -> child bytes.
+function Run-CliRaw {
+    param([string[]]$ArgList)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = ($ArgList | ForEach-Object { if ($_ -match '[\s|&<>^]') { '"' + ($_ -replace '"','\"') + '"' } else { $_ } }) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $p.StandardInput.Close()
+    $ms = New-Object System.IO.MemoryStream
+    $ot = $p.StandardOutput.BaseStream.CopyToAsync($ms)
+    $et = $p.StandardError.ReadToEndAsync()
+    $p.WaitForExit()
+    try { [void]$ot.Wait(30000) } catch {}
+    $bytes = $ms.ToArray()
+    return @{ out = $bytes; err = $et.Result; rc = $p.ExitCode }
+}
+$jpText = [string]::Concat([char]0x65E5, [char]0x672C, [char]0x8A9E, [char]0x30C6, [char]0x30B9, [char]0x30C8)
+$cp932 = [System.Text.Encoding]::GetEncoding(932)
+$hdr = [System.Text.Encoding]::ASCII.GetBytes("=== 127.0.0.1 ===`n")
+$expChild = $cp932.GetBytes($jpText + "`r`n")
+$expAll = New-Object byte[] ($hdr.Length + $expChild.Length)
+[Array]::Copy($hdr, 0, $expAll, 0, $hdr.Length)
+[Array]::Copy($expChild, 0, $expAll, $hdr.Length, $expChild.Length)
+$rA = Run-CliRaw @('--encoding', 'auto', '\\127.0.0.1', 'cmd', '/c', 'echo', $jpText)
+$okA = ($rA.rc -eq 0 -and $rA.out.Length -eq $expAll.Length)
+if ($okA) {
+    for ($i = 0; $i -lt $expAll.Length; $i++) { if ($rA.out[$i] -ne $expAll[$i]) { $okA = $false; break } }
+}
+if ($okA) { Ok 'auto child output equals CP932 bytes' }
+else { Bad "auto child output rc=$($rA.rc) got=[$([BitConverter]::ToString($rA.out))] exp=[$([BitConverter]::ToString($expAll))] err=[$($rA.err)]" }
+$rR = Run-CliRaw @('--encoding', 'raw', '\\127.0.0.1', 'cmd', '/c', 'echo', $jpText)
+$okR = ($rR.rc -eq 0 -and $rR.out.Length -eq $expAll.Length)
+if ($okR) {
+    for ($i = 0; $i -lt $expAll.Length; $i++) { if ($rR.out[$i] -ne $expAll[$i]) { $okR = $false; break } }
+}
+if ($okR) { Ok 'raw child output equals child raw CP932 bytes' }
+else { Bad "raw child output rc=$($rR.rc) got=[$([BitConverter]::ToString($rR.out))] exp=[$([BitConverter]::ToString($expAll))] err=[$($rR.err)]" }
+$rU = Run-CliRaw @('--bogus-option', 'cmd')
+if ($rU.rc -eq -2 -and $rU.err -match 'unknown option: --bogus-option') { Ok 'unknown option exits -2' }
+else { Bad "unknown option rc=$($rU.rc) err=[$($rU.err)]" }
+
 Write-Host '----'
 if ($fail -gt 0) {
     Write-Host "FAILURES: $fail (pass $pass)" -ForegroundColor Red

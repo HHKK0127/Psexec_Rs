@@ -369,15 +369,27 @@ pub(crate) fn run_host_captured(
 }
 
 /// 完了したホストのブロックを一括で書く（行単位で混ぜない）。
-fn print_block(host: &str, cap: &Capture) {
+/// cap.out / cap.err は復号済み UTF-8（raw 時は生バイト）なので、raw 以外は
+/// terminal 層のコンソール CP 符号化を通す。
+fn print_block(host: &str, cap: &Capture, raw_child: bool) {
     use std::io::Write;
     let mut so = std::io::stdout();
     let _ = writeln!(so, "=== {} ===", host);
-    let _ = so.write_all(&cap.out);
+    if raw_child {
+        let _ = so.write_all(&cap.out);
+    }
     let _ = so.flush();
-    let mut se = std::io::stderr();
-    let _ = se.write_all(&cap.err);
-    let _ = se.flush();
+    drop(so);
+    if !raw_child {
+        crate::terminal::write_child(&cap.out);
+    }
+    if raw_child {
+        let mut se = std::io::stderr();
+        let _ = se.write_all(&cap.err);
+        let _ = se.flush();
+    } else {
+        crate::terminal::write_child_err(&cap.err);
+    }
 }
 
 /// `--parallel N`: ホストごとに独立スレッドで実行し、完了順にブロックを出す。
@@ -432,7 +444,7 @@ fn run_parallel(
                 };
                 {
                     let _g = print_lock.lock().unwrap();
-                    print_block(&host, &cap);
+                    print_block(&host, &cap, matches!(opts.encoding, crate::encoding::EncMode::Raw));
                 }
                 codes.lock().unwrap()[i] = Some(c);
             });
@@ -1186,6 +1198,22 @@ fn relay(
         let stdout = stdout_v as HANDLE;
         let out_h = out_h as HANDLE;
         let mut buf = [0u8; 8192];
+        if !capture {
+            let mut writer = crate::terminal::ChildWriter::new(out_h as isize, mode, oem_cp);
+            loop {
+                match pipes::read_raw(stdout, &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => writer.write(&buf[..n]),
+                }
+            }
+            writer.finish();
+            crate::log_debug!(
+                "[debug] encoding: host={} stream=stdout detected={}",
+                host_s,
+                writer.state_name()
+            );
+            return (Vec::new(), false);
+        }
         let mut dec = crate::encoding::Decoder::new(mode, oem_cp);
         let mut conv = Vec::new();
         let mut captured = Vec::new();
@@ -1226,6 +1254,22 @@ fn relay(
         let stderr = stderr_v as HANDLE;
         let err_h = err_h as HANDLE;
         let mut buf = [0u8; 8192];
+        if !capture {
+            let mut writer = crate::terminal::ChildWriter::new(err_h as isize, mode, oem_cp);
+            loop {
+                match pipes::read_raw(stderr, &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => writer.write(&buf[..n]),
+                }
+            }
+            writer.finish();
+            crate::log_debug!(
+                "[debug] encoding: host={} stream=stderr detected={}",
+                host_e,
+                writer.state_name()
+            );
+            return (Vec::new(), false);
+        }
         let mut dec = crate::encoding::Decoder::new(mode, oem_cp);
         let mut conv = Vec::new();
         let mut captured = Vec::new();

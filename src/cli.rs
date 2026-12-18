@@ -616,8 +616,8 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                 cli.elevate = true;
             }
 
-            // EULA
-            "-accepteula" => {
+            // EULA / banner suppression (no-op, PsExec compatible)
+            "-accepteula" | "-nobanner" => {
                 cli.accept_eula = true;
             }
 
@@ -679,9 +679,9 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                 cli.background = true;
             }
 
-            // Unknown option before app is set
-            arg if (arg.starts_with('-') || arg.starts_with('/')) && cli.app.is_empty() && !cli.computer_list.is_empty() => {
-                return Err(format!("Unknown option: {}", arg));
+            // Unknown option before app is set: do not fall through to the app name.
+            arg if arg.starts_with('-') || arg.starts_with('/') => {
+                return Err(format!("unknown option: {}", arg));
             }
 
             // Application and arguments
@@ -1501,5 +1501,37 @@ mod tests {
         let cli = parse_command_line_args(&args).unwrap();
         assert!(cli.computer_list.is_empty());
         assert_eq!(cli.app, "cmd");
+    }
+
+    #[test]
+    fn test_parse_unknown_option_is_error() {
+        let args = args_of(&["--bogus-option", "cmd"]);
+        let err = parse_command_line_args(&args).unwrap_err();
+        assert!(err.contains("unknown option: --bogus-option"), "err={err}");
+    }
+
+    #[test]
+    fn test_parse_unknown_option_with_host_is_error() {
+        let args = args_of(&["\\\\h", "--bogus-option", "cmd"]);
+        let err = parse_command_line_args(&args).unwrap_err();
+        assert!(err.contains("unknown option: --bogus-option"), "err={err}");
+    }
+
+    #[test]
+    fn test_parse_nobanner_is_noop() {
+        let args = args_of(&["-nobanner", "cmd", "/c", "echo", "hi"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.app, "cmd");
+        assert_eq!(cli.app_args, vec!["/c", "echo", "hi"]);
+        assert!(cli.computer_list.is_empty());
+    }
+
+    #[test]
+    fn test_parse_nobanner_with_host() {
+        let args = args_of(&["\\\\h", "-nobanner", "cmd", "/c", "echo", "hi"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.computer_list, vec!["h"]);
+        assert_eq!(cli.app, "cmd");
+        assert_eq!(cli.app_args, vec!["/c", "echo", "hi"]);
     }
 }

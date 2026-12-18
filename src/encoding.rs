@@ -175,6 +175,8 @@ pub struct Decoder {
     /// 先頭の BOM 判定用。
     at_start: bool,
     bom_buf: Vec<u8>,
+    /// 途中で符号化を切り替えない（B-2: ストリームごとに固定）。
+    fixed: bool,
 }
 
 impl Decoder {
@@ -185,7 +187,23 @@ impl Decoder {
             EncMode::Cp932 => State::Cp932,
             EncMode::Raw => State::Raw,
         };
-        Self { state, pending: Vec::new(), seen: 0, oem_cp, at_start: true, bom_buf: Vec::new() }
+        Self {
+            state,
+            pending: Vec::new(),
+            seen: 0,
+            oem_cp,
+            at_start: true,
+            bom_buf: Vec::new(),
+            fixed: false,
+        }
+    }
+
+    /// 一度決まった符号化を途中で切り替えない Decoder。
+    /// `Auto` は最初の非 ASCII バイトで `Utf8` / `Cp932` を決め、以降は維持する。
+    pub fn new_fixed(mode: EncMode, oem_cp: u32) -> Self {
+        let mut d = Self::new(mode, oem_cp);
+        d.fixed = true;
+        d
     }
 
     /// 現在の判定状態（テスト用）。
@@ -278,9 +296,15 @@ impl Decoder {
                 let lead = self.pending[0];
                 let len = utf8_expected_len(lead);
                 if len == 0 || !utf8_prefix_valid(&self.pending) {
-                    // 不正: 保留分と以降を Cp932（OEM CP が 932 でなければ Raw）へ切り替える。
-                    let target = if self.oem_cp == 932 { State::Cp932 } else { State::Raw };
-                    self.switch_to(target, out);
+                    if self.fixed {
+                        // 固定判定: ストリーム途中で Cp932 へ切り替えず、保留分をそのまま出す。
+                        out.extend_from_slice(&self.pending);
+                        self.pending.clear();
+                    } else {
+                        // 不正: 保留分と以降を Cp932（OEM CP が 932 でなければ Raw）へ切り替える。
+                        let target = if self.oem_cp == 932 { State::Cp932 } else { State::Raw };
+                        self.switch_to(target, out);
+                    }
                 } else if self.pending.len() == len {
                     out.extend_from_slice(&self.pending);
                     self.pending.clear();
@@ -419,6 +443,19 @@ mod tests {
         d.push(&[0xEF, 0xBB, 0xBF, 0x41], &mut out);
         d.finish(&mut out);
         assert_eq!(out, b"A");
+    }
+
+    #[test]
+    fn fixed_auto_does_not_switch_midstream() {
+        let mut d = Decoder::new_fixed(EncMode::Auto, 932);
+        let mut out = Vec::new();
+        d.push("あ".as_bytes(), &mut out);
+        d.push(&[0x93, 0xFA], &mut out);
+        d.finish(&mut out);
+        assert_eq!(d.state_name(), "utf8");
+        let mut expect = "あ".as_bytes().to_vec();
+        expect.extend_from_slice(&[0x93, 0xFA]);
+        assert_eq!(out, expect);
     }
 
     #[test]

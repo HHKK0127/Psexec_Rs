@@ -16,6 +16,8 @@ use std::sync::OnceLock;
 
 use windows_sys::Win32::Globalization::{WideCharToMultiByte, WC_NO_BEST_FIT_CHARS};
 
+use crate::encoding::{Decoder, EncMode};
+
 /// `--hyperlink` の値。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HyperlinkMode {
@@ -379,6 +381,14 @@ fn warn_unmappable() {
 }
 
 fn encode_cp932(s: &str) -> Vec<u8> {
+    encode_to_cp(s, 932)
+}
+
+/// UTF-8 文字列を指定コードページへ符号化する。表現できない文字は `?` に落とす。
+fn encode_to_cp(s: &str, cp: u32) -> Vec<u8> {
+    if cp == 65001 {
+        return s.as_bytes().to_vec();
+    }
     let wide: Vec<u16> = s.encode_utf16().collect();
     if wide.is_empty() {
         return Vec::new();
@@ -386,7 +396,7 @@ fn encode_cp932(s: &str) -> Vec<u8> {
     let mut used_default: i32 = 0;
     let n = unsafe {
         WideCharToMultiByte(
-            932,
+            cp,
             WC_NO_BEST_FIT_CHARS,
             wide.as_ptr(),
             wide.len() as i32,
@@ -403,7 +413,7 @@ fn encode_cp932(s: &str) -> Vec<u8> {
     let mut used2: i32 = 0;
     let n2 = unsafe {
         WideCharToMultiByte(
-            932,
+            cp,
             WC_NO_BEST_FIT_CHARS,
             wide.as_ptr(),
             wide.len() as i32,
@@ -471,6 +481,154 @@ pub fn err_bytes(b: &[u8]) {
     let mut e = std::io::stderr().lock();
     let _ = e.write_all(b);
     let _ = e.flush();
+}
+
+/// 子出力の解決結果: (素通し, 復号モード, 書き出し CP)。
+fn resolve_child_plan(mode: EncMode, console_cp: u32) -> (bool, EncMode, u32) {
+    let out_cp = if console_cp == 0 { 65001 } else { console_cp };
+    let (passthrough, dec_mode) = match mode {
+        EncMode::Raw => (true, EncMode::Raw),
+        EncMode::Auto => {
+            if console_cp != 0 && console_cp != 65001 {
+                // コンソール CP が UTF-8 以外: sniff せず、その CP をそのまま使う
+                // （復号符号化 == 書き出し CP なので素通し）。
+                (true, EncMode::Auto)
+            } else {
+                // 65001（またはコンソール無し）のときだけ UTF-8 を sniff する。
+                (false, EncMode::Auto)
+            }
+        }
+        EncMode::Utf8 => (out_cp == 65001, EncMode::Utf8),
+        EncMode::Cp932 => (out_cp == 932, EncMode::Cp932),
+    };
+    (passthrough, dec_mode, out_cp)
+}
+
+/// 子出力の書き出し先。子の生バイトを `--encoding` の解決結果で復号し、
+/// コンソール出力 CP で符号化して書く（枠の VT 処理は通さない）。
+pub struct ChildWriter {
+    handle: isize,
+    out_cp: u32,
+    decoder: Option<Decoder>,
+}
+
+impl ChildWriter {
+    /// ストリーム開始時に一度だけ解決する（途中で切り替えない）。
+    /// `mode` は `--encoding`、`oem_cp` はサービスの OEM CP（復号の補助）。
+    pub fn new(handle: isize, mode: EncMode, oem_cp: u32) -> Self {
+        let console_cp = console_output_cp();
+        let (passthrough, dec_mode, out_cp) = resolve_child_plan(mode, console_cp);
+        let decoder = if passthrough {
+            None
+        } else {
+            Some(Decoder::new_fixed(dec_mode, oem_cp))
+        };
+        Self { handle, out_cp, decoder }
+    }
+
+    /// 子の生バイトを受け取り、必要なら復号・再符号化して書く。
+    pub fn write(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let Some(dec) = self.decoder.as_mut() else {
+            write_raw_handle(self.handle, bytes);
+            return;
+        };
+        let mut conv = Vec::new();
+        dec.push(bytes, &mut conv);
+        self.emit(&conv);
+    }
+
+    /// ストリーム終端。復号の保留分を吐き出す。
+    pub fn finish(&mut self) {
+        let Some(dec) = self.decoder.as_mut() else {
+            return;
+        };
+        let mut conv = Vec::new();
+        dec.finish(&mut conv);
+        self.emit(&conv);
+    }
+
+    /// 判定状態（デバッグログ用）。
+    pub fn state_name(&self) -> &'static str {
+        match self.decoder.as_ref() {
+            Some(d) => d.state_name(),
+            None => "raw",
+        }
+    }
+
+    fn emit(&self, utf8: &[u8]) {
+        if utf8.is_empty() {
+            return;
+        }
+        let out = if self.out_cp == 65001 {
+            utf8.to_vec()
+        } else {
+            encode_to_cp(&String::from_utf8_lossy(utf8), self.out_cp)
+        };
+        write_raw_handle(self.handle, &out);
+    }
+}
+
+fn write_raw_handle(handle: isize, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    let h = handle as windows_sys::Win32::Foundation::HANDLE;
+    let _ = crate::pipes::write_raw(h, bytes);
+}
+
+fn encode_decoded_for_console(bytes: &[u8]) -> Vec<u8> {
+    let cp = console_output_cp();
+    let out_cp = if cp == 0 { 65001 } else { cp };
+    if out_cp == 65001 {
+        bytes.to_vec()
+    } else {
+        encode_to_cp(&String::from_utf8_lossy(bytes), out_cp)
+    }
+}
+
+/// 復号済みの子出力（UTF-8）をコンソール出力 CP で符号化して stdout へ書く。
+/// 枠の VT 処理・ハイパーリンクは通さない。`--encoding raw` の素通しは呼び出し側で `out_bytes`。
+pub fn write_child(bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    let out = encode_decoded_for_console(bytes);
+    let h = crate::win::std_handle(
+        windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE,
+    ) as isize;
+    write_raw_handle(h, &out);
+}
+
+/// `write_child` の stderr 版。
+pub fn write_child_err(bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    let out = encode_decoded_for_console(bytes);
+    let h = crate::win::std_handle(
+        windows_sys::Win32::System::Console::STD_ERROR_HANDLE,
+    ) as isize;
+    write_raw_handle(h, &out);
+}
+
+/// テスト用: ストリーム全体を一度に変換して返す（`ChildWriter` と同じ解決）。
+pub fn convert_child_for_test(mode: EncMode, console_cp: u32, input: &[u8]) -> Vec<u8> {
+    let (passthrough, dec_mode, out_cp) = resolve_child_plan(mode, console_cp);
+    if passthrough {
+        return input.to_vec();
+    }
+    let mut dec = Decoder::new_fixed(dec_mode, 932);
+    let mut conv = Vec::new();
+    dec.push(input, &mut conv);
+    dec.finish(&mut conv);
+    if out_cp == 65001 {
+        conv
+    } else {
+        encode_to_cp(&String::from_utf8_lossy(&conv), out_cp)
+    }
 }
 
 /// テスト用に解決だけを行う（グローバルを触らない）。
@@ -559,6 +717,48 @@ mod tests {
     fn cp932_roundtrip_basic() {
         let b = encode_cp932("テスト");
         assert_eq!(b, vec![0x83, 0x65, 0x83, 0x58, 0x83, 0x67]);
+    }
+
+    #[test]
+    fn child_auto_cp932_passthrough() {
+        let cp932 = encode_cp932("日本語テスト");
+        let out = convert_child_for_test(EncMode::Auto, 932, &cp932);
+        assert_eq!(out, cp932);
+    }
+
+    #[test]
+    fn child_utf8_to_cp932() {
+        let utf8 = "日本語テスト".as_bytes();
+        let out = convert_child_for_test(EncMode::Utf8, 932, utf8);
+        assert_eq!(out, encode_cp932("日本語テスト"));
+    }
+
+    #[test]
+    fn child_raw_passthrough() {
+        let input = [0x00u8, 0x93, 0xFA, 0xFF, 0xE6];
+        let out = convert_child_for_test(EncMode::Raw, 932, &input);
+        assert_eq!(out, input);
+    }
+
+    #[test]
+    fn child_auto_utf8_console_sniffs_cp932() {
+        let cp932 = encode_cp932("日本語テスト");
+        let out = convert_child_for_test(EncMode::Auto, 65001, &cp932);
+        assert_eq!(out, "日本語テスト".as_bytes());
+    }
+
+    #[test]
+    fn child_cp932_to_utf8_console() {
+        let cp932 = encode_cp932("日本語テスト");
+        let out = convert_child_for_test(EncMode::Cp932, 65001, &cp932);
+        assert_eq!(out, "日本語テスト".as_bytes());
+    }
+
+    #[test]
+    fn child_no_console_defaults_to_utf8() {
+        let cp932 = encode_cp932("日本語テスト");
+        let out = convert_child_for_test(EncMode::Auto, 0, &cp932);
+        assert_eq!(out, "日本語テスト".as_bytes());
     }
 
     #[test]
