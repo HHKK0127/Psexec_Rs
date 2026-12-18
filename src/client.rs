@@ -257,6 +257,7 @@ pub fn run(opts: &RunOptions) -> i32 {
                 password.as_ref().map(|z| z.as_str()),
                 copy_hash,
                 false,
+                false,
                 true,
                 true,
                 None,
@@ -350,6 +351,7 @@ pub(crate) fn run_host_captured(
         password.as_ref().map(|z| z.as_str()),
         copy_hash,
         true,
+        false,
         // in-process: MCP の STDIN は JSON-RPC なので中継しない。
         false,
         sweep,
@@ -369,27 +371,16 @@ pub(crate) fn run_host_captured(
 }
 
 /// 完了したホストのブロックを一括で書く（行単位で混ぜない）。
-/// cap.out / cap.err は復号済み UTF-8（raw 時は生バイト）なので、raw 以外は
-/// terminal 層のコンソール CP 符号化を通す。
-fn print_block(host: &str, cap: &Capture, raw_child: bool) {
+/// 並列実行の `cap` はコンソール向けに変換済みのバイト列（`capture_console`）。
+fn print_block(host: &str, cap: &Capture) {
     use std::io::Write;
     let mut so = std::io::stdout();
     let _ = writeln!(so, "=== {} ===", host);
-    if raw_child {
-        let _ = so.write_all(&cap.out);
-    }
+    let _ = so.write_all(&cap.out);
     let _ = so.flush();
-    drop(so);
-    if !raw_child {
-        crate::terminal::write_child(&cap.out);
-    }
-    if raw_child {
-        let mut se = std::io::stderr();
-        let _ = se.write_all(&cap.err);
-        let _ = se.flush();
-    } else {
-        crate::terminal::write_child_err(&cap.err);
-    }
+    let mut se = std::io::stderr();
+    let _ = se.write_all(&cap.err);
+    let _ = se.flush();
 }
 
 /// `--parallel N`: ホストごとに独立スレッドで実行し、完了順にブロックを出す。
@@ -421,7 +412,7 @@ fn run_parallel(
                     break;
                 }
                 let host = hosts[i].trim_start_matches('\\').to_string();
-                let (c, cap) = match run_host(opts, &host, local_exe, password, copy_hash, true, true, true, None) {
+                let (c, cap) = match run_host(opts, &host, local_exe, password, copy_hash, true, true, true, true, None) {
                     Ok(o) => {
                         crate::log_info!(
                             "[i] run end host={} exit={} mapped={} clamped=0 ms={}",
@@ -438,13 +429,13 @@ fn run_parallel(
                         if let Some(h) = e.hint() {
                             msg.push_str(&format!("[!] {}: {}\n", host, h));
                         }
-                        cap.err = msg.into_bytes();
+                        cap.err = crate::terminal::encode_decoded_for_console(msg.as_bytes());
                         (e.code(), cap)
                     }
                 };
                 {
                     let _g = print_lock.lock().unwrap();
-                    print_block(&host, &cap, matches!(opts.encoding, crate::encoding::EncMode::Raw));
+                    print_block(&host, &cap);
                 }
                 codes.lock().unwrap()[i] = Some(c);
             });
@@ -1160,6 +1151,7 @@ fn relay(
     mode: crate::encoding::EncMode,
     oem_cp: u32,
     capture: bool,
+    capture_console: bool,
     forward_stdin: bool,
 ) -> (i32, Capture) {
     // HANDLE は Send でないため isize に落としてスレッドへ渡す。
@@ -1213,6 +1205,37 @@ fn relay(
                 writer.state_name()
             );
             return (Vec::new(), false);
+        }
+        if capture_console {
+            let mut enc = crate::terminal::ChildEncoder::new(mode, oem_cp);
+            let mut captured = Vec::new();
+            let mut dropped = 0usize;
+            let mut full = false;
+            let mut encoded = Vec::new();
+            loop {
+                match pipes::read_raw(stdout, &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        encoded.clear();
+                        enc.push(&buf[..n], &mut encoded);
+                        if !encoded.is_empty() {
+                            capture_append(&mut captured, &mut dropped, &mut full, &encoded);
+                        }
+                    }
+                }
+            }
+            encoded.clear();
+            enc.finish(&mut encoded);
+            if !encoded.is_empty() {
+                capture_append(&mut captured, &mut dropped, &mut full, &encoded);
+            }
+            capture_finish(&mut captured, dropped);
+            crate::log_debug!(
+                "[debug] encoding: host={} stream=stdout detected={}",
+                host_s,
+                enc.state_name()
+            );
+            return (captured, full || dropped > 0);
         }
         let mut dec = crate::encoding::Decoder::new(mode, oem_cp);
         let mut conv = Vec::new();
@@ -1269,6 +1292,37 @@ fn relay(
                 writer.state_name()
             );
             return (Vec::new(), false);
+        }
+        if capture_console {
+            let mut enc = crate::terminal::ChildEncoder::new(mode, oem_cp);
+            let mut captured = Vec::new();
+            let mut dropped = 0usize;
+            let mut full = false;
+            let mut encoded = Vec::new();
+            loop {
+                match pipes::read_raw(stderr, &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        encoded.clear();
+                        enc.push(&buf[..n], &mut encoded);
+                        if !encoded.is_empty() {
+                            capture_append(&mut captured, &mut dropped, &mut full, &encoded);
+                        }
+                    }
+                }
+            }
+            encoded.clear();
+            enc.finish(&mut encoded);
+            if !encoded.is_empty() {
+                capture_append(&mut captured, &mut dropped, &mut full, &encoded);
+            }
+            capture_finish(&mut captured, dropped);
+            crate::log_debug!(
+                "[debug] encoding: host={} stream=stderr detected={}",
+                host_e,
+                enc.state_name()
+            );
+            return (captured, full || dropped > 0);
         }
         let mut dec = crate::encoding::Decoder::new(mode, oem_cp);
         let mut conv = Vec::new();
@@ -1377,6 +1431,9 @@ fn relay(
         err_truncated,
     };
     if !ctrl_err.is_empty() {
+        if capture_console {
+            ctrl_err = crate::terminal::encode_decoded_for_console(&ctrl_err);
+        }
         ctrl_err.extend_from_slice(&cap.err);
         cap.err = ctrl_err;
     }
@@ -1497,6 +1554,7 @@ fn run_host(
     password: Option<&str>,
     copy_hash: Option<[u8; 32]>,
     capture: bool,
+    capture_console: bool,
     forward_stdin: bool,
     // 残骸の掃除（古い転送ファイルと孤児サービス）をこのホストで行うか。
     // `execute` から同じホストを複数回叩くときは 1 回にまとめる。
@@ -1825,7 +1883,7 @@ fn run_host(
     }
 
     // stdout / stderr は別々に符号化を判定する（サービスの OEM CP は補助）。
-    let (code, mut cap) = relay(control, stdin, stdout, stderr, host, opts.encoding, oem_cp, capture, forward_stdin);
+    let (code, mut cap) = relay(control, stdin, stdout, stderr, host, opts.encoding, oem_cp, capture, capture_console, forward_stdin);
     tr.total("relay");
 
     // 0xC0000142 = STATUS_DLL_INIT_FAILED。deny-only トークンがデスクトップに
@@ -1846,7 +1904,11 @@ fn run_host(
     tr.total("done");
     // run_host 自身のメッセージを子の stderr の前に置く。
     if !log.is_empty() {
-        let mut merged = log;
+        let mut merged = if capture_console {
+            crate::terminal::encode_decoded_for_console(&log)
+        } else {
+            log
+        };
         merged.extend_from_slice(&cap.err);
         cap.err = merged;
     }

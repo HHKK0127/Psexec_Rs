@@ -370,13 +370,16 @@ pub fn restore() {
     }
 }
 
-/// CP932 で表現できない文字は `?` に落ちる。握り潰さず 1 回だけ警告する。
+/// 表現できない文字は `?` に落ちる。握り潰さず 1 回だけ警告する。
+/// 警告は端末メッセージと同じ符号化（`ConsoleEnc`）で書く。
 fn warn_unmappable() {
     if !WARNED_CP932.swap(true, Ordering::Relaxed) {
-        let _ = std::io::stderr().write_all(
-            "[!] --console-encoding=cp932: 一部の文字は CP932 に無いため '?' になります\n"
-                .as_bytes(),
-        );
+        let msg = "[!] 出力に符号化できない文字があり、'?' に置き換えました\n";
+        let bytes = match current().console_enc {
+            ConsoleEnc::Cp932 => encode_cp932(msg),
+            ConsoleEnc::Utf8 | ConsoleEnc::Raw => msg.as_bytes().to_vec(),
+        };
+        let _ = std::io::stderr().write_all(&bytes);
     }
 }
 
@@ -504,50 +507,52 @@ fn resolve_child_plan(mode: EncMode, console_cp: u32) -> (bool, EncMode, u32) {
     (passthrough, dec_mode, out_cp)
 }
 
-/// 子出力の書き出し先。子の生バイトを `--encoding` の解決結果で復号し、
-/// コンソール出力 CP で符号化して書く（枠の VT 処理は通さない）。
-pub struct ChildWriter {
-    handle: isize,
+/// 子出力の変換だけを行う（書き出し先なし）。並列実行のホスト別バッファにも使う。
+pub struct ChildEncoder {
     out_cp: u32,
     decoder: Option<Decoder>,
 }
 
-impl ChildWriter {
+impl ChildEncoder {
     /// ストリーム開始時に一度だけ解決する（途中で切り替えない）。
     /// `mode` は `--encoding`、`oem_cp` はサービスの OEM CP（復号の補助）。
-    pub fn new(handle: isize, mode: EncMode, oem_cp: u32) -> Self {
-        let console_cp = console_output_cp();
+    pub fn new(mode: EncMode, oem_cp: u32) -> Self {
+        Self::with_console_cp(mode, console_output_cp(), oem_cp)
+    }
+
+    /// コンソール CP を明示して解決する（テスト用）。
+    pub fn with_console_cp(mode: EncMode, console_cp: u32, oem_cp: u32) -> Self {
         let (passthrough, dec_mode, out_cp) = resolve_child_plan(mode, console_cp);
         let decoder = if passthrough {
             None
         } else {
             Some(Decoder::new_fixed(dec_mode, oem_cp))
         };
-        Self { handle, out_cp, decoder }
+        Self { out_cp, decoder }
     }
 
-    /// 子の生バイトを受け取り、必要なら復号・再符号化して書く。
-    pub fn write(&mut self, bytes: &[u8]) {
+    /// 子の生バイトを受け取り、必要なら復号・再符号化して `out` に足す。
+    pub fn push(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
         if bytes.is_empty() {
             return;
         }
         let Some(dec) = self.decoder.as_mut() else {
-            write_raw_handle(self.handle, bytes);
+            out.extend_from_slice(bytes);
             return;
         };
         let mut conv = Vec::new();
         dec.push(bytes, &mut conv);
-        self.emit(&conv);
+        self.emit(&conv, out);
     }
 
     /// ストリーム終端。復号の保留分を吐き出す。
-    pub fn finish(&mut self) {
+    pub fn finish(&mut self, out: &mut Vec<u8>) {
         let Some(dec) = self.decoder.as_mut() else {
             return;
         };
         let mut conv = Vec::new();
         dec.finish(&mut conv);
-        self.emit(&conv);
+        self.emit(&conv, out);
     }
 
     /// 判定状態（デバッグログ用）。
@@ -558,28 +563,66 @@ impl ChildWriter {
         }
     }
 
-    fn emit(&self, utf8: &[u8]) {
+    fn emit(&self, utf8: &[u8], out: &mut Vec<u8>) {
         if utf8.is_empty() {
             return;
         }
-        let out = if self.out_cp == 65001 {
-            utf8.to_vec()
+        if self.out_cp == 65001 {
+            out.extend_from_slice(utf8);
         } else {
-            encode_to_cp(&String::from_utf8_lossy(utf8), self.out_cp)
-        };
-        write_raw_handle(self.handle, &out);
+            out.extend_from_slice(&encode_to_cp(&String::from_utf8_lossy(utf8), self.out_cp));
+        }
     }
 }
 
-fn write_raw_handle(handle: isize, bytes: &[u8]) {
+/// 子出力の書き出し先。子の生バイトを `--encoding` の解決結果で復号し、
+/// コンソール出力 CP で符号化して書く（枠の VT 処理は通さない）。
+pub struct ChildWriter {
+    handle: isize,
+    enc: ChildEncoder,
+}
+
+impl ChildWriter {
+    pub fn new(handle: isize, mode: EncMode, oem_cp: u32) -> Self {
+        Self { handle, enc: ChildEncoder::new(mode, oem_cp) }
+    }
+
+    /// 子の生バイトを受け取り、必要なら復号・再符号化して書く。
+    pub fn write(&mut self, bytes: &[u8]) {
+        let mut out = Vec::new();
+        self.enc.push(bytes, &mut out);
+        write_raw_handle(self.handle, &out);
+    }
+
+    /// ストリーム終端。復号の保留分を吐き出す。
+    pub fn finish(&mut self) {
+        let mut out = Vec::new();
+        self.enc.finish(&mut out);
+        write_raw_handle(self.handle, &out);
+    }
+
+    /// 判定状態（デバッグログ用）。
+    pub fn state_name(&self) -> &'static str {
+        self.enc.state_name()
+    }
+}
+
+fn write_raw_handle(handle: isize, mut bytes: &[u8]) {
     if bytes.is_empty() {
         return;
     }
     let h = handle as windows_sys::Win32::Foundation::HANDLE;
-    let _ = crate::pipes::write_raw(h, bytes);
+    while !bytes.is_empty() {
+        match crate::pipes::write_raw(h, bytes) {
+            Ok(0) | Err(_) => break,
+            Ok(n) if n > bytes.len() => break,
+            Ok(n) => bytes = &bytes[n..],
+        }
+    }
 }
 
-fn encode_decoded_for_console(bytes: &[u8]) -> Vec<u8> {
+/// 復号済みの子出力（UTF-8）をコンソール出力 CP に符号化して返す。
+pub(crate) fn encode_decoded_for_console(bytes: &[u8]) -> Vec<u8> {
     let cp = console_output_cp();
     let out_cp = if cp == 0 { 65001 } else { cp };
     if out_cp == 65001 {
@@ -614,21 +657,13 @@ pub fn write_child_err(bytes: &[u8]) {
     write_raw_handle(h, &out);
 }
 
-/// テスト用: ストリーム全体を一度に変換して返す（`ChildWriter` と同じ解決）。
+/// テスト用: ストリーム全体を一度に変換して返す（`ChildEncoder` と同じ解決）。
 pub fn convert_child_for_test(mode: EncMode, console_cp: u32, input: &[u8]) -> Vec<u8> {
-    let (passthrough, dec_mode, out_cp) = resolve_child_plan(mode, console_cp);
-    if passthrough {
-        return input.to_vec();
-    }
-    let mut dec = Decoder::new_fixed(dec_mode, 932);
-    let mut conv = Vec::new();
-    dec.push(input, &mut conv);
-    dec.finish(&mut conv);
-    if out_cp == 65001 {
-        conv
-    } else {
-        encode_to_cp(&String::from_utf8_lossy(&conv), out_cp)
-    }
+    let mut enc = ChildEncoder::with_console_cp(mode, console_cp, 932);
+    let mut out = Vec::new();
+    enc.push(input, &mut out);
+    enc.finish(&mut out);
+    out
 }
 
 /// テスト用に解決だけを行う（グローバルを触らない）。
