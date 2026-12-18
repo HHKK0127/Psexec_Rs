@@ -164,8 +164,9 @@ fn takes_value(opt: &str) -> bool {
     matches!(
         opt,
         "-u" | "-p" | "-w" | "-c" | "-t" | "-n" | "-a" | "-r" | "-g"
-            | "--log-file" | "--log-level" | "--log-max-bytes" | "--eval"
-            | "--console-encoding" | "--mcp-max-code"
+            | "--log-file" | "--log-level" | "--log-max-bytes"
+            | "-log-file" | "-log-level" | "-log-max-bytes"
+            | "--eval" | "--console-encoding" | "--mcp-max-code"
             // Existing CLI aliases that also consume one value.
             | "-user" | "-pass" | "-password" | "-p@" | "-p@d"
             | "-workingdir" | "-workingdirectory" | "-copy" | "-csrc"
@@ -1515,6 +1516,23 @@ mod tests {
         let args = args_of(&["\\\\h", "--bogus-option", "cmd"]);
         let err = parse_command_line_args(&args).unwrap_err();
         assert!(err.contains("unknown option: --bogus-option"), "err={err}");
+    }
+
+    #[test]
+    fn test_parse_single_dash_log_file_unc_not_host() {
+        let args = args_of(&["-log-file", "\\\\s\\share\\l.txt", "\\\\h", "cmd"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.computer_list, vec!["h"]);
+        assert_eq!(cli.log.file.as_deref(), Some("\\\\s\\share\\l.txt"));
+        assert_eq!(cli.app, "cmd");
+    }
+
+    #[test]
+    fn test_parse_single_dash_log_level_tail_host() {
+        let args = args_of(&["-log-level", "debug", "\\\\h", "cmd", "/c", "echo", "hi"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.computer_list, vec!["h"]);
+        assert_eq!(cli.app, "cmd");
     }
 
     #[test]
