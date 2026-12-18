@@ -22,6 +22,7 @@
 | 同上（#076 修正後） | rc=-12、stderr に `既存の SMB セッションが別の資格情報で張られています (1219)。` と `net use \\127.0.0.1\IPC$ /delete してから再実行してください。`。既存の `net use` は残り、テスト後に手動 delete が成功（自動切断されない） |
 | `-u` なしで同上（`cmd /c whoami`） | rc=0、`kaico\hiroki.kogarumai`（既存セッションの identity で実行、従来どおり成功扱い） |
 | `tests/diag.ps1` | ALL OK（pass 37、`-l -i` の deny-only 検査と非昇格コンソールの誤警告なしを含む） |
+| `--help` / 未実装フラグ警告（#074、`C:\Temp\psexec_rs-build\target\release\psexec_rs.exe`） | `cargo test --release` 167 passed（HELP_OPTIONS とパーサ受理・実行時警告の一致を検証）。実機 `--help` で `-ntlm` / `-k / -kerberos` / `-env` / `-killhung` / `-sdname` / `-rpath` / `-stdin` / `-stdout` / `-stderr` に `(未実装)`、`-e / -noprofile` と `-realtime` の正しい表記、`-n` 既定 30 秒を確認。`-ntlm` / `-killhung` / `-stdout` / `-k` の実行で `[!] <flag>: 未実装（無視されます）` を確認 |
 
 ### v0.4.0（2026-12-14、DC 復旧後）
 

@@ -330,7 +330,7 @@ Common symptoms and solutions are collected in [docs/TROUBLESHOOTING.md](docs/TR
 - WMI / Task Scheduler / DCOM execution methods are not supported
 - Pass-the-Hash is not supported
 - x86 targets are not supported
-- The following options are parsed only and not implemented: `-env` / `-k` / `-kerberos` / `-stdin` / `-stdout` / `-stderr` / `-rpath` / `-sdname` (prints `[!] ... 未実装` to stderr and continues), `-ntlm` / `-killhung` (silently ignored)
+- The following options are parsed only and not implemented (shown as `(未実装)` in `--help`): `-ntlm` / `-k` / `-kerberos` / `-env` / `-killhung` / `-rpath` / `-sdname` / `-stdin` / `-stdout` / `-stderr`. Each prints `[!] <flag>: 未実装（無視されます）` to stderr and continues
 - `\\*` (enumerate all hosts) works only in a domain-joined environment (`-2` in a workgroup). Enumeration queries the DC's SAM (`NetQueryDisplayInformation`), not the Computer Browser. Disabled accounts are excluded, but deleted computer accounts may remain, so specifying `-n` is recommended (a warning is printed with the host count)
 - `-x` requires `-s` (`-2` if missing). Without `-i`, output goes to the session 0 Winlogon desktop and is not visible on screen (a warning is printed)
 - `-x` + `-i` runs with the target session's SYSTEM token (not the console user)

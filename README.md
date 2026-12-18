@@ -328,7 +328,7 @@ Win32 呼び出しは `win.rs` / `share.rs` / `scm.rs` / `pipes.rs` / `client.rs
 - WMI / Task Scheduler / DCOM の実行方式は未対応
 - Pass-the-Hash は未対応
 - x86 の対象機は未対応
-- 次のオプションは解析のみで未実装です: `-env` / `-k` / `-kerberos` / `-stdin` / `-stdout` / `-stderr` / `-rpath` / `-sdname`（stderr に `[!] ... 未実装` を出して続行）、`-ntlm` / `-killhung`（警告なしで無視）
+- 次のオプションは解析のみで未実装です（`--help` では `(未実装)` と表示）: `-ntlm` / `-k` / `-kerberos` / `-env` / `-killhung` / `-rpath` / `-sdname` / `-stdin` / `-stdout` / `-stderr`。実行時は stderr に `[!] <flag>: 未実装（無視されます）` を出して続行します
 - `\\*`（全ホスト列挙）はドメイン参加環境でのみ使えます（ワークグループでは `-2`）。列挙は Computer Browser ではなく DC の SAM（`NetQueryDisplayInformation`）を引きます。無効アカウントは除外しますが、削除済みで残ったコンピュータアカウントは含まれ得るため `-n` の指定を推奨します（台数表示時に警告を出します）
 - `-x` は `-s` が必須です（無ければ `-2`）。`-i` を併用しない場合はセッション 0 の Winlogon デスクトップに出るため画面には表示されません（警告を出します）
 - `-x` + `-i` は対象セッションの SYSTEM トークンで動きます（コンソールユーザーではありません）

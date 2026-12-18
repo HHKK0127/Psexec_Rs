@@ -811,23 +811,42 @@ fn local_cpu_count() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
 }
 
+fn warn_unimplemented(w: &mut Vec<String>, flag: &str) {
+    w.push(format!("{}: 未実装（無視されます）", flag));
+}
+
 pub fn to_run_options(cli: CliArgs) -> RunOptions {
     let mut w = Vec::new();
 
     if cli.use_kerberos {
-        w.push("-k (Kerberos): 未実装。現在のログオンセッションを使用します".to_string());
+        w.push(
+            "-k / -kerberos: 未実装（無視されます）。現在のログオンセッションを使用します"
+                .to_string(),
+        );
+    }
+    if cli.use_ntlm {
+        warn_unimplemented(&mut w, "-ntlm");
     }
     if !cli.environment.is_empty() {
-        w.push("-env <KEY=VAL>: 未実装".to_string());
+        warn_unimplemented(&mut w, "-env");
     }
-    if cli.redirect_stdin.is_some() || cli.redirect_stdout.is_some() || cli.redirect_stderr.is_some() {
-        w.push("-stdin/-stdout/-stderr: 未実装".to_string());
+    if cli.redirect_stdin.is_some() {
+        warn_unimplemented(&mut w, "-stdin");
+    }
+    if cli.redirect_stdout.is_some() {
+        warn_unimplemented(&mut w, "-stdout");
+    }
+    if cli.redirect_stderr.is_some() {
+        warn_unimplemented(&mut w, "-stderr");
+    }
+    if cli.kill_if_hung {
+        warn_unimplemented(&mut w, "-killhung");
     }
     if cli.remote_paexec_path.is_some() {
-        w.push("-rpath: 未実装".to_string());
+        warn_unimplemented(&mut w, "-rpath");
     }
     if cli.service_display_name.is_some() {
-        w.push("-sdname: 未実装".to_string());
+        warn_unimplemented(&mut w, "-sdname");
     }
 
     // --parallel は 16 でクランプする。
@@ -992,75 +1011,136 @@ pub fn print_usage() {
     tprintln!();
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HelpSection {
+    General,
+    ProcessExecution,
+    FileCopy,
+    WorkingEnvironment,
+    ProcessControl,
+    Priority,
+    ProcessorAffinity,
+    Console,
+    Service,
+    IoRedirection,
+    Other,
+}
+
+const HELP_SECTIONS: &[(HelpSection, &str)] = &[
+    (HelpSection::General, "Options:"),
+    (HelpSection::ProcessExecution, "Process Execution:"),
+    (HelpSection::FileCopy, "File Copy:"),
+    (HelpSection::WorkingEnvironment, "Working Environment:"),
+    (HelpSection::ProcessControl, "Process Control:"),
+    (HelpSection::Priority, "Priority:"),
+    (HelpSection::ProcessorAffinity, "Processor Affinity:"),
+    (HelpSection::Console, "Console:"),
+    (HelpSection::Service, "Service:"),
+    (HelpSection::IoRedirection, "I/O Redirection:"),
+    (HelpSection::Other, "Other:"),
+];
+
+struct HelpOption {
+    section: HelpSection,
+    /// Usage shown in the left column of `--help` (aligned to 25 chars).
+    usage: &'static str,
+    /// Description printed in the right column. `\n` creates aligned continuation lines.
+    description: &'static str,
+    /// None = implemented. Some(flag) = unimplemented; `--help` appends (未実装)
+    /// and the runtime must emit a warning containing `flag` + 未実装（無視されます）.
+    unimplemented: Option<&'static str>,
+    /// Representative argv (without the program name) used by unit tests to
+    /// verify that every `--help` entry is accepted by the parser and classified.
+    #[cfg_attr(not(test), allow(dead_code))]
+    probe: &'static [&'static str],
+}
+
+const HELP_OPTIONS: &[HelpOption] = &[
+    HelpOption { section: HelpSection::General, usage: "-? /? --help", description: "Show this help", unimplemented: None, probe: &["--help"] },
+    HelpOption { section: HelpSection::General, usage: "-u user", description: "Username for authentication", unimplemented: None, probe: &["-u", "user", "cmd"] },
+    HelpOption { section: HelpSection::General, usage: "-p password", description: "Password for authentication", unimplemented: None, probe: &["-p", "pw", "cmd"] },
+    HelpOption { section: HelpSection::General, usage: "--profile name", description: "Password from Credential Manager (psexec_rs/<name>, requires -u)", unimplemented: None, probe: &["-u", "user", "--profile", "prof", "cmd"] },
+    HelpOption { section: HelpSection::General, usage: "--encoding mode", description: "Child output decoding: auto|utf8|cp932|sjis|raw (default auto)\nNot local output encoding; see --console-encoding", unimplemented: None, probe: &["--encoding", "utf8", "cmd"] },
+    HelpOption { section: HelpSection::General, usage: "--console-encoding mode", description: "psexec_rs local output encoding: auto|utf8|cp932|raw (default auto)\nNot child output decoding; see --encoding", unimplemented: None, probe: &["--console-encoding", "utf8", "cmd"] },
+    HelpOption { section: HelpSection::General, usage: "--hyperlink mode", description: "OSC 8 links for http(s) URLs: auto|always|never (default auto)", unimplemented: None, probe: &["--hyperlink", "never", "cmd"] },
+    HelpOption { section: HelpSection::General, usage: "--dry-run", description: "Resolve and print the plan without connecting", unimplemented: None, probe: &["--dry-run", "cmd"] },
+    HelpOption { section: HelpSection::General, usage: "--parallel N", description: "Run up to N hosts concurrently (1..=16, default 1)", unimplemented: None, probe: &["--parallel", "2", "cmd"] },
+    HelpOption { section: HelpSection::General, usage: "-ntlm", description: "Use NTLM authentication", unimplemented: Some("-ntlm"), probe: &["-ntlm", "cmd"] },
+    HelpOption { section: HelpSection::General, usage: "-k / -kerberos", description: "Use Kerberos authentication", unimplemented: Some("-k / -kerberos"), probe: &["-k", "cmd"] },
+
+    HelpOption { section: HelpSection::ProcessExecution, usage: "-s", description: "Run as SYSTEM account (with -i: SYSTEM in the target session)", unimplemented: None, probe: &["-s", "cmd"] },
+    HelpOption { section: HelpSection::ProcessExecution, usage: "-i [session]", description: "Run interactively (optionally specify session ID)", unimplemented: None, probe: &["-i", "cmd"] },
+    HelpOption { section: HelpSection::ProcessExecution, usage: "-l", description: "Run with limited privileges (low integrity)", unimplemented: None, probe: &["-l", "cmd"] },
+    HelpOption { section: HelpSection::ProcessExecution, usage: "-e / -noprofile", description: "Do not load user profile", unimplemented: None, probe: &["-e", "cmd"] },
+
+    HelpOption { section: HelpSection::FileCopy, usage: "-c [-f|-v]", description: "Copy program to remote and execute\n-f: Force copy (overwrite existing)\n-v: Copy only if newer or different version", unimplemented: None, probe: &["-c", "cmd"] },
+    HelpOption { section: HelpSection::FileCopy, usage: "-csrc path", description: "Copy from this local path", unimplemented: None, probe: &["-csrc", "C:\\app.exe", "cmd"] },
+
+    HelpOption { section: HelpSection::WorkingEnvironment, usage: "-w directory", description: "Set working directory", unimplemented: None, probe: &["-w", "C:\\Temp", "cmd"] },
+    HelpOption { section: HelpSection::WorkingEnvironment, usage: "-env VAR=VALUE", description: "Set environment variable", unimplemented: Some("-env"), probe: &["-env", "A=B", "cmd"] },
+
+    HelpOption { section: HelpSection::ProcessControl, usage: "-d", description: "Don't wait for process to terminate", unimplemented: None, probe: &["-d", "cmd"] },
+    HelpOption { section: HelpSection::ProcessControl, usage: "-n seconds", description: "Timeout for connection (default: 30)", unimplemented: None, probe: &["-n", "5", "cmd"] },
+    HelpOption { section: HelpSection::ProcessControl, usage: "-t seconds", description: "Terminate process after specified seconds", unimplemented: None, probe: &["-t", "5", "cmd"] },
+    HelpOption { section: HelpSection::ProcessControl, usage: "-killhung", description: "Kill process if hung", unimplemented: Some("-killhung"), probe: &["-killhung", "cmd"] },
+
+    HelpOption { section: HelpSection::Priority, usage: "-realtime", description: "Run with REALTIME priority", unimplemented: None, probe: &["-realtime", "cmd"] },
+    HelpOption { section: HelpSection::Priority, usage: "-high", description: "Run with HIGH priority", unimplemented: None, probe: &["-high", "cmd"] },
+    HelpOption { section: HelpSection::Priority, usage: "-abovenormal / -an", description: "Run with ABOVE_NORMAL priority", unimplemented: None, probe: &["-an", "cmd"] },
+    HelpOption { section: HelpSection::Priority, usage: "-belownormal / -bn", description: "Run with BELOW_NORMAL priority", unimplemented: None, probe: &["-bn", "cmd"] },
+    HelpOption { section: HelpSection::Priority, usage: "-low / -idle", description: "Run with IDLE priority", unimplemented: None, probe: &["-idle", "cmd"] },
+
+    HelpOption { section: HelpSection::ProcessorAffinity, usage: "-a processors", description: "Run on specified processors, 1-based (e.g., 1,2 or 1-3)", unimplemented: None, probe: &["-a", "1", "cmd"] },
+
+    HelpOption { section: HelpSection::Console, usage: "-x", description: "Show UI on the Winlogon desktop (requires -s)", unimplemented: None, probe: &["-s", "-x", "-i", "cmd"] },
+    HelpOption { section: HelpSection::Console, usage: "-h / -elevated", description: "Run with the elevated (linked) token", unimplemented: None, probe: &["-h", "cmd"] },
+
+    HelpOption { section: HelpSection::Service, usage: "-r name", description: "Use this service name (default psexec_rs_<hex>, alias -sname)", unimplemented: None, probe: &["-r", "svcname", "cmd"] },
+    HelpOption { section: HelpSection::Service, usage: "-sdname name", description: "Use this service display name", unimplemented: Some("-sdname"), probe: &["-sdname", "My Svc", "cmd"] },
+    HelpOption { section: HelpSection::Service, usage: "-rpath path", description: "Path to Psexec_rs on remote", unimplemented: Some("-rpath"), probe: &["-rpath", "C:\\x.exe", "cmd"] },
+
+    HelpOption { section: HelpSection::IoRedirection, usage: "-stdin file", description: "Redirect stdin from file", unimplemented: Some("-stdin"), probe: &["-stdin", "C:\\in.txt", "cmd"] },
+    HelpOption { section: HelpSection::IoRedirection, usage: "-stdout file", description: "Redirect stdout to file", unimplemented: Some("-stdout"), probe: &["-stdout", "C:\\out.txt", "cmd"] },
+    HelpOption { section: HelpSection::IoRedirection, usage: "-stderr file", description: "Redirect stderr to file", unimplemented: Some("-stderr"), probe: &["-stderr", "C:\\err.txt", "cmd"] },
+
+    HelpOption { section: HelpSection::Other, usage: "-accepteula / -nobanner", description: "Accept EULA / suppress banner (parsed and ignored)", unimplemented: None, probe: &["-nobanner", "cmd"] },
+    HelpOption { section: HelpSection::Other, usage: "-background / -bg", description: "Background mode (CPU=Idle, memory=Low, I/O=VeryLow; -low differs only in memory/I/O)", unimplemented: None, probe: &["-background", "cmd"] },
+];
+
+fn format_help_option(opt: &HelpOption) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut lines = opt.description.lines();
+    let first = lines.next().unwrap_or("");
+    let suffix = if opt.unimplemented.is_some() { " (未実装)" } else { "" };
+    out.push(format!("  {:<25}{}{}", opt.usage, first, suffix));
+    for line in lines {
+        out.push(format!("  {:<25}{}", "", line));
+    }
+    out
+}
+
+fn format_help_options() -> Vec<String> {
+    let mut out = Vec::new();
+    for (idx, (section, title)) in HELP_SECTIONS.iter().enumerate() {
+        if idx > 0 {
+            out.push(String::new());
+        }
+        out.push((*title).to_string());
+        for opt in HELP_OPTIONS.iter().filter(|o| o.section == *section) {
+            out.extend(format_help_option(opt));
+        }
+    }
+    out
+}
+
 pub fn print_help() {
     tprintln!("Psexec_rs - Execute processes remotely");
     tprintln!();
     tprintln!("Usage: psexec_rs [\\\\computer[,computer[,...]] | @file] [options] program [arguments]");
     tprintln!();
-    tprintln!("Options:");
-    tprintln!("  -? /? --help             Show this help");
-    tprintln!("  -u user                  Username for authentication");
-    tprintln!("  -p password              Password for authentication");
-    tprintln!("  --profile name           Password from Credential Manager (psexec_rs/<name>, requires -u)");
-    tprintln!("  --encoding mode          Child output decoding: auto|utf8|cp932|sjis|raw (default auto)");
-    tprintln!("                           Not local output encoding; see --console-encoding");
-    tprintln!("  --console-encoding mode  psexec_rs local output encoding: auto|utf8|cp932|raw (default auto)");
-    tprintln!("                           Not child output decoding; see --encoding");
-    tprintln!("  --hyperlink mode         OSC 8 links for http(s) URLs: auto|always|never (default auto)");
-    tprintln!("  --dry-run                Resolve and print the plan without connecting");
-    tprintln!("  --parallel N             Run up to N hosts concurrently (1..=16, default 1)");
-    tprintln!("  -ntlm                    Use NTLM authentication");
-    tprintln!("  -k / -kerberos           Use Kerberos authentication");
-    tprintln!();
-    tprintln!("Process Execution:");
-    tprintln!("  -s                       Run as SYSTEM account (with -i: SYSTEM in the target session)");
-    tprintln!("  -i [session]             Run interactively (optionally specify session ID)");
-    tprintln!("  -l                       Run with limited privileges (low integrity)");
-    tprintln!("  -noprofile               Do not load user profile");
-    tprintln!();
-    tprintln!("File Copy:");
-    tprintln!("  -c [-f|-v]               Copy program to remote and execute");
-    tprintln!("                           -f: Force copy (overwrite existing)");
-    tprintln!("                           -v: Copy only if newer or different version");
-    tprintln!("  -csrc path               Copy from this local path");
-    tprintln!();
-    tprintln!("Working Environment:");
-    tprintln!("  -w directory             Set working directory");
-    tprintln!("  -e VAR=VALUE             Set environment variable");
-    tprintln!();
-    tprintln!("Process Control:");
-    tprintln!("  -d                       Don't wait for process to terminate");
-    tprintln!("  -n seconds               Timeout for connection (default: 60)");
-    tprintln!("  -t seconds               Terminate process after specified seconds");
-    tprintln!("  -killhung                Kill process if hung");
-    tprintln!();
-    tprintln!("Priority:");
-    tprintln!("  -realtime / -r           Run with REALTIME priority");
-    tprintln!("  -high                    Run with HIGH priority");
-    tprintln!("  -abovenormal / -an       Run with ABOVE_NORMAL priority");
-    tprintln!("  -belownormal / -bn       Run with BELOW_NORMAL priority");
-    tprintln!("  -low / -idle             Run with IDLE priority");
-    tprintln!();
-    tprintln!("Processor Affinity:");
-    tprintln!("  -a processors            Run on specified processors, 1-based (e.g., 1,2 or 1-3)");
-    tprintln!();
-    tprintln!("Console:");
-    tprintln!("  -x                       Show UI on the Winlogon desktop (requires -s)");
-    tprintln!("  -h / -elevated           Run with the elevated (linked) token");
-    tprintln!();
-    tprintln!("Service:");
-    tprintln!("  -r name                  Use this service name (default psexec_rs_<hex>, alias -sname)");
-    tprintln!("  -sdname name             Use this service display name");
-    tprintln!("  -rpath path              Path to Psexec_rs on remote");
-    tprintln!();
-    tprintln!("I/O Redirection:");
-    tprintln!("  -stdin file              Redirect stdin from file");
-    tprintln!("  -stdout file             Redirect stdout to file");
-    tprintln!("  -stderr file             Redirect stderr to file");
-    tprintln!();
-    tprintln!("Other:");
-    tprintln!("  -accepteula              Accept EULA");
-    tprintln!("  -background / -bg        Background mode (CPU=Idle, memory=Low, I/O=VeryLow; -low differs only in memory/I/O)");
+    for line in format_help_options() {
+        tprintln!("{}", line);
+    }
     tprintln!();
     tprintln!("Exit codes (tool errors are negative; child exit codes pass through):");
     tprintln!("  -1 internal   -2 args      -3 local spawn  -4 ADMIN$ copy  -5 timeout");
@@ -1702,4 +1782,50 @@ mod tests {
         }
         out
     }
+    #[test]
+    fn help_options_match_parser_and_implementation_status() {
+        let help = format_help_options().join("\n");
+        assert!(help.contains("-e / -noprofile"), "missing -e/-noprofile help line");
+        assert!(help.contains("-env VAR=VALUE"), "missing -env help line");
+        assert!(!help.contains("-e VAR=VALUE"), "old wrong -e env help line remains");
+        assert!(!help.contains("-realtime / -r"), "wrong -realtime/-r alias remains");
+        assert!(help.contains("-n seconds               Timeout for connection (default: 30)"));
+
+        for opt in HELP_OPTIONS {
+            assert!(help.contains(opt.usage), "help output missing usage {:?}", opt.usage);
+            let lines = format_help_option(opt);
+            let args = args_of(opt.probe);
+            let cli = parse_command_line_args(&args)
+                .unwrap_or_else(|e| panic!("help option {:?} probe {:?} rejected: {e}", opt.usage, opt.probe));
+            let ro = to_run_options(cli);
+            if let Some(flag) = opt.unimplemented {
+                assert!(
+                    lines[0].contains("(未実装)"),
+                    "unimplemented option help line lacks (未実装): {:?}",
+                    lines[0]
+                );
+                let warned = ro
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains(flag) && w.contains("未実装（無視されます）"));
+                assert!(
+                    warned,
+                    "unimplemented option {:?} ({flag}) did not emit a warning; warnings={:?}",
+                    opt.usage, ro.warnings
+                );
+            } else {
+                assert!(
+                    !lines[0].contains("(未実装)"),
+                    "implemented option help line marked (未実装): {:?}",
+                    lines[0]
+                );
+                assert!(
+                    !ro.warnings.iter().any(|w| w.contains("未実装")),
+                    "implemented option {:?} emitted 未実装 warning: {:?}",
+                    opt.usage, ro.warnings
+                );
+            }
+        }
+    }
+
 }
