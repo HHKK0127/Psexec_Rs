@@ -83,10 +83,10 @@ sweep（古い転送ファイルと孤児サービスの掃除）は `connect` �
 ## 出力の日本語が化けて見える
 
 - 症状: 出力を PowerShell の `Get-Content` で読むと `NVIDIA HD オーチE...` のように化ける
-- 原因: **受け側の読み方**。`psexec_rs` は子の出力を UTF-8 に揃えて出す。`Get-Content` は既定で ANSI（日本語環境では CP932）として読むため、UTF-8 のバイト列が化ける。出力そのものは壊れていない
-- 確認: 出力をファイルへリダイレクトし、`[IO.File]::ReadAllBytes` で見ると U+FFFD は 0 件。`Get-Content <file> -Encoding UTF8` で得た行の文字コードは `30aa 30fc 30c7 30a3 30aa`（オーディオ）になる
-- 対処: `Get-Content -Encoding UTF8` を使う。パイプで受けるなら `[Console]::OutputEncoding` を UTF-8 にする
-- 自動判定そのもの: `cmd /c type <CP932 のファイル>`（ASCII ヘッダ + CP932 本文）でも `Cp932` と判定して UTF-8 に変換する。`--encoding auto` のままでよい
+- 原因: **受け側の読み方と出力の符号化**。`--encoding auto` はコンソール出力 CP が 65001 以外なら変換せずその CP のまま出す（CP932 コンソールでは CP932 素通し）。65001 のとき（およびコンソール無しのパイプ）だけ UTF-8 を sniff し、CP932 なら UTF-8 に変換する。`Get-Content` は既定で ANSI（日本語環境では CP932）として読むため、UTF-8 のバイト列を CP932 として読むと化ける。出力そのものは壊れていない
+- 確認: 出力をファイルへリダイレクトし、`[IO.File]::ReadAllBytes` で見ると U+FFFD は 0 件。UTF-8 出力なら `Get-Content <file> -Encoding UTF8`、CP932 出力なら既定（ANSI）で読むと `30aa 30fc 30c7 30a3 30aa`（オーディオ）になる
+- 対処: 出力の符号化に合わせて読む（UTF-8 なら `Get-Content -Encoding UTF8`、CP932 なら既定の ANSI）。パイプで UTF-8 を受けたい場合は CP 65001 のコンソールで実行するか、`[Console]::OutputEncoding` を UTF-8 にした環境で確認する
+- 自動判定そのもの: `--encoding auto` はコンソール出力 CP を使う。CP が 65001 以外なら UTF-8 の sniff をせずその CP のまま（CP932 コンソールでは CP932 素通し）。sniff するのは 65001 のとき（またはコンソール無しのパイプ）だけで、`cmd /c type <CP932 のファイル>`（ASCII ヘッダ + CP932 本文）は Cp932 と判定して UTF-8 に変換する
 - `--encoding cp932` は、子が CP932 を出し自動判定を待たずに確定したいときの上書き
 
 ## 認証失敗は `-12`

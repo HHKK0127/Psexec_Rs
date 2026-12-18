@@ -955,9 +955,10 @@ pub fn print_help() {
     tprintln!("  -u user                  Username for authentication");
     tprintln!("  -p password              Password for authentication");
     tprintln!("  --profile name           Password from Credential Manager (psexec_rs/<name>, requires -u)");
-    tprintln!("  --encoding mode          Output encoding: auto|utf8|cp932|sjis|raw (default auto)");
-    tprintln!("  --console-encoding mode  Local output encoding: auto|utf8|cp932|raw (default auto).");
-    tprintln!("                           --encoding decodes the child; this encodes our own output");
+    tprintln!("  --encoding mode          Child output decoding: auto|utf8|cp932|sjis|raw (default auto)");
+    tprintln!("                           Not local output encoding; see --console-encoding");
+    tprintln!("  --console-encoding mode  psexec_rs local output encoding: auto|utf8|cp932|raw (default auto)");
+    tprintln!("                           Not child output decoding; see --encoding");
     tprintln!("  --hyperlink mode         OSC 8 links for http(s) URLs: auto|always|never (default auto)");
     tprintln!("  --dry-run                Resolve and print the plan without connecting");
     tprintln!("  --parallel N             Run up to N hosts concurrently (1..=16, default 1)");
