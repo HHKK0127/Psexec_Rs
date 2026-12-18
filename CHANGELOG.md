@@ -11,6 +11,10 @@
 - **子出力の符号化まわりの不具合修正**: 単一ダッシュの `-log-file` / `-log-level` / `-log-max-bytes` の値を末尾ホスト走査から保護。符号化できない文字の警告を端末符号化に統一。子出力の `WriteFile` 部分書き込みに対応。
 - **子プロセスの引用符付き引数を保持**: リモート実行でコマンドラインを再構築するとき、各引数を Windows の規則（`CommandLineToArgvW` / MSVC CRT）で引用符囲みするようにした（`quote_windows_arg` / `join_windows_args`）。`cmd /c dir "C:\Program Files"` や `powershell -File "C:\Program Files\x.ps1"` で空白を含む引数の引用符が落ちなくなる。単体テストと `tests/diag.ps1` の実機テストを追加。
 
+### 修正
+
+- **`-l -i` でも Administrators の deny-only 検査を行う**: `-l` の検査を `used_session_token` ではなく `-l` 指定そのものに紐づけ、`-l -i` で Administrators が deny-only でない場合に警告を出す（`-l -s` は SYSTEM 起動のため対象外）。`tests/diag.ps1` に `-l -i` の `whoami /groups` ケースと非昇格コンソールでの誤警告なし確認を追加。
+
 ### ドキュメント
 
 - `README.md` を現行実装に合わせて更新し、英語版 `README.en.md` を追加（両ファイル冒頭・末尾に言語切替リンク）。未実装フラグ（`-env` など）の記載を整理し、`--console-encoding` / `--hyperlink` / 進捗バー / `mcp --eval` / モジュール構成 / CI の現状を反映。

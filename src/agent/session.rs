@@ -129,8 +129,6 @@ impl Session {
         let mut session_id = self.settings.session_id;
         // 適応 `-l` で先に取得したセッションユーザーのトークン（昇格種別に応じて選別済み）。
         let mut prefetched: Option<HANDLE> = None;
-        // セッションユーザーのトークンを使ったか（deny-only 検査を行うかの判定）。
-        let mut used_session_token = false;
         // `-s` は SYSTEM を意味し、制限 SYSTEM はサービス用ウィンドウステーションの
         // DACL で明示許可されているためセッション 0 でも失敗しない。寄せる必要はない。
         if self.settings.run_limited
@@ -242,7 +240,6 @@ impl Session {
                 user_token = Some(t);
                 Some(t)
             } else if let Some(t) = prefetched.take() {
-                used_session_token = true;
                 // 適応 `-l` で取得済みのトークン（昇格種別に応じて選別済み）。
                 let mut block: *mut c_void = std::ptr::null_mut();
                 if unsafe { CreateEnvironmentBlock(&mut block, t, 0) } == 0 {
@@ -336,15 +333,18 @@ impl Session {
                 .map_err(|e| PsexecRsError::RemoteSpawn(format!("-l: {}", e)))?;
             // 期待どおり deny-only になったかを**最終トークンで**検査する。
             // 昇格済みのセッショントークンだと Administrators が有効のまま残るため、
-            // 黙って「制限したつもり」を返さない。
-            match if used_session_token {
-                token::admin_is_deny_only(restricted)
+            // `-l -i` を含む `-l` で黙って「制限したつもり」を返さない。
+            // `-l -s` は SYSTEM で起動する指定なので対象外（SYSTEM のトークンは
+            // BUILTIN\Administrators を含み有効のため、検査すると常に警告になる）。
+            let deny_only = if self.settings.run_as_system {
+                Ok(Some(true))
             } else {
-                Ok(Some(true)) // セッション 0 経路は警告済みなので二重に出さない
-            } {
+                token::admin_is_deny_only(restricted)
+            };
+            match deny_only {
                 Ok(Some(true)) => {}
                 Ok(Some(false)) => self.warn(
-                    "-l: セッションユーザーのトークンが昇格済みのため Administrators は deny-only になりません（-s か、非昇格でログオンしたユーザーを使ってください）",
+                    "-l: Administrators が deny-only になっていません（現在のコンソールが昇格済みのため）。\n    -s を使うか、非昇格のコンソールから実行してください。",
                 ),
                 Ok(None) => {}
                 Err(e) => self.warn(&format!("-l: deny-only を検査できません: {}", e)),

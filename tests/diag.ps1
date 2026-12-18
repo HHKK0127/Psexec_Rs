@@ -326,6 +326,26 @@ if ($rQ2.rc -eq 0 -and $rQ2.out -match 'QUOTE_ARG_OK_073') {
 
 Remove-Item -Recurse -Force -Path $quoteDir -ErrorAction SilentlyContinue
 
+# 13. -l -i deny-only check (#075): if Administrators is not deny-only, warn.
+$rL = Run-CliRaw @('--encoding', 'cp932', '--console-encoding', 'utf8', '-t', '30', '\\127.0.0.1', '-l', '-i', 'cmd', '/c', 'whoami', '/groups')
+$lOut = [Text.Encoding]::GetEncoding(932).GetString($rL.out)
+$lAdmin = ($lOut -split "`r?`n" | Where-Object { $_ -match 'S-1-5-32-544' } | Select-Object -First 1)
+$denyWord = -join ([char[]](0x62D2, 0x5426, 0x306E, 0x307F)) # 拒否のみ
+$adminAbsent = ($null -eq $lAdmin)
+$adminDenyOnly = (-not $adminAbsent) -and (($lAdmin -match 'deny only') -or ($lAdmin.Contains($denyWord)))
+$lWarn = $rL.err -match '\[!\] -l: .*deny-only'
+if ($rL.rc -eq 0 -and ($adminAbsent -or $adminDenyOnly) -and -not $lWarn) {
+    Ok '-l -i: Administrators deny-only/absent, no warning'
+} elseif ($rL.rc -eq 0 -and -not $adminDenyOnly -and $lWarn) {
+    Ok '-l -i: Administrators not deny-only, warning emitted'
+} else {
+    Bad "-l -i invariant rc=$($rL.rc) denyOnly=$adminDenyOnly warn=$lWarn out=[$lOut] err=[$($rL.err)]"
+}
+if ($rL.rc -eq 0 -and $adminDenyOnly) {
+    if (-not $lWarn) { Ok 'non-elevated console: -l -i emits no false warning' }
+    else { Bad '-l -i emitted false warning for deny-only Administrators' }
+}
+
 Write-Host '----'
 if ($fail -gt 0) {
     Write-Host "FAILURES: $fail (pass $pass)" -ForegroundColor Red

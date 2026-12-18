@@ -12,6 +12,14 @@
 
 ## 検証済み
 
+### v1.1.0（2026-12-18）
+
+| 条件 | 実測 |
+|------|------|
+| `-l -i cmd /c whoami /groups`（`\\127.0.0.1`、K25099 の昇格ワーカー経由、21:5x） | rc=0、`BUILTIN\Administrators` は「拒否のみに使用するグループ」（deny-only）、`Mandatory Label\Low Mandatory Level`、警告なし（検査を `-l` 全体に広げても誤警告なし） |
+| `-l -s cmd /c whoami /groups`（同上） | rc=0、`nt authority\system`、Administrators は有効だが `-l -s` は SYSTEM 起動のため検査対象外（警告なし） |
+| `tests/diag.ps1` | ALL OK（pass 37、`-l -i` の deny-only 検査と非昇格コンソールの誤警告なしを含む） |
+
 ### v0.4.0（2026-12-14、DC 復旧後）
 
 DC（`DC01`）復旧後に実施。`#003`（`host: "*"`）と 1.0.0 の条件 2 を実測した。
@@ -49,7 +57,7 @@ DC（`DC01`）復旧後に実施。`#003`（`host: "*"`）と 1.0.0 の条件 2 
 | `-l cmd /c whoami` | rc=0、`DOMAIN\user`（コンソールユーザー） |
 | `-l cmd /c whoami /groups` | Administrators「拒否のみに使用するグループ」（deny-only）、`Mandatory Label\Low Mandatory Level`（S-1-16-4096） |
 | `-l cmd /c whoami /priv` | SeChangeNotifyPrivilege のみ（1 件） |
-| `-l -i` | rc=0 |
+| `-l -i` | rc=0（v1.1.0 で `whoami /groups` 実測: Administrators は deny-only、警告なし。#075） |
 | `-l -s` | 制限 SYSTEM（`nt authority\system`） |
 | コンソールセッション無し | 未実測（セッション 0 + `DISABLE_MAX_PRIVILEGE` のみ + 警告 1 行の経路） |
 
