@@ -9,6 +9,7 @@
 - **末尾ホストの認識（PsExec 互換）**: ホストは先頭でも末尾でもよい。オプションの値を除き、最初の `\\` 始まりをホストとする（例: `psexec_rs -t 30 -h cmd /c hostname \\srv01`）。副作用: ホスト未指定で先頭に UNC を置くとホストとして食われる（PsExec 同挙動）。ローカル実行で UNC を渡すときは `\\127.0.0.1` を明示するか `-w` を使う。
 - **子出力の符号化修正**: 子出力の中継を `GetConsoleOutputCP()` 基準の書き出しに統一。`--encoding auto` はコンソール CP が 65001 以外なら sniff せずその CP のまま（CP932 コンソールでは CP932 素通し）、65001（またはコンソール無し）のときだけ UTF-8 を sniff。`raw` は生バイト素通し、`--console-encoding` は psexec_rs 自身のローカル出力のみ。`--parallel` も同じ解決に統一。未知の `-` / `--` オプションは `unknown option: ...` で終了コード `-2` にし、`-nobanner` は no-op として受理。
 - **子出力の符号化まわりの不具合修正**: 単一ダッシュの `-log-file` / `-log-level` / `-log-max-bytes` の値を末尾ホスト走査から保護。符号化できない文字の警告を端末符号化に統一。子出力の `WriteFile` 部分書き込みに対応。
+- **子プロセスの引用符付き引数を保持**: リモート実行でコマンドラインを再構築するとき、各引数を Windows の規則（`CommandLineToArgvW` / MSVC CRT）で引用符囲みするようにした（`quote_windows_arg` / `join_windows_args`）。`cmd /c dir "C:\Program Files"` や `powershell -File "C:\Program Files\x.ps1"` で空白を含む引数の引用符が落ちなくなる。単体テストと `tests/diag.ps1` の実機テストを追加。
 
 ### ドキュメント
 

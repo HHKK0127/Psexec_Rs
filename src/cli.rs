@@ -875,7 +875,7 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
 
     let settings = Settings {
         app: cli.app.clone(),
-        args: cli.app_args.join(" "),
+        args: join_windows_args(&cli.app_args),
         working_dir: cli.working_dir.unwrap_or_default(),
         priority_class: priority_class(&cli.priority),
         affinity_mask: mask,
@@ -931,6 +931,53 @@ fn read_computer_list(path: &str) -> Result<Vec<String>, String> {
             }
         })
         .collect()
+}
+
+/// Quote one argument for a Windows command line (CommandLineToArgvW / MSVC
+/// CRT rules). Arguments without spaces, tabs, or quotes are returned as-is.
+pub fn quote_windows_arg(arg: &str) -> String {
+    let needs_quotes = arg.is_empty()
+        || arg.chars().any(|c| c == ' ' || c == '\t' || c == '"');
+    if !needs_quotes {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                // Backslashes before a quote must be doubled, plus one escapes the quote.
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    // Backslashes before the closing quote must be doubled so the quote is not escaped.
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+/// Join argv into a command-line tail. Each element is preserved as one argument.
+pub fn join_windows_args(args: &[String]) -> String {
+    args.iter()
+        .map(|a| quote_windows_arg(a))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn print_usage() {
@@ -1552,5 +1599,107 @@ mod tests {
         assert_eq!(cli.computer_list, vec!["h"]);
         assert_eq!(cli.app, "cmd");
         assert_eq!(cli.app_args, vec!["/c", "echo", "hi"]);
+    }
+
+    #[test]
+    fn test_quote_windows_arg_plain_unchanged() {
+        assert_eq!(quote_windows_arg("plain"), "plain");
+        assert_eq!(quote_windows_arg("C:\\Windows\\System32"), "C:\\Windows\\System32");
+        assert_eq!(quote_windows_arg("-NoProfile"), "-NoProfile");
+    }
+
+    #[test]
+    fn test_quote_windows_arg_spaces_and_empty() {
+        assert_eq!(quote_windows_arg(""), "\"\"");
+        assert_eq!(quote_windows_arg("C:\\Program Files"), "\"C:\\Program Files\"");
+        assert_eq!(quote_windows_arg("a\tb"), "\"a\tb\"");
+        assert_eq!(quote_windows_arg("C:\\a b\\c"), "\"C:\\a b\\c\"");
+    }
+
+    #[test]
+    fn test_quote_windows_arg_quotes_and_backslashes() {
+        // Embedded quote is escaped with a preceding backslash.
+        assert_eq!(quote_windows_arg("a\"b"), "\"a\\\"b\"");
+        // Backslashes before an embedded quote are doubled, plus one for the quote.
+        assert_eq!(quote_windows_arg("a\\\"b"), "\"a\\\\\\\"b\"");
+        // Trailing backslash before the closing quote is doubled.
+        assert_eq!(quote_windows_arg("C:\\dir with space\\"), "\"C:\\dir with space\\\\\"");
+    }
+
+    #[test]
+    fn test_join_windows_args_preserves_space_args() {
+        let args = vec![
+            "/c".to_string(),
+            "dir".to_string(),
+            "C:\\Program Files".to_string(),
+        ];
+        assert_eq!(join_windows_args(&args), "/c dir \"C:\\Program Files\"");
+    }
+
+    #[test]
+    fn test_run_options_preserves_quoted_remote_args() {
+        // cmd /c dir "C:\Program Files" must keep one argument with the space.
+        let args = args_of(&["\\\\h", "cmd", "/c", "dir", "C:\\Program Files"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        let opts = to_run_options(cli);
+        assert_eq!(opts.settings.args, "/c dir \"C:\\Program Files\"");
+        // Round-trip: the quoted tail parses back to the same logical arguments.
+        assert_eq!(
+            split_windows_args_for_test(&opts.settings.args),
+            vec!["/c", "dir", "C:\\Program Files"]
+        );
+
+        let args = args_of(&[
+            "\\\\h",
+            "powershell",
+            "-File",
+            "C:\\Program Files\\x.ps1",
+        ]);
+        let cli = parse_command_line_args(&args).unwrap();
+        let opts = to_run_options(cli);
+        assert_eq!(opts.settings.args, "-File \"C:\\Program Files\\x.ps1\"");
+    }
+
+    /// Minimal CommandLineToArgvW-compatible splitter for round-trip checks in tests.
+    fn split_windows_args_for_test(cmdline: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        let mut in_quotes = false;
+        let mut backslashes = 0usize;
+        let mut had_token = false;
+        for ch in cmdline.chars() {
+            if ch == '\\' {
+                backslashes += 1;
+                continue;
+            }
+            if ch == '"' {
+                if backslashes % 2 == 1 {
+                    cur.push_str(&"\\".repeat(backslashes / 2));
+                    cur.push('"');
+                } else {
+                    cur.push_str(&"\\".repeat(backslashes / 2));
+                    in_quotes = !in_quotes;
+                }
+                backslashes = 0;
+                had_token = true;
+                continue;
+            }
+            cur.push_str(&"\\".repeat(backslashes));
+            backslashes = 0;
+            if !in_quotes && (ch == ' ' || ch == '\t') {
+                if had_token || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                had_token = false;
+            } else {
+                cur.push(ch);
+                had_token = true;
+            }
+        }
+        cur.push_str(&"\\".repeat(backslashes));
+        if had_token || !cur.is_empty() {
+            out.push(cur);
+        }
+        out
     }
 }

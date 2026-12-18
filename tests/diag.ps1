@@ -307,6 +307,25 @@ $rU = Run-CliRaw @('--bogus-option', 'cmd')
 if ($rU.rc -eq -2 -and $rU.err -match 'unknown option: --bogus-option') { Ok 'unknown option exits -2' }
 else { Bad "unknown option rc=$($rU.rc) err=[$($rU.err)]" }
 
+# 12. quoted arguments (#073): spaces in arguments survive the remote command line.
+$quoteDir = Join-Path $env:TEMP 'psexec_rs_diag quote'
+New-Item -ItemType Directory -Force -Path $quoteDir | Out-Null
+[IO.File]::WriteAllText((Join-Path $quoteDir 'marker_073.txt'), 'marker', $script:Utf8NoBom)
+$quoteScript = Join-Path $quoteDir 'quote test 073.ps1'
+[IO.File]::WriteAllText($quoteScript, "Write-Output 'QUOTE_ARG_OK_073'", $script:Utf8NoBom)
+
+$rQ1 = Run-Cli @('--console-encoding', 'utf8', '-t', '30', '\\127.0.0.1', 'cmd', '/c', 'dir', '/b', $quoteDir)
+if ($rQ1.rc -eq 0 -and $rQ1.out -match 'marker_073\.txt') {
+    Ok 'cmd argument with spaces is preserved: dir /b "<dir with space>"'
+} else { Bad "cmd quoted arg rc=$($rQ1.rc) out=[$($rQ1.out)] err=[$($rQ1.err)]" }
+
+$rQ2 = Run-Cli @('--console-encoding', 'utf8', '-t', '30', '\\127.0.0.1', 'powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $quoteScript)
+if ($rQ2.rc -eq 0 -and $rQ2.out -match 'QUOTE_ARG_OK_073') {
+    Ok 'powershell -File argument with spaces is preserved'
+} else { Bad "powershell quoted -File rc=$($rQ2.rc) out=[$($rQ2.out)] err=[$($rQ2.err)]" }
+
+Remove-Item -Recurse -Force -Path $quoteDir -ErrorAction SilentlyContinue
+
 Write-Host '----'
 if ($fail -gt 0) {
     Write-Host "FAILURES: $fail (pass $pass)" -ForegroundColor Red
