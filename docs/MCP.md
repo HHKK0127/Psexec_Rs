@@ -192,7 +192,9 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
   （`psexec_run` に `host: "*"` を渡したときの既定 16 並列とは別です）
 - 実行中は **stderr** に進捗バー（`indicatif`）を出します。**stderr が TTY のときだけ**で、
   パイプ・リダイレクト時は何も出力しません（JSON-RPC の stdout には混ぜません）。2 台未満では出しません。
-  ログ行（`--log-level`）はバーを一時停止して書きます。
+  ログ行（`--log-level`）はバーを一時停止して書きます。完了時はバーを消してから
+  `done ok=<n> fail=<n>` を 1 行書きます。表示文字は ASCII のみ（ホスト名の非 ASCII は `?`）。
+- 進捗バーは `--no-progress`、`NO_PROGRESS`（非空）、`TERM=dumb` で抑止できます。
 - 許可外のホストは**その要素だけ** `{ ok: false, error }` になり、他の要素は実行されます（`A6`）。
 - スクリプトの締切を過ぎた残りの要素は、実行せず `{ ok: false, error: { code: "timeout", reason: "deadline", ... } }` になります（`C18`）。
 - 同じホストを同じスクリプト内で複数回呼んでも、残留掃除（sweep）は 1 ホスト 1 回です（`A7`）。
@@ -356,6 +358,7 @@ duration_ms=2138
 | `--ascii` | 無効 | 罫線を ASCII にする（既定は Unicode） |
 | `--width N` | stderr の端末幅（取れなければ 120、最小 40） | 枠の最大表示幅（超える場合は表示幅で切り `…`） |
 | `--context-lines N` | `1` | エラー行の前後 N 行を文脈に出す（`0` でもキャレット行は必ず出す） |
+| `--no-progress` | 無効 | `psexec.runAll` の進捗バーを出さない（`NO_PROGRESS` 非空・`TERM=dumb` でも抑止） |
 
 - 描画は annotate-snippets（色は anstream の `AutoStream` を stderr に 1 回だけ生成）で行い、タイトル行は出しません。`message` は枠とは別の行に素で出します。
 - 枠の前後に空行を 1 行ずつ置きます（`[trace]` と混ざっても区切れるように）。

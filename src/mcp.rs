@@ -26,6 +26,8 @@ struct Ctx {
     /// stderr の診断描画（`--color` / `--ascii` / `--width` / `--context-lines` /
     /// `--render-errors`）。
     render: crate::diag::RenderConfig,
+    /// `--no-progress`（runAll の進捗バーを出さない）。
+    no_progress: bool,
 }
 
 /// `psexec_rs mcp [--allow-host <glob>...]`。
@@ -66,6 +68,7 @@ pub fn main(args: &[String]) -> i32 {
     ));
     let elevated = crate::win::is_admin();
     let allow = parse_allow_hosts(args);
+    let no_progress = crate::progress::parse_no_progress(args);
 
     // `--eval`: stdin はスクリプト専用。JSON-RPC ループには入らない（docs/MCP.md 参照）。
     match parse_eval(args) {
@@ -76,6 +79,7 @@ pub fn main(args: &[String]) -> i32 {
                 eof: Arc::new(AtomicBool::new(false)),
                 limits,
                 render,
+                no_progress,
             };
             return run_eval(&spec, &ctx);
         }
@@ -113,6 +117,7 @@ pub fn main(args: &[String]) -> i32 {
         eof,
         limits,
         render,
+        no_progress,
     };
     if !ctx.elevated {
         teprintln!("{}", ELEVATION_MSG);
@@ -396,6 +401,7 @@ fn run_script(
         results: std::sync::Mutex::new(Vec::new()),
         swept: std::sync::Mutex::new(std::collections::HashSet::new()),
         hosts_cache: std::sync::Mutex::new(None),
+        no_progress: ctx.no_progress,
     });
     let start = std::time::Instant::now();
     crate::log_info!("[i] exec start");
@@ -656,6 +662,8 @@ struct McpApi {
     swept: std::sync::Mutex<std::collections::HashSet<String>>,
     /// ドメイン列挙の結果（生の全件。`limit` は適用後に掛ける）。
     hosts_cache: std::sync::Mutex<Option<crate::client::HostEnum>>,
+    /// `--no-progress`（runAll の進捗バーを出さない）。
+    no_progress: bool,
 }
 
 impl McpApi {
@@ -694,7 +702,7 @@ impl crate::jsengine::PsexecApi for McpApi {
             hosts.iter().map(|h| (h.clone(), self.need_sweep(h))).collect();
         // 全ホストの実行中は JS を止め、終わったら 30 秒から。
         dl.pause_js();
-        let progress = crate::progress::RunProgress::start(jobs.len());
+        let progress = crate::progress::RunProgress::start(jobs.len(), self.no_progress);
         let results = if parallel > 1 && jobs.len() > 1 {
             run_jobs_parallel(&self.allow, &jobs, opts, parallel, dl, &progress)
         } else {
@@ -1761,6 +1769,7 @@ mod tests {
                 false,
                 None,
             ),
+            no_progress: false,
         };
         let line = "\u{feff}{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}";
         let (v, _) = handle(line, &ctx).expect("response");
