@@ -1,23 +1,26 @@
 # Psexec_rs
 
+[English](README.en.md) | 日本語
+
 PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツールです。
 
 `\\host` 形式の構文で対象機にコマンドを送り、SMB 経由でサービスを一時登録して実行し、名前付きパイプで標準入出力を中継します。単一の実行ファイルで、クライアントとサービスを兼ねます。
 
 実機で検証済みの範囲と未検証項目は [`docs/VERIFICATION.md`](docs/VERIFICATION.md) にまとめています。
 
-![Rust](https://img.shields.io/badge/Rust-1.75%2B-red)
+![Rust](https://img.shields.io/badge/Rust-1.93.1-red)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-blue)
-![Status](https://img.shields.io/badge/Status-beta-blue)
+![Status](https://img.shields.io/badge/Status-1.0.0-blue)
 ![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-green)
 
 ## 実装状況
 
-**開発中です。README の記載と実装が一致するよう、この表を随時更新します。**
+**v1.0.0 を公開済みで、次版（1.1.0）向けの変更を開発中です。README の記載と実装が一致するよう、この表を随時更新します。**
 
 | 機能 | 状態 |
 |---|---|
 | `\\host cmd` によるリモート実行 | 実装済み |
+| 末尾に置いたホストの認識（`... cmd ... \\host`、PsExec 互換） | 実装済み |
 | ホスト省略時のローカル実行 | 実装済み |
 | `-service` モード（サービス本体） | 実装済み |
 | 名前付きパイプ 4 本（制御 1 + stdio 3）の stdio 中継 | 実装済み |
@@ -27,7 +30,7 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 | `-p@` / `-p@d`（パスワードファイル） | 実装済み |
 | `-p` 省略時のプロンプト入力（エコー抑止） | 実装済み |
 | `-w`（作業ディレクトリ） | 実装済み |
-| `-e`（プロファイル非ロード） / `-env`（環境変数） | 実装済み |
+| `-e`（プロファイル非ロード） | 実装済み |
 | `-d`（待たずに起動し、サービスは子の終了まで継続） | 実装済み |
 | `-t`（タイムアウト） | 実装済み |
 | `-n`（TCP 445 事前プローブ + パイプ接続のタイムアウト） | 実装済み |
@@ -44,18 +47,24 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 | `-h` / `-elevated`（リンクされた昇格トークンで起動） | 実装済み |
 | `-l`（制限トークン + 低整合性） | 実装済み |
 | `-background`（背景モード） | 実装済み |
-| `-accepteula`（解析して無視） | 実装済み |
+| `-accepteula` / `-nobanner`（解析して無視） | 実装済み |
 | `@file` / `\\a,b,c`（複数ホスト, 直列） | 実装済み |
 | `\\*`（全ホスト列挙） | 実装済み |
 | `cred` サブコマンド（Credential Manager の set / del / list） | 実装済み |
 | `--profile`（Credential Manager のパスワード） | 実装済み |
-| `--encoding`（出力の符号化をストリーム単位で自動判定 / 上書き） | 実装済み |
+| `--encoding`（子出力の復号。`auto` / `utf8` / `cp932` / `sjis` / `raw`） | 実装済み |
+| `--console-encoding`（psexec_rs 自身のローカル出力の符号化） | 実装済み |
+| `--hyperlink`（stderr のエラー枠の http(s) URL を OSC 8 リンクにする） | 実装済み |
+| `--log-level` / `--debug` / `--log-file` / `--log-append` / `--log-max-bytes` | 実装済み |
+| 未知の `-` / `--` オプションを `unknown option:` で拒否（`-2`） | 実装済み |
 | `--parallel N`（ホスト並列実行、1〜16） | 実装済み |
 | `--dry-run`（接続せず解決結果を表示） | 実装済み |
 | `-13`（非昇格を接続前に検出） | 実装済み |
 | `-c` の完全性検査（コピー後にサイズと SHA-256 を照合） | 実装済み |
 | `mcp`（MCP サーバ、JSON-RPC over stdio） | 実装済み |
+| `mcp --eval`（MCP クライアント無しでスクリプトを 1 回実行） | 実装済み |
 | Code Mode（`execute` ツール。単一スクリプトから `psexec.run` / `runAll` / `hosts` を同期呼び出し） | 実装済み |
+| `psexec.runAll` の進捗バー（stderr TTY のみ。`--no-progress` / `NO_PROGRESS` / `TERM=dumb` で抑止） | 実装済み |
 
 旧版の MCP プロトタイプ（`rmcp` / `schemars` ベース）と、`windows` クレート時代の Win32 実装は `docs/removed/` に退避してあります（現行の `mcp` は外部クレートに依存しない自前実装です）。
 
@@ -67,20 +76,31 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 ## 使い方
 
 ```
-psexec_rs \\computer[,computer2[,...] | @file]
-          [-u user [-p psswd | -p@ file[-d]]] [--profile name]
+psexec_rs \\computer[,computer2[,...] | @file | *]
+          [-u user [-p psswd | -p@ file[-d] | --profile name]]
           [-n s] [-s|-e] [-x] [-i [session]] [-h | -l | -background]
           [-c [-f|-v]] [-w directory] [-d] [-t secs] [-r name]
-          [-env KEY=VAL ...] [-<priority>] [-a n,n,...]
-          [--encoding auto|utf8|cp932|raw] [--parallel n] [--dry-run]
+          [-<priority>] [-a n,n,...]
+          [--encoding auto|utf8|cp932|sjis|raw]
+          [--console-encoding auto|utf8|cp932|raw]
+          [--hyperlink auto|always|never]
+          [--log-level error|warn|info|debug|trace]
+          [--log-file path] [--log-append] [--log-max-bytes n]
+          [--parallel n] [--dry-run]
           cmd [arguments] [\\computer[,computer2[,...]]]
 ```
 
 ホストは先頭でも末尾でもよい（PsExec 互換）。オプションの値を除き、最初の `\\` 始まりをホストとする
-（例: `psexec_rs -u user -p pass -h cmd /c hostname \\\\srv01`）。
+（例: `psexec_rs -u user -p pass -h cmd /c hostname \\srv01`）。
 
 副作用: ホスト未指定で先頭に UNC を置くとホストとして食われる（PsExec 同挙動）。ローカル実行で UNC を
 渡すときは `\\127.0.0.1` を明示するか `-w` を使う。
+
+### 出力の符号化と端末描画
+
+- `--encoding auto|utf8|cp932|sjis|raw`（既定 `auto`）: **子プロセスの stdout / stderr** をどう復号するか。`auto` はコンソール出力 CP（`GetConsoleOutputCP`）を見て、65001 以外なら UTF-8 の sniff をせずその CP のまま出す（CP932 コンソールでは CP932 素通し）。65001（またはコンソール無しのパイプ）のときだけ、ストリームごとに UTF-8 を sniff し、CP932 なら UTF-8 に変換する。`raw` は生バイト素通し
+- `--console-encoding auto|utf8|cp932|raw`（既定 `auto`）: **psexec_rs 自身**が端末へ書くメッセージ・枠の符号化。`auto` は stderr がコンソールなら `GetConsoleOutputCP`（65001→utf8 / 932→cp932 / その他→raw）、リダイレクトなら utf8。`--encoding raw` のときは二重変換を避けるため無視して素通しになる
+- `--hyperlink auto|always|never`（既定 `auto`）: stderr に描くエラー枠の中の http(s) URL を OSC 8 のハイパーリンクにする。優先順位は 明示フラグ > `NO_HYPERLINK`（非空）> `FORCE_HYPERLINK`（非空かつ `0` 以外）> TTY と端末能力（`WT_SESSION` / `KITTY_WINDOW_ID` / `VTE_VERSION>=5000` / 既知の `TERM_PROGRAM`）。conhost は非対応扱い
 
 ### 例
 
@@ -120,6 +140,15 @@ psexec_rs \\srv01 -l cmd /c whoami /priv
 
 :: サービス名を固定する
 psexec_rs \\srv01 -r mysvc cmd /c whoami
+
+:: 子出力を生バイトのまま流す
+psexec_rs \\srv01 --encoding raw cmd /c type file.txt
+
+:: ローカル出力を CP932 に固定（子出力の復号とは別）
+psexec_rs \\srv01 --console-encoding cp932 cmd /c dir
+
+:: MCP のスクリプトを CLI から 1 回だけ実行
+psexec_rs mcp --eval script.js
 ```
 
 ### 終了コード
@@ -147,7 +176,7 @@ psexec_rs \\srv01 -r mysvc cmd /c whoami
 
 ## MCP サーバ
 
-`psexec_rs mcp` で MCP サーバとして起動します。ツールは `psexec_run`（リモート実行）、`psexec_list_hosts`（`\\*` の列挙）、`execute`（Code Mode: 単一の JavaScript から `psexec.run` / `psexec.runAll` / `psexec.hosts` を同期呼び出し）の 3 つです。パスワードは argv に載せず、Credential Manager に登録して `--profile` で渡すのが安全です。**MCP クライアントは管理者として起動してください**（非昇格では `psexec_run` / `execute` は子を起動せず `isError` を返します）。
+`psexec_rs mcp` で MCP サーバとして起動します。ツールは `psexec_run`（リモート実行）、`psexec_list_hosts`（`\\*` の列挙）、`execute`（Code Mode: 単一の JavaScript から `psexec.run` / `psexec.limits` / `psexec.runAll` / `psexec.hosts` を同期呼び出し）の 3 つです。パスワードは argv に載せず、Credential Manager に登録して `--profile` で渡すのが安全です。**MCP クライアントは管理者として起動してください**（非昇格では `psexec_run` / `execute` は子を起動せず `isError` を返します）。
 
 **Code Mode はサンドボックスではありません。** JS からファイルシステムやネットワークには触れませんが、`psexec.run` は `--allow-host` に一致する任意のホストで SMB 経由のリモート実行を行います。安全性の境界は許可リストだけです。
 
@@ -155,6 +184,10 @@ psexec_rs \\srv01 -r mysvc cmd /c whoami
 psexec_rs cred set srv01           # パスワードを登録（プロンプト入力）
 psexec_rs mcp --allow-host "srv*"  # サーバ起動（stdio で JSON-RPC）
 ```
+
+- `--allow-host <glob>` は任意。**未指定なら全ホストを許可**します。`*` / `?` が使え、大文字小文字は区別しません。複数回指定できます（いずれかに一致すれば許可）。許可外のホストは実行せず `isError` を返します
+- `mcp --eval <file>` / `mcp --eval -` は MCP クライアント無しでスクリプトを 1 回だけ実行し、`execute` と同じ形の JSON を stdout に出力します（**常に UTF-8**。`--console-encoding` の対象外）。終了コードは成功 `0` / タイムアウト `-14` / 引数・`too_large` `-2` / その他の JS エラー `-1` です
+- `psexec.runAll` は stderr が TTY で 2 台以上のとき進捗バーを出します（表示は ASCII 固定）。`--no-progress`、`NO_PROGRESS`（非空）、`TERM=dumb` で抑止でき、パイプ・リダイレクトでは出力されません
 
 `execute` の例（最後の式が `return` に入り、実行結果は `results` にも溜まる）:
 
@@ -167,20 +200,23 @@ const r = psexec.run({ host: "127.0.0.1", command: "cmd", args: ["/c", "hostname
 
 JS の既定上限は 1 区間 30 秒（ホスト呼び出しのたびにリセット）・全体 6 分・メモリ 64 MiB・ログ 1000 件・戻り値 1 MiB・応答 4 MiB で、`--mcp-*`（`--mcp-js-time-limit` / `--mcp-time-limit` / `--mcp-max-response` など）と `execute.timeout_sec`（全体予算）で変更できます。クライアント設定、API、`code` の閉集合、終了コードは [docs/MCP.md](docs/MCP.md) を参照してください。
 
-### 診断表示（stderr）
+### 診断表示・ログ（stderr / ログファイル）
 
-`psexec_rs mcp` は `execute` の構文エラー・実行時例外を stderr に枠付きで出せます（既定 `auto` は stderr が TTY のときだけ描画）。応答 JSON を書いてから描画し、stdout は JSON-RPC 専用のままです。
+`psexec_rs mcp` は `execute` の構文エラー・実行時例外を stderr に枠付きで出せます（既定 `auto` は stderr が TTY のときだけ描画）。応答 JSON を書いてから描画し、stdout は JSON-RPC 専用のままです。枠描画は `mcp` の機能です。`--console-encoding` とログは CLI と `mcp` の両方で、`--hyperlink` は `mcp`（`execute` / `--eval`）のエラー枠で使えます。
 
 | フラグ | 既定 | 意味 |
 |---|---|---|
-| `--render-errors=auto\|always\|never` | `auto` | stderr への枠描画（`auto` は TTY のときだけ） |
-| `--color=auto\|always\|never` | `auto` | 色（`NO_COLOR`（非空）> `CLICOLOR_FORCE` / `FORCE_COLOR`（非空かつ `0` 以外）> `CLICOLOR=0` > TTY。`auto` は環境変数を尊重し、`always` / `never` / `--no-color` だけが上書き） |
+| `--render-errors=auto\|always\|never` | `auto` | stderr への枠描画（`auto` は TTY のときだけ。`mcp`） |
+| `--color=auto\|always\|never` | `auto` | 色（`NO_COLOR`（非空）> `CLICOLOR_FORCE` / `FORCE_COLOR`（非空かつ `0` 以外）> `CLICOLOR=0` > TTY。`auto` は環境変数を尊重し、`always` / `never` / `--no-color` だけが上書き。`mcp`） |
+| `--hyperlink auto\|always\|never` | `auto` | stderr のエラー枠の http(s) URL を OSC 8 のリンクにする（`mcp`） |
+| `--console-encoding auto\|utf8\|cp932\|raw` | `auto` | psexec_rs 自身のローカル出力の符号化（子出力の `--encoding` とは別物。CLI / `mcp`） |
 | `--log-level=error\|warn\|info\|debug\|trace` | `warn` | ログの詳細度（`--debug` は `debug` の別名、`PSEXEC_RS_TRACE=1` は `trace`） |
 | `--log-file <path>` | 未指定（stderr） | ログをファイルへ（実行ごとに切り詰め。`--log-append` で追記、`--log-max-bytes` 既定 8 MiB） |
-| `--no-color` | | `--color=never` の別名 |
-| `--ascii` | 無効 | 罫線を ASCII にする（既定は Unicode） |
-| `--width N` | stderr の端末幅（無ければ 120、最小 40） | 枠の最大表示幅 |
-| `--context-lines N` | `1` | エラー行の前後 N 行を文脈に出す（`0` でもキャレット行は出す） |
+| `--no-color` | | `--color=never` の別名（`mcp`） |
+| `--ascii` | 無効 | 罫線を ASCII にする（既定は Unicode。`mcp`） |
+| `--width N` | stderr の端末幅（無ければ 120、最小 40） | 枠の最大表示幅（`mcp`） |
+| `--context-lines N` | `1` | エラー行の前後 N 行を文脈に出す（`0` でもキャレット行は出す。`mcp`） |
+| `--no-progress` | 無効 | `psexec.runAll` の進捗バーを出さない（`mcp`） |
 
 エラー JSON には ASCII ガターの `codeFrame` が入り、`execute` に `ansi: true` を付けたときだけ `codeFrameAnsi`（ANSI 付き）も入ります。
 
@@ -192,7 +228,7 @@ JS の既定上限は 1 区間 30 秒（ホスト呼び出しのたびにリセ�
 
 - Windows 10 / 11 (x64)
 - 管理者権限で実行（ADMIN$ 書き込みと SCM 接続のため）
-- Rust 1.75 以上（ビルドする場合）
+- Rust 1.93.1（`rust-toolchain.toml` で固定。ビルドする場合）
 
 **対象**
 
@@ -210,7 +246,8 @@ cargo build --release
 :: 出力: target\release\psexec_rs.exe
 ```
 
-初回ビルドのみ crates.io への接続が必要です。
+- Visual Studio Build Tools の「C++ によるデスクトップ開発」（`cl.exe`）が必要です（Code Mode の QuickJS を C からビルドするため）
+- 初回ビルドのみ crates.io への接続が必要です
 
 バイナリは未署名のため、初回実行時に SmartScreen の警告が出ます。GitHub Releases で公開していますが、バイナリは未添付です（`cargo build --release` で作成してください）。
 
@@ -231,27 +268,35 @@ cargo build --release
 ```
 src/
 ├── main.rs        エントリポイントとモード判定
+├── lib.rs         ライブラリ公開とモジュール宣言
 ├── cli.rs         引数パーサ
 ├── settings.rs    実行設定
 ├── error.rs       エラー型と終了コード
 ├── consts.rs      定数
 ├── proto.rs       メッセージ定義と難読化
+├── encoding.rs    子出力の復号（auto 判定）
+├── terminal.rs    ローカル出力の符号化・VT・ハイパーリンク
+├── log.rs         ログ（--log-level / --log-file）
+├── diag.rs        MCP エラー枠の描画
+├── progress.rs    runAll の進捗バー
 ├── win.rs         Win32 ヘルパ
 ├── share.rs       ADMIN$ への配置と UNC 変換
 ├── scm.rs         サービスの登録・起動・削除・孤児掃除
 ├── pipes.rs       名前付きパイプ
 ├── client.rs      クライアント側の実行手順
 ├── cred.rs        Credential Manager の set / del / list
-├── mcp.rs         MCP サーバ（JSON-RPC over stdio）
+├── mcp.rs         MCP サーバ（JSON-RPC over stdio）と --eval
+├── jsengine.rs    Code Mode の JS エンジン（QuickJS）
 └── agent/         サービス側
     ├── mod.rs     ディスパッチャと本体
     ├── spawn.rs   プロセス生成・stdio 中継・自己削除
     ├── token.rs   接続元検証とトークン
     ├── job.rs     ジョブオブジェクト
-    └── session.rs セッション
+    ├── session.rs セッション
+    └── pending.rs PendingFileRenameOperations の掃除
 ```
 
-生の Win32 呼び出しは `scm.rs` / `pipes.rs` / `agent/spawn.rs` に閉じ込めています。
+Win32 呼び出しは `win.rs` / `share.rs` / `scm.rs` / `pipes.rs` / `client.rs` / `agent/*` に閉じ込めています。
 
 ## セキュリティ上の注意
 
@@ -276,12 +321,14 @@ src/
 - Store アプリ版の `notepad` / `calc` は `-i` でも起動しない
 - `-i` はコンソールユーザーのトークンで動く。`-u` のユーザーでは動かない
 - `-c` の既定は「リモートに同名があれば再利用」。更新するなら `-v` か `-f`
+- 日本語の出力が化ける場合は、コンソールのコードページと `--encoding` / `--console-encoding` の関係を確認する
 
 ## 既知の制限
 
 - WMI / Task Scheduler / DCOM の実行方式は未対応
 - Pass-the-Hash は未対応
 - x86 の対象機は未対応
+- 次のオプションは解析のみで未実装です: `-env` / `-k` / `-kerberos` / `-stdin` / `-stdout` / `-stderr` / `-rpath` / `-sdname`（stderr に `[!] ... 未実装` を出して続行）、`-ntlm` / `-killhung`（警告なしで無視）
 - `\\*`（全ホスト列挙）はドメイン参加環境でのみ使えます（ワークグループでは `-2`）。列挙は Computer Browser ではなく DC の SAM（`NetQueryDisplayInformation`）を引きます。無効アカウントは除外しますが、削除済みで残ったコンピュータアカウントは含まれ得るため `-n` の指定を推奨します（台数表示時に警告を出します）
 - `-x` は `-s` が必須です（無ければ `-2`）。`-i` を併用しない場合はセッション 0 の Winlogon デスクトップに出るため画面には表示されません（警告を出します）
 - `-x` + `-i` は対象セッションの SYSTEM トークンで動きます（コンソールユーザーではありません）
@@ -294,7 +341,7 @@ src/
 - `-i` はログオン中のセッションが必要です
 - Store アプリ版の `notepad` / `calc` などは `-i` でも起動しません（AppModel 経由の起動は未対応）。`explorer.exe "shell:AppsFolder\<AUMID>"` での回避策は [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) を参照
 - `-n` は TCP 接続とパイプ接続に効きます。名前解決（DNS）は対象外です。SMB の認証・交渉（`WNetAddConnection2W`）は中断できないため、TCP 445 が応答しないホストでは OS 既定の待ち（到達不能ホストで約 50 秒）で `-4` になります
-- 実機での自動統合テストは `scripts/test_e2e.ps1` にありますが、CI は未整備です
+- 実機での自動統合テストは `scripts/test_e2e.ps1` にありますが、CI では実行していません。GitHub Actions は `cargo build --release` / `cargo test --release` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` を実行します
 
 ## ロードマップ
 
@@ -305,6 +352,9 @@ src/
 - [x] M4 認証と主要フラグ（`-p@`、プロンプト、`-d` の切り離し、孤児掃除）
 - [x] M5 対話セッション（`-i`）、ファイル転送
 - [x] M6 複数ホストと残フラグ、仕上げ
+- [x] 1.0.0 公開（2026-12-17）
+- [x] 1.1.0 向けの実装（`--console-encoding` / `--hyperlink` / `mcp --eval` / 進捗バー / 末尾ホスト / 子出力符号化修正）
+- [ ] 1.1.0 リリース
 
 ## テスト
 
@@ -326,14 +376,14 @@ powershell -File tests\mcp.ps1 -NoExec
 # sweep（孤児掃除）の候補絞り込み・known.txt・孤児 exe の回収（管理者権限）
 powershell -File tests\sweep.ps1
 
-# MCP 診断表示のフラグ（--render-errors / --color / --ascii / --width / --context-lines）
+# MCP 診断表示・--eval・子出力の符号化（--encoding auto / raw など）
 powershell -File tests\diag.ps1
 
 # ログレベル・ログファイル・追記上限・秘匿・Guard 再試行・StartServiceW の -6/ヒント（管理者権限）
 powershell -File tests\log.ps1
 ```
 
-`test_e2e.ps1` は `-s` で `NT AUTHORITY\SYSTEM`、`-t` の強制終了、`-d` の継続、`-c` の後始末、`-i` の起動、非 exe の起動失敗、残留ゼロを確認します。
+`test_e2e.ps1` は `-s` で `NT AUTHORITY\SYSTEM`、`-t` の強制終了、`-d` の継続、`-c` の後始末、`-i` の起動、非 exe の起動失敗、残留ゼロを確認します。CI は `build` / `test` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` を実行します。
 
 1 ステップ = 1 コミット。`cargo build --release` が警告を出したら次に進みません。
 
@@ -355,6 +405,7 @@ CLI の構文と終了コードの慣習は、Sysinternals PsExec と PowerAdmin
 ### PsExec との主な違い
 
 - **子出力の符号化をストリームごとに解決する。** `--encoding`（既定 `auto`）は子の stdout / stderr を別々に処理する。`auto` はコンソール出力 CP（`GetConsoleOutputCP`）を使い、CP が 65001 以外なら UTF-8 の sniff をせずその CP のまま（CP932 コンソールでは CP932 素通し）、65001（またはコンソール無しのパイプ）のときだけ UTF-8 を sniff して CP932 なら UTF-8 に変換する。`raw` は生バイト素通し。`--console-encoding` は psexec_rs 自身のローカル出力の符号化で、子出力の復号とは別物
+- **ローカル出力の符号化とハイパーリンクを分けて制御できる。** `--console-encoding` は psexec_rs 自身のメッセージ・枠の符号化、`--hyperlink` は stderr のエラー枠にある http(s) URL の OSC 8 リンク。未知の `-` / `--` オプションはアプリ名に食われず `unknown option: ...` で `-2` になり、`-nobanner` は受理して無視する
 - `-c` はコピー後にサイズと SHA-256 を照合し、不一致なら実行せず `-8` で止める
 - 非昇格を接続前に検出して `-13` で止める（`-4` まで進んで原因が分からない事態を避ける）
 - `--parallel N` で複数ホストを並列実行できる（出力はホスト単位でまとめて出る）
@@ -362,11 +413,6 @@ CLI の構文と終了コードの慣習は、Sysinternals PsExec と PowerAdmin
 - `-h` / `-elevated` は得られたトークンのリンク先（UAC の昇格トークン）で起動する。既に昇格済みなら何もしない。ローカルの自己昇格（UAC プロンプト）はしない
 - `-l` は制限トークン（`DISABLE_MAX_PRIVILEGE`）に Low 整合性を付けて起動する。`-i` 未指定でもコンソールセッションがあればそこへ寄せ、セッションユーザーのフィルタ済みトークンを使うため Administrators が deny-only になる。コンソールセッションが無ければセッション 0 で特権削減と Low 整合性まで（警告 1 行）
 - `-background` は背景モードを試みる。CPU は IDLE、メモリは Low、I/O は Very Low（Windows が他プロセスへの `PROCESS_MODE_BACKGROUND_BEGIN` を許さないため、CPU は IDLE で代替）
+- MCP サーバ（`psexec_rs mcp`）と CLI 評価器（`psexec_rs mcp --eval`）を同梱する
 
----
-
-## English abstract
-
-Psexec_rs is a Rust reimplementation of the PsExec CLI for Windows x64. It runs a command on a remote host over SMB by registering a temporary service and relaying stdio through named pipes. The command-line syntax and exit-code conventions follow Sysinternals PsExec and PowerAdmin PAExec; the implementation is independent.
-
-It also ships an MCP server (`psexec_rs mcp`, JSON-RPC 2.0 over stdio) exposing `psexec_run`, `psexec_list_hosts`, and `execute` (Code Mode: one synchronous JavaScript script that calls `psexec.run` / `runAll` / `hosts`); see `docs/MCP.md`. The main documentation above is in Japanese. Key files: `docs/ARCHITECTURE.md`, `docs/MCP.md`, `docs/TROUBLESHOOTING.md`. Licensed under MIT OR Apache-2.0.
+[English README](README.en.md)
