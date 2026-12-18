@@ -13,6 +13,7 @@ pub mod jsengine;
 pub mod log;
 pub mod mcp;
 pub mod pipes;
+pub mod progress;
 pub mod proto;
 pub mod scm;
 pub mod share;

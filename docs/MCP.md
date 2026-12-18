@@ -190,6 +190,9 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 
 - `opts.parallel` は **1〜16 にクランプ**（既定 1）。`parallel` を明示しない場合、`runAll` は直列です。
   （`psexec_run` に `host: "*"` を渡したときの既定 16 並列とは別です）
+- 実行中は **stderr** に進捗バー（`indicatif`）を出します。**stderr が TTY のときだけ**で、
+  パイプ・リダイレクト時は何も出力しません（JSON-RPC の stdout には混ぜません）。2 台未満では出しません。
+  ログ行（`--log-level`）はバーを一時停止して書きます。
 - 許可外のホストは**その要素だけ** `{ ok: false, error }` になり、他の要素は実行されます（`A6`）。
 - スクリプトの締切を過ぎた残りの要素は、実行せず `{ ok: false, error: { code: "timeout", reason: "deadline", ... } }` になります（`C18`）。
 - 同じホストを同じスクリプト内で複数回呼んでも、残留掃除（sweep）は 1 ホスト 1 回です（`A7`）。

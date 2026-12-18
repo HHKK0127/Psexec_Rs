@@ -196,7 +196,9 @@ fn emit(line: &str) {
             if !g.marker_written && g.written.saturating_add(marker.len()) <= limit {
                 match &mut g.sink {
                     Sink::Stderr => {
-                        let _ = std::io::stderr().write_all(marker);
+                        crate::progress::suspend(|| {
+                            let _ = std::io::stderr().write_all(marker);
+                        });
                     }
                     Sink::File(f) => {
                         let _ = f.write_all(marker);
@@ -211,7 +213,7 @@ fn emit(line: &str) {
     }
     let ok = match &mut g.sink {
         Sink::Stderr => {
-            crate::terminal::err_str(line);
+            crate::progress::suspend(|| crate::terminal::err_str(line));
             true
         }
         Sink::File(f) => f.write_all(line.as_bytes()).is_ok(),

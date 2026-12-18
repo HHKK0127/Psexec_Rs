@@ -694,13 +694,19 @@ impl crate::jsengine::PsexecApi for McpApi {
             hosts.iter().map(|h| (h.clone(), self.need_sweep(h))).collect();
         // 全ホストの実行中は JS を止め、終わったら 30 秒から。
         dl.pause_js();
+        let progress = crate::progress::RunProgress::start(jobs.len());
         let results = if parallel > 1 && jobs.len() > 1 {
-            run_jobs_parallel(&self.allow, &jobs, opts, parallel, dl)
+            run_jobs_parallel(&self.allow, &jobs, opts, parallel, dl, &progress)
         } else {
             jobs.iter()
-                .map(|(h, sweep)| run_json(&with_host(opts, h), &self.allow, *sweep, Some(dl)))
+                .map(|(h, sweep)| {
+                    let r = run_json(&with_host(opts, h), &self.allow, *sweep, Some(dl));
+                    progress.host_done(h, r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false));
+                    r
+                })
                 .collect()
         };
+        progress.finish();
         dl.resume_js();
         {
             let mut v = self.results.lock().unwrap_or_else(|e| e.into_inner());
@@ -895,6 +901,7 @@ fn run_jobs_parallel(
     opts: &Value,
     n: usize,
     dl: &crate::jsengine::Deadline,
+    progress: &crate::progress::RunProgress,
 ) -> Vec<Value> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
@@ -910,6 +917,7 @@ fn run_jobs_parallel(
                 }
                 let (host, sweep) = &jobs[i];
                 let r = run_json(&with_host(opts, host), allow, *sweep, Some(dl));
+                progress.host_done(host, r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false));
                 out.lock().unwrap()[i] = Some(r);
             });
         }
