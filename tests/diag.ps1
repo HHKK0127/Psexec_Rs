@@ -355,7 +355,10 @@ $detachBody = "@ping -n 11 127.0.0.1 >nul`r`n@echo alive > `"$detachMarker`"`r`n
 [IO.File]::WriteAllText($detachScript, $detachBody, [System.Text.Encoding]::ASCII)
 $rD = Run-Cli @('-d', '-t', '30', '\\127.0.0.1', 'cmd', '/c', $detachScript)
 if ($rD.rc -eq 0) {
-    Start-Sleep -Seconds 12
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline -and -not (Test-Path $detachMarker)) {
+        Start-Sleep -Milliseconds 500
+    }
     if (Test-Path $detachMarker) {
         Ok '-d child survives client exit >10s'
     } else {
