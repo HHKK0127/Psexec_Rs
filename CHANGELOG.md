@@ -6,6 +6,7 @@
 
 ### 修正
 
+- **待機中のサービスが親クライアントの終了を検知して終了する（#077）**: サービス開始直後（`ConnectNamedPipe` の前）に親 PID を `OpenProcess(SYNCHRONIZE)` で開き、監視スレッドが親の終了を待って `0xE0000001` で自プロセスを終了するようにした。`OpenProcess` に失敗した場合は監視せず続行する。`-d` はクライアントが `-parent` を渡さないようにし、デタッチした子が監視で止まらないようにした（`-d` 回帰テストを `tests/diag.ps1` に追加）。
 - **セルフ削除ヘルパーの `cmd.exe` をシステムディレクトリ固定（#082）**: `spawn_self_delete` が `GetSystemDirectoryW` で `%SystemRoot%\System32\cmd.exe` のフルパスを組み立てて起動するようにした（PATH やカレントディレクトリの `cmd.exe` を拾わない）。
 - **sweep のバイナリ判定を大文字小文字非依存に（#082）**: `sweep_candidates_raw` の `lpBinaryPathName` 判定を ASCII 小文字化して行うようにした。
 

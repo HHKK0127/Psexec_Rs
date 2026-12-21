@@ -1756,12 +1756,20 @@ fn run_host(
         }
     };
 
+    // `-parent` は待機経路（クライアントが制御パイプを保持する）でのみ渡す。
+    // `-d` はクライアントが起動確認後に終了するため、渡すとサービス側の親監視が
+    // 直後に親の死を検知してデタッチした子を止めてしまう。
+    let parent_arg = if detach {
+        String::new()
+    } else {
+        format!(" -parent {}", std::process::id())
+    };
     let bin_path = format!(
-        "\"{}\" -service -name {} -pipe {} -parent {}{}",
+        "\"{}\" -service -name {} -pipe {}{}{}",
         remote_exe,
         name,
         base,
-        std::process::id(),
+        parent_arg,
         if detach { " -detach" } else { "" }
     );
 

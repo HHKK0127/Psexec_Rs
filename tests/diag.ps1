@@ -346,6 +346,28 @@ if ($rL.rc -eq 0 -and $adminDenyOnly) {
     else { Bad '-l -i emitted false warning for deny-only Administrators' }
 }
 
+# 14. -d regression (#077): detached child must survive after the client exits.
+# The client does not pass -parent for -d, so the service watchdog is not armed.
+$detachMarker = Join-Path $env:TEMP 'psexec_rs_diag_detach_077.txt'
+$detachScript = Join-Path $env:TEMP 'psexec_rs_diag_detach_077.cmd'
+Remove-Item $detachMarker -Force -ErrorAction SilentlyContinue
+$detachBody = "@ping -n 11 127.0.0.1 >nul`r`n@echo alive > `"$detachMarker`"`r`n"
+[IO.File]::WriteAllText($detachScript, $detachBody, [System.Text.Encoding]::ASCII)
+$rD = Run-Cli @('-d', '-t', '30', '\\127.0.0.1', 'cmd', '/c', $detachScript)
+if ($rD.rc -eq 0) {
+    Start-Sleep -Seconds 12
+    if (Test-Path $detachMarker) {
+        Ok '-d child survives client exit >10s'
+    } else {
+        Bad '-d child was killed after client exit'
+    }
+    Start-Sleep -Seconds 2
+} else {
+    Bad "-d launch rc=$($rD.rc) err=[$($rD.err)]"
+}
+Remove-Item $detachMarker -Force -ErrorAction SilentlyContinue
+Remove-Item $detachScript -Force -ErrorAction SilentlyContinue
+
 Write-Host '----'
 if ($fail -gt 0) {
     Write-Host "FAILURES: $fail (pass $pass)" -ForegroundColor Red

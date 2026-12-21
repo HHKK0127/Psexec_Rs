@@ -10,13 +10,17 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, HANDLE,
+    CloseHandle, GetLastError, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, HANDLE,
 };
+use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::System::Services::{
     RegisterServiceCtrlHandlerExW, SetServiceStatus, StartServiceCtrlDispatcherW,
     SERVICE_ACCEPT_STOP, SERVICE_CONTROL_STOP, SERVICE_RUNNING, SERVICE_START_PENDING,
     SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOPPED, SERVICE_STOP_PENDING,
     SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, TerminateProcess, WaitForSingleObject, INFINITE,
 };
 
 use crate::error::EXIT_INTERNAL;
@@ -114,6 +118,34 @@ fn self_cleanup(app: &str) {
     }
 }
 
+/// 親クライアントが消えたときにサービスを終了する終了コード。
+pub const WATCHDOG_EXIT_CODE: u32 = 0xE000_0001;
+
+/// 待機経路（`-parent` あり）で、親クライアントの終了を監視する。
+///
+/// `OpenProcess(SYNCHRONIZE)` はサービス開始直後（`ConnectNamedPipe` の前）に開く。
+/// これにより PID 再利用の影響を受けない。開けなければ監視せず続行する。
+/// `-d` はクライアントが `-parent` を渡さないので呼ばれない。
+fn start_parent_watchdog(parent_pid: u32) {
+    if parent_pid == 0 {
+        return;
+    }
+    let h = unsafe { OpenProcess(SYNCHRONIZE, 0, parent_pid) };
+    if h.is_null() {
+        return;
+    }
+    // HANDLE は生ポインタで Send でないため isize に落としてスレッドへ渡す。
+    let raw = h as isize;
+    std::thread::spawn(move || {
+        let h = raw as HANDLE;
+        unsafe {
+            WaitForSingleObject(h, INFINITE);
+            CloseHandle(h);
+            TerminateProcess(GetCurrentProcess(), WATCHDOG_EXIT_CODE);
+        }
+    });
+}
+
 /// クライアントが制御パイプを閉じる（peek がエラーになる）まで最大 max_ms 待つ。
 /// 時間ではなく状態で待つので、速い経路では即座に進む。
 fn wait_client_close(h: HANDLE, max_ms: u64) {
@@ -129,6 +161,11 @@ fn wait_client_close(h: HANDLE, max_ms: u64) {
 /// サービス本体。SCM 経由でもコンソールからでも同じ処理を通る。
 fn run_body() {
     report(SERVICE_START_PENDING, 0, 0);
+
+    // 親クライアントの監視は ConnectNamedPipe より前に開始する。
+    // クライアントが強制終了されてパイプ接続が来なくなっても、ここで終了できる。
+    let parent_pid = *PARENT_PID.lock().unwrap();
+    start_parent_watchdog(parent_pid);
 
     // 無意味になった自ツールの再起動時削除エントリを先に掃除する（失敗は無視）。
     pending::sweep();
