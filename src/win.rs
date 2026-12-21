@@ -58,6 +58,14 @@ pub fn trace(msg: &str) {
     }
 }
 
+/// デバッガ / DebugView 向けに 1 行出力する（サービスは stderr が見えないため）。
+pub fn debug_line(msg: &str) {
+    let w = Wide::new(msg);
+    unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringW(w.pcwstr());
+    }
+}
+
 /// 標準ハンドル（`STD_INPUT_HANDLE` 等）を取得する。
 pub fn std_handle(which: u32) -> windows_sys::Win32::Foundation::HANDLE {
     unsafe { windows_sys::Win32::System::Console::GetStdHandle(which) }

@@ -115,6 +115,9 @@ fn self_cleanup(app: &str) {
             }
         }
         teprintln!("[!] self-delete helper failed; scheduled deletion at reboot");
+        crate::win::debug_line(
+            "psexec_rs: self-delete helper failed; scheduled deletion at reboot",
+        );
     }
 }
 
@@ -141,6 +144,12 @@ fn start_parent_watchdog(parent_pid: u32) {
         unsafe {
             WaitForSingleObject(h, INFINITE);
             CloseHandle(h);
+        }
+        crate::win::debug_line(&format!(
+            "psexec_rs: parent process {} exited; terminating service (code=0x{:08X})",
+            parent_pid, WATCHDOG_EXIT_CODE
+        ));
+        unsafe {
             TerminateProcess(GetCurrentProcess(), WATCHDOG_EXIT_CODE);
         }
     });
@@ -179,6 +188,7 @@ fn run_body() {
         Ok(s) => s,
         Err(e) => {
             teprintln!("[!] session setup failed: {}", e);
+            crate::win::debug_line(&format!("psexec_rs: session setup failed: {}", e));
             report(SERVICE_STOPPED, 0, 1);
             return;
         }
@@ -186,6 +196,10 @@ fn run_body() {
 
     if let Err(e) = session.start() {
         // 失敗を通知（エラーコード + メッセージ。クライアントはコードをそのまま返す）
+        crate::win::debug_line(&format!(
+            "psexec_rs: session start failed (code={}): {}",
+            e.code(), e
+        ));
         session.fail(e.code(), &e.to_string());
         // クライアントが FAILED を読んで閉じるまで待つ（最大2秒、50ms間隔）
         wait_client_close(session.control, 2_000);

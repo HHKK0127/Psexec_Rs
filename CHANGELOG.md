@@ -6,6 +6,7 @@
 
 ### 修正
 
+- **サービス側の致命的失敗を OutputDebugStringW に記録する（#079）**: `session::open` / `session::start` の失敗、セルフ削除ヘルパーの失敗、親監視による終了（`0xE0000001`）で `OutputDebugStringW` に 1 行残すようにした。
 - **制御メッセージの上限超過を致命的エラーにする（#078）**: `read_msg` で `MAX_PAYLOAD` を超えたら続きを読まずに `DisconnectNamedPipe` してエラーを返すようにした（従来は切り詰めて desync し得た）。制御パイプ（メッセージモード）のバッファを `MAX_PAYLOAD + 1024` に広げ、64KB を超える制御メッセージも送受信できるようにした。
 - **待機中のサービスが親クライアントの終了を検知して終了する（#077）**: サービス開始直後（`ConnectNamedPipe` の前）に親 PID を `OpenProcess(SYNCHRONIZE)` で開き、監視スレッドが親の終了を待って `0xE0000001` で自プロセスを終了するようにした。`OpenProcess` に失敗した場合は監視せず続行する。`-d` はクライアントが `-parent` を渡さないようにし、デタッチした子が監視で止まらないようにした（`-d` 回帰テストを `tests/diag.ps1` に追加）。
 - **セルフ削除ヘルパーの `cmd.exe` をシステムディレクトリ固定（#082）**: `spawn_self_delete` が `GetSystemDirectoryW` で `%SystemRoot%\System32\cmd.exe` のフルパスを組み立てて起動するようにした（PATH やカレントディレクトリの `cmd.exe` を拾わない）。
