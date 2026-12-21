@@ -6,6 +6,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TI
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileAttributesW, MoveFileExW, INVALID_FILE_ATTRIBUTES, MOVEFILE_DELAY_UNTIL_REBOOT,
 };
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
     CreateProcessAsUserW, CreateProcessW, ResumeThread, SetPriorityClass, SetProcessAffinityMask,
     SetProcessInformation, TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE,
@@ -224,6 +225,24 @@ pub fn move_file_delay_until_reboot(path: &Path) {
     }
 }
 
+/// システムディレクトリの `cmd.exe`（`%SystemRoot%\System32\cmd.exe`）のフルパスを返す。
+///
+/// `CreateProcessW` にアプリ名 null で `cmd.exe` だけを渡すと、カレントディレクトリや
+/// PATH 上の別の `cmd.exe` を起動し得るため、システムディレクトリを明示する。
+fn system_cmd_exe() -> String {
+    let needed = unsafe { GetSystemDirectoryW(std::ptr::null_mut(), 0) };
+    if needed == 0 {
+        return "cmd.exe".to_string();
+    }
+    let mut buf = vec![0u16; needed as usize];
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), needed) };
+    if len == 0 || len >= needed {
+        return "cmd.exe".to_string();
+    }
+    let dir = String::from_utf16_lossy(&buf[..len as usize]);
+    format!("{}\\cmd.exe", dir.trim_end_matches('\\'))
+}
+
 /// デタッチしたヘルパーでファイル群を後から削除する。起動できたら true。
 ///
 /// サービス自身の exe は実行中に消せないため、サービス終了後に削除する
@@ -243,7 +262,8 @@ pub fn spawn_self_delete(paths: &[PathBuf]) -> bool {
         "/d /c for /l %i in (1,1,15) do @(ping -n 2 127.0.0.1>nul & {}if not exist {} exit /b)",
         dels, first
     );
-    let mut cmdline = Wide::new(&format!("cmd.exe {}", script));
+    let cmd = system_cmd_exe();
+    let mut cmdline = Wide::new(&format!("\"{}\" {}", cmd, script));
     let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
     let mut pi = PROCESS_INFORMATION::default();
     let r = unsafe {
@@ -307,6 +327,13 @@ mod tests {
         let f = process_creation_flags(true);
         assert_ne!(f & CREATE_NEW_CONSOLE, 0, "-i は CREATE_NEW_CONSOLE");
         assert_eq!(f & CREATE_NO_WINDOW, 0, "-i で CREATE_NO_WINDOW を立てない");
+    }
+
+    #[test]
+    fn system_cmd_exe_uses_system_directory() {
+        let p = system_cmd_exe().to_ascii_lowercase();
+        assert!(p.ends_with("\\cmd.exe"), "unexpected cmd path: {}", p);
+        assert!(p.contains("\\system32\\"), "unexpected cmd path: {}", p);
     }
 
     #[test]
