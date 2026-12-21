@@ -318,9 +318,11 @@ pub fn sweep_candidates_raw(
             continue;
         }
         let bin = service_bin_path(h).unwrap_or_default();
+        let bin_lower = bin.to_ascii_lowercase();
         // 自ツールのバイナリでなければ触らない（他製品のサービスを消さない）。
         // 切り離しサービスは自分で後始末するので対象外。
-        if bin.contains("psexec_rs") && !bin.contains("-detach") {
+        // パスは大文字小文字を区別しないので、判定も ASCII 小文字化して行う。
+        if bin_lower.contains("psexec_rs") && !bin_lower.contains("-detach") {
             // 親クライアントが生きているサービスは他クライアントのものなので残す
             let orphan = parent_pid(h).map(|p| !pid_alive(p)).unwrap_or(false);
             if orphan && unsafe { DeleteService(h) } != 0 {
