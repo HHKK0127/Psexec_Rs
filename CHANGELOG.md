@@ -2,6 +2,18 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [Unreleased]
+
+### 修正
+
+- **セルフ削除ヘルパーの `cmd.exe` をシステムディレクトリ固定（#082）**: `spawn_self_delete` が `GetSystemDirectoryW` で `%SystemRoot%\System32\cmd.exe` のフルパスを組み立てて起動するようにした（PATH やカレントディレクトリの `cmd.exe` を拾わない）。
+- **sweep のバイナリ判定を大文字小文字非依存に（#082）**: `sweep_candidates_raw` の `lpBinaryPathName` 判定を ASCII 小文字化して行うようにした。
+
+### その他
+
+- `scripts/sync_build.sh` に実行ビットを付けた。
+- `-p@` / `PSEXEC_RS_PASSWORD` の `Zeroizing` 保持を確認した（詳細は `docs/VERIFICATION.md`）。
+
 ## [1.1.0] - 2026-12-18
 
 ### 追加

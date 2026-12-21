@@ -12,6 +12,15 @@
 
 ## 検証済み
 
+### v1.1.1（2026-12-21）
+
+| 条件 | 実測 |
+|------|------|
+| `#082` `cmd.exe` 固定 | `GetSystemDirectoryW` で `%SystemRoot%\System32\cmd.exe` のフルパスを取得して起動するよう変更（単体テスト追加）。`cargo build --release` 0 エラー 0 警告、`cargo test --release` 168 passed、`tests/diag.ps1` ALL OK（pass 37）、`tests/sweep.ps1` ALL OK（pass 10） |
+| `#082` sweep 大小文字 | `sweep_candidates_raw` の `lpBinaryPathName` 判定を `to_ascii_lowercase()` に統一。`tests/sweep.ps1` ALL OK（pass 10） |
+| `#082` `Zeroizing` 確認 | `-p@`: ファイル内容 `text` と 1 行目 `first` を `Zeroizing<String>` で保持し、`first` を返却。`PSEXEC_RS_PASSWORD`: `std::env::var` の結果を直ちに `Zeroizing::new(v)` に移して返却。どちらも返却経路は `Zeroizing`。環境変数自体はプロセス環境に残る（既知の制約）。`-p` の argv は plain String のまま（今回の確認対象外） |
+| `scripts/sync_build.sh` 実行ビット | `chmod +x` をコミット（mode 100755）。`scripts/sync_build.sh` を直接実行してビルド成功 |
+
 ### v1.1.0（2026-12-18）
 
 | 条件 | 実測 |
