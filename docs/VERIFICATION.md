@@ -20,6 +20,10 @@
 | `#082` sweep 大小文字 | `sweep_candidates_raw` の `lpBinaryPathName` 判定を `to_ascii_lowercase()` に統一。`tests/sweep.ps1` ALL OK（pass 10） |
 | `#082` `Zeroizing` 確認 | `-p@`: ファイル内容 `text` と 1 行目 `first` を `Zeroizing<String>` で保持し、`first` を返却。`PSEXEC_RS_PASSWORD`: `std::env::var` の結果を直ちに `Zeroizing::new(v)` に移して返却。どちらも返却経路は `Zeroizing`。環境変数自体はプロセス環境に残る（既知の制約）。`-p` の argv は plain String のまま（今回の確認対象外） |
 | `scripts/sync_build.sh` 実行ビット | `chmod +x` をコミット（mode 100755）。`scripts/sync_build.sh` を直接実行してビルド成功 |
+| `#077` 親監視 / `-d` 回帰 | サービス開始直後（`ConnectNamedPipe` の前）に `OpenProcess(SYNCHRONIZE)` で親を監視し、親終了で `0xE0000001` 終了。`-d` はクライアントが `-parent` を渡さない。`tests/diag.ps1` の `-d` テスト（クライアント終了後 10 秒超も子が生存）合格（pass 38）。soak 中のクライアント強制終了でサービスが 279ms で消滅、転送 exe は削除可能・残骸 0 |
+| `#078` read_msg 上限 / 制御パイプ | `MAX_PAYLOAD` 超過で `DisconnectNamedPipe` + Err を返すよう変更。単体テストで `MAX_PAYLOAD+1` の Err/切断と 200KB メッセージの往復を確認（`cargo test --release` 170 passed）。制御パイプ（メッセージモード）のバッファを `MAX_PAYLOAD + 1024` に拡大 |
+| `#079` OutputDebugStringW | 意図的に `session::open` を失敗（長すぎる `-pipe`）させ、DBWIN リスナーで `psexec_rs: session setup failed: CreateNamedPipeW: 指定されたパスが見つかりません。 (os error 3)` を捕捉。`session::start` 失敗・セルフ削除失敗・親監視終了にも 1 行出力 |
+| バッチ 2 soak | `\\127.0.0.1` へ 24 回連続実行（default / `-s` / `-l` 混在）、全回 rc=0、各回および最終回で service 0 / remote exe 0 / pipe 0（`scripts/verify_clean.ps1` OK）。クライアント強制終了テスト: サービス消滅 279ms、exe 削除可能・残骸 0 |
 
 ### v1.1.0（2026-12-18）
 
