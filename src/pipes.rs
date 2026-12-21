@@ -28,8 +28,12 @@ use crate::proto::RemMsg;
 use crate::win::Wide;
 
 const BUF: usize = 64 * 1024;
-/// 制御メッセージの上限。超えたら続きは読まずに確定する。
+/// 制御メッセージの上限。超えたら切断して致命的エラーにする。
 const MAX_PAYLOAD: usize = 1024 * 1024;
+/// 制御パイプ（メッセージモード）の送受信バッファ。MAX_PAYLOAD の本文に
+/// ヘッダを足した 1 メッセージが収まる大きさにする（64KB だと WriteFile が
+/// ERROR_MORE_DATA になり得る）。
+const CONTROL_BUF: u32 = (MAX_PAYLOAD + 1024) as u32;
 const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
 const SID_MAX: usize = 68;
 
@@ -128,10 +132,11 @@ pub fn create(name: &str, dir: Direction, sd: &mut PipeSd) -> Result<HANDLE> {
         bInheritHandle: 1,
     };
 
+    let buf_size = if dir == Direction::Duplex { CONTROL_BUF } else { BUF as u32 };
     let h = unsafe {
         CreateNamedPipeW(
             w.pcwstr(), access, mode, PIPE_UNLIMITED_INSTANCES,
-            BUF as u32, BUF as u32, 0, &mut sa,
+            buf_size, buf_size, 0, &mut sa,
         )
     };
 
@@ -203,7 +208,6 @@ pub fn peek_available(h: HANDLE) -> Option<u32> {
 pub fn read_msg(h: HANDLE) -> Result<RemMsg> {
     let mut buf: Vec<u8> = Vec::with_capacity(BUF);
     let mut chunk = vec![0u8; BUF];
-    let mut over = false;
 
     loop {
         let mut n = 0u32;
@@ -213,33 +217,25 @@ pub fn read_msg(h: HANDLE) -> Result<RemMsg> {
                 &mut n, std::ptr::null_mut(),
             )
         };
-        if !over {
-            if buf.len() < MAX_PAYLOAD {
-                let take = (MAX_PAYLOAD - buf.len()).min(n as usize);
-                buf.extend_from_slice(&chunk[..take]);
-                if take < n as usize {
-                    over = true;
-                }
-            } else {
-                over = true;
-            }
+        if buf.len() + n as usize > MAX_PAYLOAD {
+            // 上限を超えた。続きを読まずに切断して、呼び出し側を致命的エラーにする。
+            crate::win::trace(&format!(
+                "read_msg: payload exceeds {} bytes; fatal",
+                MAX_PAYLOAD
+            ));
+            disconnect(h);
+            return Err(PsexecRsError::PipeComm(format!(
+                "message exceeds {} bytes",
+                MAX_PAYLOAD
+            )));
         }
+        buf.extend_from_slice(&chunk[..n as usize]);
 
         if r != 0 {
             break;
         }
         match unsafe { GetLastError() } {
-            ERROR_MORE_DATA => {
-                if over {
-                    // 上限を超えた。以降の続きは読まずに確定する（trace に 1 行）。
-                    crate::win::trace(&format!(
-                        "read_msg: payload exceeds {} bytes; truncated",
-                        MAX_PAYLOAD
-                    ));
-                    break;
-                }
-                continue;
-            }
+            ERROR_MORE_DATA => continue,
             ERROR_BROKEN_PIPE => return Err(PsexecRsError::PipeComm("broken pipe".into())),
             _ => return Err(PsexecRsError::win32_exit("ReadFile", EXIT_PIPE_COMM)),
         }
@@ -292,5 +288,76 @@ pub fn disconnect(h: HANDLE) {
 pub fn close(h: HANDLE) {
     if !h.is_null() && h != INVALID_HANDLE_VALUE {
         unsafe { CloseHandle(h); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    fn unique_pipe(prefix: &str) -> String {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        format!("\\\\.\\pipe\\psexec_rs_test_{}_{}_{}", prefix, std::process::id(), n)
+    }
+
+    /// テスト用の制御パイプ。PipeSd は SYSTEM/Administrators のみ許可するため、
+    /// 非昇格のテストプロセスから接続できるよう既定のセキュリティ記述子を使う。
+    fn create_test_pipe(name: &str) -> HANDLE {
+        let w = Wide::new(name);
+        let mode = PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT;
+        let h = unsafe {
+            CreateNamedPipeW(
+                w.pcwstr(), PIPE_ACCESS_DUPLEX, mode, PIPE_UNLIMITED_INSTANCES,
+                CONTROL_BUF, CONTROL_BUF, 0, std::ptr::null_mut(),
+            )
+        };
+        assert!(h != INVALID_HANDLE_VALUE, "CreateNamedPipeW failed");
+        h
+    }
+
+    #[test]
+    fn round_trip_message_larger_than_64k() {
+        let name = unique_pipe("big_ok");
+        let server = create_test_pipe(&name);
+        let client_name = name.clone();
+        let t = std::thread::spawn(move || {
+            let c = connect_client(&client_name, Direction::Duplex, Duration::from_secs(5)).unwrap();
+            let mut m = RemMsg::new(77, 0);
+            m.writer().str(&"a".repeat(200 * 1024));
+            write_msg(c, &m).unwrap();
+            close(c);
+        });
+        connect_server(server).unwrap();
+        let m = read_msg(server).unwrap();
+        assert_eq!(m.msg_id, 77);
+        let s = m.reader().str().unwrap();
+        assert_eq!(s.len(), 200 * 1024);
+        t.join().unwrap();
+        close(server);
+    }
+
+    #[test]
+    fn oversized_message_is_fatal_and_disconnects() {
+        let name = unique_pipe("big_over");
+        let server = create_test_pipe(&name);
+        let client_name = name.clone();
+        let t = std::thread::spawn(move || {
+            let c = connect_client(&client_name, Direction::Duplex, Duration::from_secs(5)).unwrap();
+            let mut m = RemMsg::new(88, 0);
+            m.writer().str(&"b".repeat(MAX_PAYLOAD));
+            // 本文 = 4 + MAX_PAYLOAD で上限を超える。バッファには収まる。
+            write_msg(c, &m).unwrap();
+            close(c);
+        });
+        connect_server(server).unwrap();
+        let r = read_msg(server);
+        let err = r.expect_err("oversized message must be a fatal error");
+        assert!(err.to_string().contains("exceeds"), "unexpected error: {}", err);
+        assert!(peek_available(server).is_none(), "pipe must be disconnected after oversize");
+        t.join().unwrap();
+        close(server);
     }
 }
