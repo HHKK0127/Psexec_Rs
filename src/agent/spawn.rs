@@ -168,7 +168,14 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
     }
 
     if let Some(job) = a.job {
-        job.assign(pi.hProcess)?;
+        if let Err(e) = job.assign(pi.hProcess) {
+            unsafe {
+                TerminateProcess(pi.hProcess, 1);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+            return Err(e);
+        }
     }
 
     // CREATE_SUSPENDED で止めた状態でアフィニティ → 優先度を設定してから実行開始する。
