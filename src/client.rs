@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Duration;
 
@@ -391,7 +391,7 @@ fn print_block(host: &str, cap: &Capture) {
 fn run_parallel(
     opts: &RunOptions,
     hosts: &[String],
-    local_exe: &PathBuf,
+    local_exe: &Path,
     password: Option<&str>,
     copy_hash: Option<[u8; 32]>,
     n: u32,
@@ -1039,21 +1039,6 @@ fn normalize_hosts(raw: Vec<String>, domain: &str) -> Vec<String> {
     names
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_normalize_hosts_sorts_and_dedupes() {
-        let raw = vec!["B", "a", "DOMAIN", "", "A", "a"]
-            .into_iter()
-            .map(String::from)
-            .collect();
-        // 空文字とドメイン名自身（大文字小文字を問わず）を除き、昇順・重複排除
-        assert_eq!(normalize_hosts(raw, "DOMAIN"), vec!["A", "B", "a"]);
-    }
-}
-
 /// サービスとリモート exe の後始末を保証する。
 struct Guard {
     host: String,
@@ -1229,6 +1214,9 @@ unsafe extern "system" fn on_ctrl(_t: u32) -> windows_sys::core::BOOL {
 
 /// 子の stdio をコンソールと中継し、終了コードを受け取る。
 /// stdout / stderr は別々の `Decoder` で符号化を判定する。
+// 引数は Win32 ハンドルと中継フラグを直接受け取る。構造体にまとめると
+// 呼び出し側で組み立てが増えるだけなので引数のままにする。
+#[allow(clippy::too_many_arguments)]
 fn relay(
     control: HANDLE,
     stdin: HANDLE,
@@ -1641,6 +1629,9 @@ impl Trace {
     }
 }
 
+/// sweep スレッドの join 結果（known 名の更新結果と sweep 所要 ms）。
+type SweepThread = std::thread::JoinHandle<(std::result::Result<Vec<String>, String>, u128)>;
+
 struct RunOutcome {
     code: i32,
     cap: Capture,
@@ -1650,10 +1641,13 @@ struct RunOutcome {
     effective_ms: u64,
 }
 
+// opts / host / exe / 実行フラグは呼び出し元から直接渡す。構造体化すると
+// run / execute / parallel の各経路で組み立てが重複するため引数のままにする。
+#[allow(clippy::too_many_arguments)]
 fn run_host(
     opts: &RunOptions,
     host: &str,
-    local_exe: &PathBuf,
+    local_exe: &Path,
     password: Option<&str>,
     copy_hash: Option<[u8; 32]>,
     capture: bool,
@@ -1729,9 +1723,7 @@ fn run_host(
     // join は svc-start の直前（svc-create も重ねる）。
     // スレッドは整理後の known 名（削除した名前・現存しない名前・24 時間超の行を除く）を返す。
     // known.txt の書き込みは join 後に 1 回だけ行う（削除→作成の往復を避ける）。
-    let mut sweep_thread: Option<
-        std::thread::JoinHandle<(std::result::Result<Vec<String>, String>, u128)>,
-    > = None;
+    let mut sweep_thread: Option<SweepThread> = None;
     if sweep {
         tr.mark("orphans-start");
         let h = host.to_string();
@@ -1899,7 +1891,7 @@ fn run_host(
     let mut cleaned_known: Option<Vec<String>> = None;
     if let Some(h) = sweep_thread.take() {
         let (result, sweep_ms) = h.join().unwrap_or((Err("join failed".into()), 0));
-        let failed = !matches!(result, Ok(_));
+        let failed = result.is_err();
         if let Err(err) = &result {
             crate::log_warn!("[!] sweep failed: host={} error={}", host, err);
         }
@@ -1992,8 +1984,10 @@ fn run_host(
         guard.detach = false;
         drop(guard);
         drop(session);
-        let mut cap = Capture::default();
-        cap.err = log;
+        let cap = Capture {
+            err: log,
+            ..Default::default()
+        };
         return Ok(RunOutcome {
             code: started,
             cap,
@@ -2018,8 +2012,10 @@ fn run_host(
             name,
             run_t0.elapsed().as_millis()
         );
-        let mut cap = Capture::default();
-        cap.err = log;
+        let cap = Capture {
+            err: log,
+            ..Default::default()
+        };
         return Ok(RunOutcome {
             code: 0,
             cap,
@@ -2085,4 +2081,19 @@ fn run_host(
         clamped,
         effective_ms,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_normalize_hosts_sorts_and_dedupes() {
+        let raw = vec!["B", "a", "DOMAIN", "", "A", "a"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        // 空文字とドメイン名自身（大文字小文字を問わず）を除き、昇順・重複排除
+        assert_eq!(normalize_hosts(raw, "DOMAIN"), vec!["A", "B", "a"]);
+    }
 }
