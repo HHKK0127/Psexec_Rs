@@ -46,6 +46,8 @@ impl Job {
         Ok(Self(job))
     }
 
+    // `process` は呼び出し側が管理する有効な HANDLE なので、ここでは `unsafe fn` にしない。
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     pub fn assign(&self, process: HANDLE) -> Result<()> {
         if unsafe { AssignProcessToJobObject(self.0, process) } == 0 {
             return Err(PsexecRsError::win32_exit(
