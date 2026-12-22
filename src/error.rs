@@ -33,7 +33,10 @@ pub enum PsexecRsError {
     Timeout(String),
     Interrupted,
     /// MCP スクリプトの全体予算が子起動前に尽きた（子は起動しない）。
-    Deadline { message: String, setup_ms: u64 },
+    Deadline {
+        message: String,
+        setup_ms: u64,
+    },
     Auth(String),
     /// `StartServiceW` の失敗。`detail` は `service=... exe=...`。
     /// 1053 などでは `hint` を別の error 行として出す（呼び出し側が `hint()` を読む）。
@@ -81,12 +84,20 @@ impl PsexecRsError {
 
     /// Win32 エラー。終了コードは呼び出し側の分類で決める（既定は内部エラー）。
     pub fn win32_exit(context: &'static str, exit: i32) -> Self {
-        Self::Win32 { context, code: crate::win::last_error(), exit }
+        Self::Win32 {
+            context,
+            code: crate::win::last_error(),
+            exit,
+        }
     }
 
     /// 既知の Win32 コードで Win32 エラーを作る（テスト用の注入や事前取得に）。
     pub fn win32_code(context: &'static str, code: u32, exit: i32) -> Self {
-        Self::Win32 { context, code, exit }
+        Self::Win32 {
+            context,
+            code,
+            exit,
+        }
     }
 
     /// 既定（内部エラー扱い）。分類済みの経路では `win32_exit` を使う。
@@ -110,7 +121,10 @@ impl fmt::Display for PsexecRsError {
             Self::Timeout(m) => write!(f, "terminated after timeout: {m}"),
             Self::Interrupted => write!(f, "interrupted by Ctrl-C"),
             Self::Deadline { message, .. } => write!(f, "script deadline reached: {}", message),
-            Self::Auth(m) => write!(f, "認証に失敗しました（資格情報またはアクセス権を確認してください）: {m}"),
+            Self::Auth(m) => write!(
+                f,
+                "認証に失敗しました（資格情報またはアクセス権を確認してください）: {m}"
+            ),
             Self::StartService { code, detail, .. } => write!(
                 f,
                 "StartServiceW: {} ({})",

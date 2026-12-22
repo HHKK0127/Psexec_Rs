@@ -8,12 +8,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessAsUserW, CreateProcessW, ResumeThread, SetPriorityClass, SetProcessAffinityMask,
-    SetProcessInformation, TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE,
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
-    IDLE_PRIORITY_CLASS, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW, PROCESS_INFORMATION,
-    PROCESS_MODE_BACKGROUND_BEGIN, ProcessMemoryPriority, STARTF_USESHOWWINDOW,
-    STARTF_USESTDHANDLES, STARTUPINFOW,
+    CreateProcessAsUserW, CreateProcessW, ProcessMemoryPriority, ResumeThread, SetPriorityClass,
+    SetProcessAffinityMask, SetProcessInformation, TerminateProcess, WaitForSingleObject,
+    CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+    DETACHED_PROCESS, IDLE_PRIORITY_CLASS, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW,
+    PROCESS_INFORMATION, PROCESS_MODE_BACKGROUND_BEGIN, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES,
+    STARTUPINFOW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -62,7 +62,11 @@ pub struct SpawnArgs<'a> {
 /// で、窓は出さないがコンソール自体は作る（`GetConsoleWindow` / `title` / `mode` は動く）。
 /// 両者は排他で、併用すると `CREATE_NEW_CONSOLE` が勝って窓が出る。
 fn process_creation_flags(visible_console: bool) -> u32 {
-    let console = if visible_console { CREATE_NEW_CONSOLE } else { CREATE_NO_WINDOW };
+    let console = if visible_console {
+        CREATE_NEW_CONSOLE
+    } else {
+        CREATE_NO_WINDOW
+    };
     console | CREATE_SUSPENDED
 }
 
@@ -80,8 +84,16 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
     }
 
     let mut cmdline = Wide::new(&format!("\"{}\" {}", a.app, a.args));
-    let cwd = Wide::new(if a.working_dir.is_empty() { "." } else { a.working_dir });
-    let mut desktop = Wide::new(if a.show_on_winlogon { "winsta0\\winlogon" } else { "winsta0\\default" });
+    let cwd = Wide::new(if a.working_dir.is_empty() {
+        "."
+    } else {
+        a.working_dir
+    });
+    let mut desktop = Wide::new(if a.show_on_winlogon {
+        "winsta0\\winlogon"
+    } else {
+        "winsta0\\default"
+    });
 
     let mut si = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
@@ -115,14 +127,29 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
         // NULL にして lpCommandLine の先頭トークンから PATH 探索させる。
         match a.token {
             Some(t) => CreateProcessAsUserW(
-                t, std::ptr::null(), cmdline.pwstr(),
-                std::ptr::null(), std::ptr::null(), 1, flags,
-                a.env, cwd.pcwstr(), &si, &mut pi,
+                t,
+                std::ptr::null(),
+                cmdline.pwstr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+                flags,
+                a.env,
+                cwd.pcwstr(),
+                &si,
+                &mut pi,
             ),
             None => CreateProcessW(
-                std::ptr::null(), cmdline.pwstr(),
-                std::ptr::null(), std::ptr::null(), 1, flags,
-                a.env, cwd.pcwstr(), &si, &mut pi,
+                std::ptr::null(),
+                cmdline.pwstr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+                flags,
+                a.env,
+                cwd.pcwstr(),
+                &si,
+                &mut pi,
             ),
         }
     };
@@ -148,7 +175,10 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
                 std::io::Error::from_raw_os_error(crate::win::last_error() as i32)
             ));
         }
-        if !a.background && a.priority_class != 0 && SetPriorityClass(pi.hProcess, a.priority_class) == 0 {
+        if !a.background
+            && a.priority_class != 0
+            && SetPriorityClass(pi.hProcess, a.priority_class) == 0
+        {
             warnings.push(format!(
                 "優先度: 設定に失敗しました: {}",
                 std::io::Error::from_raw_os_error(crate::win::last_error() as i32)
@@ -178,7 +208,9 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
                     std::io::Error::from_raw_os_error(crate::win::last_error() as i32)
                 ));
             }
-            let mp = MEMORY_PRIORITY_INFORMATION { MemoryPriority: MEMORY_PRIORITY_LOW };
+            let mp = MEMORY_PRIORITY_INFORMATION {
+                MemoryPriority: MEMORY_PRIORITY_LOW,
+            };
             if SetProcessInformation(
                 pi.hProcess,
                 ProcessMemoryPriority,
@@ -195,7 +227,11 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
         }
     }
 
-    Ok(Spawned { process: pi.hProcess, pid: pi.dwProcessId, warnings })
+    Ok(Spawned {
+        process: pi.hProcess,
+        pid: pi.dwProcessId,
+        warnings,
+    })
 }
 
 /// true = 終了した / false = タイムアウト
@@ -203,17 +239,24 @@ pub fn wait(process: HANDLE, timeout_ms: u32) -> Result<bool> {
     match unsafe { WaitForSingleObject(process, timeout_ms) } {
         WAIT_OBJECT_0 => Ok(true),
         WAIT_TIMEOUT => Ok(false),
-        _ => Err(PsexecRsError::win32_exit("WaitForSingleObject", EXIT_REMOTE_SPAWN)),
+        _ => Err(PsexecRsError::win32_exit(
+            "WaitForSingleObject",
+            EXIT_REMOTE_SPAWN,
+        )),
     }
 }
 
 pub fn kill(process: HANDLE) {
-    unsafe { TerminateProcess(process, 1); }
+    unsafe {
+        TerminateProcess(process, 1);
+    }
 }
 
 pub fn close(process: HANDLE) {
     if !process.is_null() {
-        unsafe { CloseHandle(process); }
+        unsafe {
+            CloseHandle(process);
+        }
     }
 }
 
@@ -251,7 +294,10 @@ pub fn spawn_self_delete(paths: &[PathBuf]) -> bool {
     if paths.is_empty() {
         return false;
     }
-    let quoted: Vec<String> = paths.iter().map(|p| format!("\"{}\"", p.display())).collect();
+    let quoted: Vec<String> = paths
+        .iter()
+        .map(|p| format!("\"{}\"", p.display()))
+        .collect();
     // 実行中の exe が先頭でも後続が消えるよう、del は1パスずつ独立に実行する。
     let dels: String = quoted
         .iter()
@@ -264,15 +310,23 @@ pub fn spawn_self_delete(paths: &[PathBuf]) -> bool {
     );
     let cmd = system_cmd_exe();
     let mut cmdline = Wide::new(&format!("\"{}\" {}", cmd, script));
-    let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let si = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
     let mut pi = PROCESS_INFORMATION::default();
     let r = unsafe {
         CreateProcessW(
-            std::ptr::null(), cmdline.pwstr(),
-            std::ptr::null(), std::ptr::null(),
-            0, DETACHED_PROCESS,
-            std::ptr::null(), std::ptr::null(),
-            &si, &mut pi,
+            std::ptr::null(),
+            cmdline.pwstr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            DETACHED_PROCESS,
+            std::ptr::null(),
+            std::ptr::null(),
+            &si,
+            &mut pi,
         )
     };
     if r == 0 {
@@ -319,7 +373,11 @@ mod tests {
     fn default_is_no_window_not_new_console() {
         let f = process_creation_flags(false);
         assert_ne!(f & CREATE_NO_WINDOW, 0, "既定は CREATE_NO_WINDOW");
-        assert_eq!(f & CREATE_NEW_CONSOLE, 0, "既定で CREATE_NEW_CONSOLE を立てない");
+        assert_eq!(
+            f & CREATE_NEW_CONSOLE,
+            0,
+            "既定で CREATE_NEW_CONSOLE を立てない"
+        );
     }
 
     #[test]

@@ -231,7 +231,11 @@ fn hyperlink_capable() -> bool {
         return true;
     }
     if let Some(v) = std::env::var_os("VTE_VERSION") {
-        if v.to_string_lossy().parse::<u32>().map(|n| n >= 5000).unwrap_or(false) {
+        if v.to_string_lossy()
+            .parse::<u32>()
+            .map(|n| n >= 5000)
+            .unwrap_or(false)
+        {
             return true;
         }
     }
@@ -594,7 +598,10 @@ pub struct ChildWriter {
 
 impl ChildWriter {
     pub fn new(handle: isize, mode: EncMode, oem_cp: u32) -> Self {
-        Self { handle, enc: ChildEncoder::new(mode, oem_cp) }
+        Self {
+            handle,
+            enc: ChildEncoder::new(mode, oem_cp),
+        }
     }
 
     /// 子の生バイトを受け取り、必要なら復号・再符号化して書く。
@@ -649,9 +656,7 @@ pub fn write_child(bytes: &[u8]) {
         return;
     }
     let out = encode_decoded_for_console(bytes);
-    let h = crate::win::std_handle(
-        windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE,
-    ) as isize;
+    let h = crate::win::std_handle(windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE) as isize;
     write_raw_handle(h, &out);
 }
 
@@ -661,9 +666,7 @@ pub fn write_child_err(bytes: &[u8]) {
         return;
     }
     let out = encode_decoded_for_console(bytes);
-    let h = crate::win::std_handle(
-        windows_sys::Win32::System::Console::STD_ERROR_HANDLE,
-    ) as isize;
+    let h = crate::win::std_handle(windows_sys::Win32::System::Console::STD_ERROR_HANDLE) as isize;
     write_raw_handle(h, &out);
 }
 
@@ -722,37 +725,76 @@ mod tests {
 
     #[test]
     fn raw_child_encoding_forces_raw_console() {
-        let t = resolve_for_test(HyperlinkMode::Auto, ConsoleEncMode::Cp932, true, false, false);
+        let t = resolve_for_test(
+            HyperlinkMode::Auto,
+            ConsoleEncMode::Cp932,
+            true,
+            false,
+            false,
+        );
         assert_eq!(t.console_enc, ConsoleEnc::Raw);
     }
 
     #[test]
     fn non_tty_auto_is_utf8() {
-        let t = resolve_for_test(HyperlinkMode::Auto, ConsoleEncMode::Auto, false, false, false);
+        let t = resolve_for_test(
+            HyperlinkMode::Auto,
+            ConsoleEncMode::Auto,
+            false,
+            false,
+            false,
+        );
         assert_eq!(t.console_enc, ConsoleEnc::Utf8);
     }
 
     #[test]
     fn explicit_hyperlink_wins() {
-        let t = resolve_for_test(HyperlinkMode::Always, ConsoleEncMode::Utf8, false, false, false);
+        let t = resolve_for_test(
+            HyperlinkMode::Always,
+            ConsoleEncMode::Utf8,
+            false,
+            false,
+            false,
+        );
         assert!(t.hyperlink);
-        let t = resolve_for_test(HyperlinkMode::Never, ConsoleEncMode::Utf8, false, true, false);
+        let t = resolve_for_test(
+            HyperlinkMode::Never,
+            ConsoleEncMode::Utf8,
+            false,
+            true,
+            false,
+        );
         assert!(!t.hyperlink);
     }
 
     #[test]
     fn linkify_wraps_http_only() {
-        let t = Terminal { hyperlink: true, color_enabled: false, console_enc: ConsoleEnc::Utf8 };
+        let t = Terminal {
+            hyperlink: true,
+            color_enabled: false,
+            console_enc: ConsoleEnc::Utf8,
+        };
         let s = t.linkify("see https://example.com/a for docs");
         assert!(s.contains("\x1b]8;;https://example.com/a\x1b\\"));
         // 非対応（hyperlink=false）はそのまま
-        let t2 = Terminal { hyperlink: false, color_enabled: false, console_enc: ConsoleEnc::Utf8 };
-        assert_eq!(t2.linkify("see https://example.com"), "see https://example.com");
+        let t2 = Terminal {
+            hyperlink: false,
+            color_enabled: false,
+            console_enc: ConsoleEnc::Utf8,
+        };
+        assert_eq!(
+            t2.linkify("see https://example.com"),
+            "see https://example.com"
+        );
     }
 
     #[test]
     fn linkify_trims_trailing_punctuation() {
-        let t = Terminal { hyperlink: true, color_enabled: false, console_enc: ConsoleEnc::Utf8 };
+        let t = Terminal {
+            hyperlink: true,
+            color_enabled: false,
+            console_enc: ConsoleEnc::Utf8,
+        };
         let s = t.linkify("(see https://example.com/x).");
         assert!(s.contains("\x1b]8;;https://example.com/x\x1b\\"));
         assert!(s.ends_with(")."));

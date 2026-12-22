@@ -46,7 +46,9 @@ impl Settings {
         w.bool(self.show_on_winlogon);
         w.bool(self.background);
         w.u32(self.copy_files.len() as u32);
-        for f in &self.copy_files { w.str(f); }
+        for f in &self.copy_files {
+            w.str(f);
+        }
         m
     }
 
@@ -72,12 +74,28 @@ impl Settings {
         let background = r.bool().ok_or_else(bad)?;
         let n = r.u32().ok_or_else(bad)? as usize;
         let mut copy_files = Vec::with_capacity(n);
-        for _ in 0..n { copy_files.push(r.str().ok_or_else(bad)?); }
+        for _ in 0..n {
+            copy_files.push(r.str().ok_or_else(bad)?);
+        }
 
         Ok(Self {
-            app, args, working_dir, priority_class, affinity_mask, session_id,
-            interactive, dont_wait, detach, timeout_secs, run_elevated, run_limited,
-            no_profile, run_as_system, show_on_winlogon, background, copy_files,
+            app,
+            args,
+            working_dir,
+            priority_class,
+            affinity_mask,
+            session_id,
+            interactive,
+            dont_wait,
+            detach,
+            timeout_secs,
+            run_elevated,
+            run_limited,
+            no_profile,
+            run_as_system,
+            show_on_winlogon,
+            background,
+            copy_files,
         })
     }
 }

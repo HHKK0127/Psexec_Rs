@@ -79,7 +79,11 @@ fn main() {
         psexec_rs::log_error!("[!] {}", psexec_rs::error::ELEVATION_MSG);
         exit_restored(psexec_rs::error::EXIT_NOT_ELEVATED);
     }
-    let code = if remote { run_remote(cli) } else { run_local(cli) };
+    let code = if remote {
+        run_remote(cli)
+    } else {
+        run_local(cli)
+    };
     exit_restored(code);
 }
 

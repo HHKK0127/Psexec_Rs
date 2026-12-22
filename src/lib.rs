@@ -16,6 +16,6 @@ pub mod pipes;
 pub mod progress;
 pub mod proto;
 pub mod scm;
-pub mod share;
 pub mod settings;
+pub mod share;
 pub mod win;

@@ -68,26 +68,52 @@ pub fn to_utf8(bytes: &[u8], cp: u32) -> Vec<u8> {
         return Vec::new();
     }
     unsafe {
-        let n = MultiByteToWideChar(cp, 0, bytes.as_ptr(), bytes.len() as i32, std::ptr::null_mut(), 0);
+        let n = MultiByteToWideChar(
+            cp,
+            0,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            std::ptr::null_mut(),
+            0,
+        );
         if n <= 0 {
             return bytes.to_vec();
         }
         let mut wide = vec![0u16; n as usize];
-        let n2 = MultiByteToWideChar(cp, 0, bytes.as_ptr(), bytes.len() as i32, wide.as_mut_ptr(), n);
+        let n2 = MultiByteToWideChar(
+            cp,
+            0,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            wide.as_mut_ptr(),
+            n,
+        );
         if n2 <= 0 {
             return bytes.to_vec();
         }
         let m = WideCharToMultiByte(
-            CP_UTF8, 0, wide.as_ptr(), n2, std::ptr::null_mut(), 0,
-            std::ptr::null(), std::ptr::null_mut(),
+            CP_UTF8,
+            0,
+            wide.as_ptr(),
+            n2,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            std::ptr::null_mut(),
         );
         if m <= 0 {
             return bytes.to_vec();
         }
         let mut out = vec![0u8; m as usize];
         let m2 = WideCharToMultiByte(
-            CP_UTF8, 0, wide.as_ptr(), n2, out.as_mut_ptr(), m,
-            std::ptr::null(), std::ptr::null_mut(),
+            CP_UTF8,
+            0,
+            wide.as_ptr(),
+            n2,
+            out.as_mut_ptr(),
+            m,
+            std::ptr::null(),
+            std::ptr::null_mut(),
         );
         if m2 <= 0 {
             return bytes.to_vec();
@@ -302,7 +328,11 @@ impl Decoder {
                         self.pending.clear();
                     } else {
                         // 不正: 保留分と以降を Cp932（OEM CP が 932 でなければ Raw）へ切り替える。
-                        let target = if self.oem_cp == 932 { State::Cp932 } else { State::Raw };
+                        let target = if self.oem_cp == 932 {
+                            State::Cp932
+                        } else {
+                            State::Raw
+                        };
                         self.switch_to(target, out);
                     }
                 } else if self.pending.len() == len {

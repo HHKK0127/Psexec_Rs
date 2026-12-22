@@ -49,7 +49,10 @@ fn set(profile: Option<&str>) -> i32 {
         teprintln!("[+] cred set: {}", target_name(profile));
         0
     } else {
-        teprintln!("[!] cred set: CredWrite に失敗しました (os error {})", last_error());
+        teprintln!(
+            "[!] cred set: CredWrite に失敗しました (os error {})",
+            last_error()
+        );
         -1
     }
 }
@@ -107,7 +110,9 @@ pub fn read(profile: &str) -> Option<zeroize::Zeroizing<String>> {
         unsafe { std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize) }
     };
     let s = String::from_utf8_lossy(bytes).into_owned();
-    unsafe { CredFree(ptr as *const _); }
+    unsafe {
+        CredFree(ptr as *const _);
+    }
     Some(zeroize::Zeroizing::new(s))
 }
 

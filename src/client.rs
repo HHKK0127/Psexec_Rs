@@ -13,7 +13,10 @@ use crate::cli::RunOptions;
 use crate::consts::{PIPE_PREFIX, SERVICE_PREFIX};
 use crate::error::{PsexecRsError, Result, EXIT_PIPE_COMM};
 use crate::pipes::{self, Direction};
-use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_INFO, MSGID_OK, MSGID_STARTED, MSGID_STOP, MSGID_WARNING};
+use crate::proto::{
+    RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_INFO, MSGID_OK, MSGID_STARTED, MSGID_STOP,
+    MSGID_WARNING,
+};
 use crate::scm::{self, Scm};
 use crate::share;
 use crate::win::{self, Wide};
@@ -196,7 +199,9 @@ pub fn run(opts: &RunOptions) -> i32 {
                     );
                 }
                 if opts.probe_timeout.is_none() {
-                    crate::log_warn!("[!] -n 未指定: 到達不能ホストで待たされるため -n の指定を推奨します");
+                    crate::log_warn!(
+                        "[!] -n 未指定: 到達不能ホストで待たされるため -n の指定を推奨します"
+                    );
                 }
                 list
             }
@@ -410,7 +415,9 @@ fn run_parallel(
                     break;
                 }
                 let host = hosts[i].trim_start_matches('\\').to_string();
-                let (c, cap) = match run_host(opts, &host, local_exe, password, copy_hash, true, true, true, true, None) {
+                let (c, cap) = match run_host(
+                    opts, &host, local_exe, password, copy_hash, true, true, true, true, None,
+                ) {
                     Ok(o) => {
                         crate::log_info!(
                             "[i] run end host={} exit={} mapped={} clamped=0 ms={}",
@@ -518,7 +525,14 @@ pub fn dry_run(opts: &RunOptions) -> i32 {
     if s.background {
         flags.push("-background");
     }
-    tprintln!("flags: {}", if flags.is_empty() { "(none)".into() } else { flags.join(" ") });
+    tprintln!(
+        "flags: {}",
+        if flags.is_empty() {
+            "(none)".into()
+        } else {
+            flags.join(" ")
+        }
+    );
     tprintln!("timeout_secs: {}", s.timeout_secs);
     tprintln!("connect_timeout_secs: {}", opts.connect_timeout_secs);
     if !s.working_dir.is_empty() {
@@ -548,8 +562,12 @@ pub fn dry_run(opts: &RunOptions) -> i32 {
                     .file_name()
                     .map(|x| x.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let remote_name =
-                    format!("{}{}_{}", SERVICE_PREFIX, fnv8(&local.to_string_lossy()), base);
+                let remote_name = format!(
+                    "{}{}_{}",
+                    SERVICE_PREFIX,
+                    fnv8(&local.to_string_lossy()),
+                    base
+                );
                 let size = std::fs::metadata(&local).map(|m| m.len()).unwrap_or(0);
                 let sha = crate::share::sha256_file(&local)
                     .map(|h| crate::share::hex32(&h))
@@ -601,8 +619,8 @@ pub(crate) fn enumerate_domain_hosts() -> std::result::Result<HostEnum, HostEnum
     use std::ffi::c_void;
     use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_SUCH_DOMAIN};
     use windows_sys::Win32::NetworkManagement::NetManagement::{
-        NetApiBufferFree, NetGetJoinInformation, NetQueryDisplayInformation, NetSetupDomainName,
-        NERR_Success, MAX_PREFERRED_LENGTH, NET_DISPLAY_MACHINE, UF_ACCOUNTDISABLE,
+        NERR_Success, NetApiBufferFree, NetGetJoinInformation, NetQueryDisplayInformation,
+        NetSetupDomainName, MAX_PREFERRED_LENGTH, NET_DISPLAY_MACHINE, UF_ACCOUNTDISABLE,
     };
     use windows_sys::Win32::Networking::ActiveDirectory::{DsGetDcNameW, DOMAIN_CONTROLLER_INFOW};
 
@@ -664,7 +682,13 @@ pub(crate) fn enumerate_domain_hosts() -> std::result::Result<HostEnum, HostEnum
             let mut buf: *mut c_void = std::ptr::null_mut();
             let mut read: u32 = 0;
             let rc = NetQueryDisplayInformation(
-                dc_w.pcwstr(), 2, index, 200, MAX_PREFERRED_LENGTH, &mut read, &mut buf,
+                dc_w.pcwstr(),
+                2,
+                index,
+                200,
+                MAX_PREFERRED_LENGTH,
+                &mut read,
+                &mut buf,
             );
             if rc != NERR_Success && rc != ERROR_MORE_DATA {
                 // 部分成功で確定して続行する。ただし「途中で切れた」ことを記録する
@@ -781,7 +805,10 @@ fn sweep_old_files(host: &str) {
 /// 既知サービス名リストの置き場: `\\host\ADMIN$\Temp\psexecrs\known.txt`
 /// （リモートの `C:\Windows\Temp\psexecrs\known.txt`）。
 fn known_dir(host: &str) -> String {
-    format!("\\\\{}\\ADMIN$\\Temp\\psexecrs", host.trim_start_matches('\\'))
+    format!(
+        "\\\\{}\\ADMIN$\\Temp\\psexecrs",
+        host.trim_start_matches('\\')
+    )
 }
 
 fn known_path(host: &str) -> String {
@@ -1037,18 +1064,17 @@ fn delete_guard_exe(path: &str) {
             if n == 0 {
                 break false;
             }
-            match test_fail.compare_exchange_weak(
-                n,
-                n - 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
+            match test_fail.compare_exchange_weak(n, n - 1, Ordering::SeqCst, Ordering::SeqCst) {
                 Ok(_) => break true,
                 Err(cur) => n = cur,
             }
         };
         let (ok, gone, code) = if injected {
-            (false, false, windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED)
+            (
+                false,
+                false,
+                windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED,
+            )
         } else {
             let r = unsafe { DeleteFileW(w.pcwstr()) };
             if r != 0 {
@@ -1110,7 +1136,11 @@ fn attach_start_service_context(
             let _ = std::fs::remove_file(&unc);
         }
         let exists = std::fs::metadata(&unc).is_ok();
-        Some(if exists { HINT_EXE_START_FAIL } else { HINT_EXE_MISSING })
+        Some(if exists {
+            HINT_EXE_START_FAIL
+        } else {
+            HINT_EXE_MISSING
+        })
     } else {
         None
     };
@@ -1281,7 +1311,11 @@ fn relay(
         if capture {
             capture_finish(&mut captured, dropped);
         }
-        crate::log_debug!("[debug] encoding: host={} stream=stdout detected={}", host_s, dec.state_name());
+        crate::log_debug!(
+            "[debug] encoding: host={} stream=stdout detected={}",
+            host_s,
+            dec.state_name()
+        );
         (captured, full || dropped > 0)
     });
     let t_err = std::thread::spawn(move || -> (Vec<u8>, bool) {
@@ -1368,7 +1402,11 @@ fn relay(
         if capture {
             capture_finish(&mut captured, dropped);
         }
-        crate::log_debug!("[debug] encoding: host={} stream=stderr detected={}", host_e, dec.state_name());
+        crate::log_debug!(
+            "[debug] encoding: host={} stream=stderr detected={}",
+            host_e,
+            dec.state_name()
+        );
         (captured, full || dropped > 0)
     });
 
@@ -1506,7 +1544,11 @@ impl Trace {
     fn new() -> Self {
         let now = std::time::Instant::now();
         let enabled = crate::log::enabled(crate::log::Level::Trace);
-        Self { enabled, prev: now, start: now }
+        Self {
+            enabled,
+            prev: now,
+            start: now,
+        }
     }
 
     fn mark(&mut self, stage: &str) {
@@ -1514,7 +1556,11 @@ impl Trace {
             return;
         }
         let now = std::time::Instant::now();
-        crate::log_trace!("[trace] stage={} ms={}", stage, now.duration_since(self.prev).as_millis());
+        crate::log_trace!(
+            "[trace] stage={} ms={}",
+            stage,
+            now.duration_since(self.prev).as_millis()
+        );
         self.prev = now;
     }
 
@@ -1588,7 +1634,11 @@ fn run_host(
     let mut tr = Trace::new();
     let mut settings = opts.settings.clone();
     crate::log_info!("[i] run start host={}", host);
-    crate::log_debug!("[debug] command_line: \"{}\" {}", settings.app, settings.args);
+    crate::log_debug!(
+        "[debug] command_line: \"{}\" {}",
+        settings.app,
+        settings.args
+    );
     crate::log_debug!(
         "[debug] token/session: host={} system={} interactive={} session={} limited={} elevated={} no_profile={} user={:?}",
         host,
@@ -1652,8 +1702,12 @@ fn run_host(
                     });
                     let names = scm::list_services_raw(scm_raw);
                     let known = helper.join().unwrap_or_default();
-                    let report =
-                        scm::sweep_candidates_raw(scm_raw, &names, &known, override_name.as_deref());
+                    let report = scm::sweep_candidates_raw(
+                        scm_raw,
+                        &names,
+                        &known,
+                        override_name.as_deref(),
+                    );
                     let deleted: std::collections::HashSet<String> = report
                         .deleted
                         .iter()
@@ -1665,8 +1719,7 @@ fn run_host(
                     let mut exe_deleted = 0usize;
                     for n in &known {
                         let l = n.to_ascii_lowercase();
-                        let service_gone =
-                            deleted.contains(&l) || !report.existing.contains(&l);
+                        let service_gone = deleted.contains(&l) || !report.existing.contains(&l);
                         if service_gone {
                             if !safe_known_name(n) {
                                 // 危険な行はファイルへ触らず known.txt から落とす。
@@ -1706,7 +1759,10 @@ fn run_host(
     }
 
     if !settings.copy_files.is_empty() {
-        let src = opts.copy_source.clone().unwrap_or_else(|| settings.app.clone());
+        let src = opts
+            .copy_source
+            .clone()
+            .unwrap_or_else(|| settings.app.clone());
         let local = std::path::Path::new(&src)
             .canonicalize()
             .map_err(|e| PsexecRsError::Args(format!("-c {}: {}", src, e)))?;
@@ -1714,7 +1770,12 @@ fn run_host(
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .ok_or_else(|| PsexecRsError::Args("-c: invalid copy source".into()))?;
-        let remote_name = format!("{}{}_{}", SERVICE_PREFIX, fnv8(&local.to_string_lossy()), base);
+        let remote_name = format!(
+            "{}{}_{}",
+            SERVICE_PREFIX,
+            fnv8(&local.to_string_lossy()),
+            base
+        );
         let (path, copied) = session.copy_app(
             &local,
             &remote_name,
@@ -1722,7 +1783,11 @@ fn run_host(
             opts.copy_version,
             copy_hash,
         )?;
-        tr.mark(if copied { "copy-app-hash" } else { "copy-app-size" });
+        tr.mark(if copied {
+            "copy-app-hash"
+        } else {
+            "copy-app-size"
+        });
         settings.app = path;
         hlog!(
             "[+] -c: {} -> {} ({})",
@@ -1735,7 +1800,12 @@ fn run_host(
     let exe_name = format!("{}.exe", exe_base);
     let remote_exe = session.copy_to_windows_dir(local_exe, &exe_name)?;
     tr.mark("copy");
-    crate::log_debug!("[debug] transfer: host={} remote={} service={}", host, remote_exe, name);
+    crate::log_debug!(
+        "[debug] transfer: host={} remote={} service={}",
+        host,
+        remote_exe,
+        name
+    );
 
     let mut guard = Guard {
         host: host.to_string(),
@@ -1831,8 +1901,7 @@ fn run_host(
     }
     settings.timeout_secs = final_timeout as u32;
 
-    scm::start(service)
-        .map_err(|e| attach_start_service_context(host, e, &name, &remote_exe))?;
+    scm::start(service).map_err(|e| attach_start_service_context(host, e, &name, &remote_exe))?;
     tr.mark("svc-start");
     scm::mark_delete(service);
 
@@ -1879,8 +1948,12 @@ fn run_host(
         let mut cap = Capture::default();
         cap.err = log;
         return Ok(RunOutcome {
-            code: started, cap, setup_ms, elapsed_ms: run_t0.elapsed().as_millis() as u64,
-            clamped, effective_ms,
+            code: started,
+            cap,
+            setup_ms,
+            elapsed_ms: run_t0.elapsed().as_millis() as u64,
+            clamped,
+            effective_ms,
         });
     }
 
@@ -1892,17 +1965,37 @@ fn run_host(
         }
         drop(guard);
         drop(session);
-        crate::log_info!("[i] -d: submitted host={} service={} ms={}", host, name, run_t0.elapsed().as_millis());
+        crate::log_info!(
+            "[i] -d: submitted host={} service={} ms={}",
+            host,
+            name,
+            run_t0.elapsed().as_millis()
+        );
         let mut cap = Capture::default();
         cap.err = log;
         return Ok(RunOutcome {
-            code: 0, cap, setup_ms, elapsed_ms: run_t0.elapsed().as_millis() as u64,
-            clamped, effective_ms,
+            code: 0,
+            cap,
+            setup_ms,
+            elapsed_ms: run_t0.elapsed().as_millis() as u64,
+            clamped,
+            effective_ms,
         });
     }
 
     // stdout / stderr は別々に符号化を判定する（サービスの OEM CP は補助）。
-    let (code, mut cap) = relay(control, stdin, stdout, stderr, host, opts.encoding, oem_cp, capture, capture_console, forward_stdin);
+    let (code, mut cap) = relay(
+        control,
+        stdin,
+        stdout,
+        stderr,
+        host,
+        opts.encoding,
+        oem_cp,
+        capture,
+        capture_console,
+        forward_stdin,
+    );
     tr.total("relay");
 
     // 0xC0000142 = STATUS_DLL_INIT_FAILED。deny-only トークンがデスクトップに

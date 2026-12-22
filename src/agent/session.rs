@@ -11,7 +11,10 @@ use crate::agent::spawn::{self, SpawnArgs};
 use crate::agent::token::{self, Caller};
 use crate::error::{PsexecRsError, Result, EXIT_REMOTE_SPAWN, EXIT_TIMEOUT};
 use crate::pipes::{self, Direction, PipeSd};
-use crate::proto::{RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_INFO, MSGID_OK, MSGID_SETTINGS, MSGID_STOP, MSGID_WARNING};
+use crate::proto::{
+    RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_INFO, MSGID_OK, MSGID_SETTINGS, MSGID_STOP,
+    MSGID_WARNING,
+};
 use crate::settings::Settings;
 use crate::win::Wide;
 
@@ -56,10 +59,26 @@ pub struct Session {
 pub fn open(base: &str) -> Result<Session> {
     let mut sd = PipeSd::new()?;
 
-    let control = pipes::create(&format!("\\\\.\\pipe\\{}-ctl", base), Direction::Duplex, &mut sd)?;
-    let stdin = pipes::create(&format!("\\\\.\\pipe\\{}-in", base), Direction::ToService, &mut sd)?;
-    let stdout = pipes::create(&format!("\\\\.\\pipe\\{}-out", base), Direction::FromService, &mut sd)?;
-    let stderr = pipes::create(&format!("\\\\.\\pipe\\{}-err", base), Direction::FromService, &mut sd)?;
+    let control = pipes::create(
+        &format!("\\\\.\\pipe\\{}-ctl", base),
+        Direction::Duplex,
+        &mut sd,
+    )?;
+    let stdin = pipes::create(
+        &format!("\\\\.\\pipe\\{}-in", base),
+        Direction::ToService,
+        &mut sd,
+    )?;
+    let stdout = pipes::create(
+        &format!("\\\\.\\pipe\\{}-out", base),
+        Direction::FromService,
+        &mut sd,
+    )?;
+    let stderr = pipes::create(
+        &format!("\\\\.\\pipe\\{}-err", base),
+        Direction::FromService,
+        &mut sd,
+    )?;
 
     pipes::connect_server(control)?;
     let caller = token::verify_admin(control)?;
@@ -80,15 +99,26 @@ pub fn open(base: &str) -> Result<Session> {
     pipes::write_msg(control, &RemMsg::new(MSGID_OK, msg.process_id))?;
 
     Ok(Session {
-        control, stdin, stdout, stderr, settings, caller,
-        child: None, job: None, nul: None, pid: 0, loaded_profile: None,
+        control,
+        stdin,
+        stdout,
+        stderr,
+        settings,
+        caller,
+        child: None,
+        job: None,
+        nul: None,
+        pid: 0,
+        loaded_profile: None,
     })
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         if let Some(h) = self.loaded_profile.take() {
-            unsafe { UnloadUserProfile(self.caller.token(), h); }
+            unsafe {
+                UnloadUserProfile(self.caller.token(), h);
+            }
         }
     }
 }
@@ -131,10 +161,7 @@ impl Session {
         let mut prefetched: Option<HANDLE> = None;
         // `-s` は SYSTEM を意味し、制限 SYSTEM はサービス用ウィンドウステーションの
         // DACL で明示許可されているためセッション 0 でも失敗しない。寄せる必要はない。
-        if self.settings.run_limited
-            && !self.settings.interactive
-            && !self.settings.run_as_system
-        {
+        if self.settings.run_limited && !self.settings.interactive && !self.settings.run_as_system {
             // ログオン中のユーザーがいるコンソールセッションにだけ寄せる。
             // セッションが存在してもログオン画面のままだと WTSQueryUserToken が
             // ERROR_NO_TOKEN(1008) で失敗するため、その場合はセッション 0 に留まる。
@@ -147,7 +174,9 @@ impl Session {
                             Ok(e) if token::decide_elevation(e) == token::TokenChoice::Linked => {
                                 match token::linked_token(t) {
                                     Ok(Some(filtered)) => {
-                                        unsafe { CloseHandle(t); }
+                                        unsafe {
+                                            CloseHandle(t);
+                                        }
                                         self.info(
                                             "-l: セッションユーザーのフィルタ済みトークンを使用します（昇格済みのためリンクトークンへ切替）",
                                         );
@@ -243,8 +272,13 @@ impl Session {
                 // 適応 `-l` で取得済みのトークン（昇格種別に応じて選別済み）。
                 let mut block: *mut c_void = std::ptr::null_mut();
                 if unsafe { CreateEnvironmentBlock(&mut block, t, 0) } == 0 {
-                    unsafe { CloseHandle(t); }
-                    return Err(PsexecRsError::win32_exit("CreateEnvironmentBlock", EXIT_REMOTE_SPAWN));
+                    unsafe {
+                        CloseHandle(t);
+                    }
+                    return Err(PsexecRsError::win32_exit(
+                        "CreateEnvironmentBlock",
+                        EXIT_REMOTE_SPAWN,
+                    ));
                 }
                 user_token = Some(t);
                 env = block;
@@ -255,8 +289,13 @@ impl Session {
                     .map_err(|e| PsexecRsError::RemoteSpawn(format!("session {}: {}", sid, e)))?;
                 let mut block: *mut c_void = std::ptr::null_mut();
                 if unsafe { CreateEnvironmentBlock(&mut block, t, 0) } == 0 {
-                    unsafe { CloseHandle(t); }
-                    return Err(PsexecRsError::win32_exit("CreateEnvironmentBlock", EXIT_REMOTE_SPAWN));
+                    unsafe {
+                        CloseHandle(t);
+                    }
+                    return Err(PsexecRsError::win32_exit(
+                        "CreateEnvironmentBlock",
+                        EXIT_REMOTE_SPAWN,
+                    ));
                 }
                 user_token = Some(t);
                 env = block;
@@ -290,19 +329,17 @@ impl Session {
                         };
                         // LoadUserProfileW は SeRestorePrivilege / SeBackupPrivilege が
                         // 有効でないと一時プロファイルになる（LocalSystem でも既定は無効）。
-                        let _ = token::enable_privilege(
-                            windows_sys::Win32::Security::SE_RESTORE_NAME,
-                        );
-                        let _ = token::enable_privilege(
-                            windows_sys::Win32::Security::SE_BACKUP_NAME,
-                        );
-                        if unsafe { LoadUserProfileW(t, &mut pi) } != 0
-                            && !pi.hProfile.is_null()
-                        {
+                        let _ =
+                            token::enable_privilege(windows_sys::Win32::Security::SE_RESTORE_NAME);
+                        let _ =
+                            token::enable_privilege(windows_sys::Win32::Security::SE_BACKUP_NAME);
+                        if unsafe { LoadUserProfileW(t, &mut pi) } != 0 && !pi.hProfile.is_null() {
                             self.loaded_profile = Some(pi.hProfile);
                             let mut block2: *mut c_void = std::ptr::null_mut();
                             if unsafe { CreateEnvironmentBlock(&mut block2, t, 0) } != 0 {
-                                unsafe { DestroyEnvironmentBlock(block); }
+                                unsafe {
+                                    DestroyEnvironmentBlock(block);
+                                }
                                 block = block2;
                             }
                         }
@@ -403,13 +440,19 @@ impl Session {
 
         // 環境ブロックとユーザートークンは成否を問わず解放する
         if !env.is_null() {
-            unsafe { DestroyEnvironmentBlock(env); }
+            unsafe {
+                DestroyEnvironmentBlock(env);
+            }
         }
         if let Some(t) = user_token {
-            unsafe { CloseHandle(t); }
+            unsafe {
+                CloseHandle(t);
+            }
         }
         for h in extra {
-            unsafe { CloseHandle(h); }
+            unsafe {
+                CloseHandle(h);
+            }
         }
         let spawned = spawned?;
 
@@ -488,7 +531,11 @@ impl Session {
         let Some(child) = self.child else {
             return Err(PsexecRsError::Internal("no child".into()));
         };
-        let ms = if timeout_secs == 0 { u32::MAX } else { timeout_secs.saturating_mul(1000) };
+        let ms = if timeout_secs == 0 {
+            u32::MAX
+        } else {
+            timeout_secs.saturating_mul(1000)
+        };
         if spawn::wait(child, ms)? {
             let mut code = 0u32;
             unsafe {
@@ -568,7 +615,10 @@ fn open_nul() -> Result<HANDLE> {
         )
     };
     if h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
-        return Err(PsexecRsError::win32_exit("CreateFileW(NUL)", EXIT_REMOTE_SPAWN));
+        return Err(PsexecRsError::win32_exit(
+            "CreateFileW(NUL)",
+            EXIT_REMOTE_SPAWN,
+        ));
     }
     Ok(h)
 }

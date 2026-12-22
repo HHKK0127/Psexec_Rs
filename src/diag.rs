@@ -9,9 +9,9 @@
 
 use std::io::IsTerminal;
 
-use anstream::ColorChoice;
 use annotate_snippets::renderer::DecorStyle;
 use annotate_snippets::{AnnotationKind, Group, Level, Renderer, Snippet};
+use anstream::ColorChoice;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::jsengine::JsError;
@@ -116,8 +116,7 @@ fn env_nonempty_nonzero(name: &str) -> bool {
 fn color_env(stderr_is_tty: bool) -> ColorEnv {
     ColorEnv {
         no_color: anstyle_query::no_color(),
-        force_color: env_nonempty_nonzero("CLICOLOR_FORCE")
-            || env_nonempty_nonzero("FORCE_COLOR"),
+        force_color: env_nonempty_nonzero("CLICOLOR_FORCE") || env_nonempty_nonzero("FORCE_COLOR"),
         clicolor_off: anstyle_query::clicolor() == Some(false),
         tty: stderr_is_tty,
     }
@@ -248,12 +247,13 @@ pub fn parse_render_options(args: &[String]) -> Result<RenderOptions, String> {
                 })?;
             }
             "--console-encoding" => {
-                o.console_enc = crate::terminal::ConsoleEncMode::parse(&value).ok_or_else(|| {
-                    format!(
-                        "--console-encoding: invalid value '{}' (auto|utf8|cp932|raw)",
-                        value
-                    )
-                })?;
+                o.console_enc =
+                    crate::terminal::ConsoleEncMode::parse(&value).ok_or_else(|| {
+                        format!(
+                            "--console-encoding: invalid value '{}' (auto|utf8|cp932|raw)",
+                            value
+                        )
+                    })?;
             }
             _ => unreachable!(),
         }
@@ -508,20 +508,42 @@ mod tests {
         let always = ColorChoice::Always;
         let auto = ColorChoice::Auto;
         // 1. 明示フラグは環境変数より優先
-        let env = ColorEnv { no_color: true, force_color: true, clicolor_off: true, tty: true };
+        let env = ColorEnv {
+            no_color: true,
+            force_color: true,
+            clicolor_off: true,
+            tty: true,
+        };
         assert_eq!(resolve_color_with(ColorMode::Always, env), always);
         assert_eq!(resolve_color_with(ColorMode::Never, env), never);
         // 2. NO_COLOR（非空）は FORCE より優先
-        let env = ColorEnv { no_color: true, force_color: true, clicolor_off: false, tty: true };
+        let env = ColorEnv {
+            no_color: true,
+            force_color: true,
+            clicolor_off: false,
+            tty: true,
+        };
         assert_eq!(resolve_color_with(ColorMode::Auto, env), never);
         // 3. FORCE_COLOR / CLICOLOR_FORCE は非 TTY でも有効
-        let env = ColorEnv { force_color: true, tty: false, ..ColorEnv::default() };
+        let env = ColorEnv {
+            force_color: true,
+            tty: false,
+            ..ColorEnv::default()
+        };
         assert_eq!(resolve_color_with(ColorMode::Auto, env), always);
         // 4. CLICOLOR=0 は TTY でも無効
-        let env = ColorEnv { clicolor_off: true, tty: true, ..ColorEnv::default() };
+        let env = ColorEnv {
+            clicolor_off: true,
+            tty: true,
+            ..ColorEnv::default()
+        };
         assert_eq!(resolve_color_with(ColorMode::Auto, env), never);
         // 5. NO_COLOR=""（未設定扱い）＋ TTY + auto は色あり（Auto）
-        let env = ColorEnv { no_color: false, tty: true, ..ColorEnv::default() };
+        let env = ColorEnv {
+            no_color: false,
+            tty: true,
+            ..ColorEnv::default()
+        };
         assert_eq!(resolve_color_with(ColorMode::Auto, env), auto);
         // 非 TTY + auto は無効
         let env = ColorEnv::default();
@@ -530,27 +552,52 @@ mod tests {
 
     #[test]
     fn auto_no_color_tty_is_never() {
-        let env = ColorEnv { no_color: true, tty: true, ..ColorEnv::default() };
+        let env = ColorEnv {
+            no_color: true,
+            tty: true,
+            ..ColorEnv::default()
+        };
         assert_eq!(resolve_color_with(ColorMode::Auto, env), ColorChoice::Never);
     }
 
     #[test]
     fn auto_clicolor_force_non_tty_is_always() {
-        let env = ColorEnv { force_color: true, tty: false, ..ColorEnv::default() };
-        assert_eq!(resolve_color_with(ColorMode::Auto, env), ColorChoice::Always);
+        let env = ColorEnv {
+            force_color: true,
+            tty: false,
+            ..ColorEnv::default()
+        };
+        assert_eq!(
+            resolve_color_with(ColorMode::Auto, env),
+            ColorChoice::Always
+        );
     }
 
     #[test]
     fn auto_empty_no_color_with_force_color_is_always() {
         // NO_COLOR="" は未設定扱い（no_color=false）、FORCE_COLOR=1 が効く。
-        let env = ColorEnv { force_color: true, tty: false, ..ColorEnv::default() };
-        assert_eq!(resolve_color_with(ColorMode::Auto, env), ColorChoice::Always);
+        let env = ColorEnv {
+            force_color: true,
+            tty: false,
+            ..ColorEnv::default()
+        };
+        assert_eq!(
+            resolve_color_with(ColorMode::Auto, env),
+            ColorChoice::Always
+        );
     }
 
     #[test]
     fn always_no_color_is_always() {
-        let env = ColorEnv { no_color: true, tty: true, ..ColorEnv::default() };
-        assert_eq!(resolve_color_with(ColorMode::Always, env), ColorChoice::Always);
+        let env = ColorEnv {
+            no_color: true,
+            tty: true,
+            ..ColorEnv::default()
+        };
+        assert_eq!(
+            resolve_color_with(ColorMode::Always, env),
+            ColorChoice::Always
+        );
     }
 
     #[test]
@@ -559,7 +606,12 @@ mod tests {
         assert_eq!(o.color, ColorMode::Auto);
         let o2 = parse_render_options(&["--color=auto".to_string()]).unwrap();
         assert_eq!(o2.color, o.color);
-        let env = ColorEnv { no_color: true, force_color: true, clicolor_off: true, tty: true };
+        let env = ColorEnv {
+            no_color: true,
+            force_color: true,
+            clicolor_off: true,
+            tty: true,
+        };
         assert_eq!(
             resolve_color_with(o.color, env),
             resolve_color_with(o2.color, env)
@@ -628,7 +680,12 @@ mod tests {
         let long = "a".repeat(300);
         let frame = code_frame(&long, Some("^"), Some(12));
         for l in frame.lines() {
-            assert!(UnicodeWidthStr::width(l) <= 120, "width={} line={}", UnicodeWidthStr::width(l), l);
+            assert!(
+                UnicodeWidthStr::width(l) <= 120,
+                "width={} line={}",
+                UnicodeWidthStr::width(l),
+                l
+            );
         }
     }
 
@@ -704,7 +761,11 @@ mod tests {
         assert!(!out.contains('\x1b'));
         assert!(out.starts_with("unexpected token\n"));
         for line in out.lines() {
-            assert!(UnicodeWidthStr::width(line) <= 40, "line too wide: {:?}", line);
+            assert!(
+                UnicodeWidthStr::width(line) <= 40,
+                "line too wide: {:?}",
+                line
+            );
         }
         assert!(out.contains('|'));
     }

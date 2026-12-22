@@ -65,8 +65,8 @@ pub fn main(args: &[String]) -> i32 {
         }
     };
     let stderr_tty = crate::diag::stderr_is_tty();
-    let stderr_width = terminal_size::terminal_size_of(std::io::stderr())
-        .map(|(w, _)| w.0 as usize);
+    let stderr_width =
+        terminal_size::terminal_size_of(std::io::stderr()).map(|(w, _)| w.0 as usize);
     let render = crate::diag::RenderConfig::resolve(&render_opts, stderr_tty, stderr_width);
     crate::terminal::init(crate::terminal::Terminal::resolve(
         render_opts.hyperlink,
@@ -394,14 +394,20 @@ fn tools_call(id: Value, v: &Value, ctx: &Ctx) -> (Value, Option<String>) {
         "psexec_run" => (tool_run(id, &args, ctx), None),
         "psexec_list_hosts" => (tool_list_hosts(id), None),
         "execute" => tool_execute(id, &args, ctx),
-        _ => (ok(id, tool_err_text(&format!("unknown tool: {}", name))), None),
+        _ => (
+            ok(id, tool_err_text(&format!("unknown tool: {}", name))),
+            None,
+        ),
     }
 }
 
 /// `psexec_list_hosts`: `\\*` の列挙だけを行い、改行区切りで返す。実行はしない。
 fn tool_list_hosts(id: Value) -> Value {
     match crate::client::enumerate_hosts() {
-        Ok(list) => ok(id, json!({"content": [{"type": "text", "text": list.join("\n")}]})),
+        Ok(list) => ok(
+            id,
+            json!({"content": [{"type": "text", "text": list.join("\n")}]}),
+        ),
         Err(e) => ok(id, tool_err_text(&format!("列挙できませんでした: {}", e))),
     }
 }
@@ -524,7 +530,11 @@ fn run_script(
                 }
             }
             crate::log_error!("[!] exec_err code={} line={:?}", e.code, e.line);
-            crate::log_info!("[i] exec end code={} ms={}", e.code, start.elapsed().as_millis());
+            crate::log_info!(
+                "[i] exec end code={} ms={}",
+                e.code,
+                start.elapsed().as_millis()
+            );
             let stderr_frame = if ctx.render.render_errors {
                 Some(crate::diag::render_cli_frame(script, &e, &ctx.render, path))
             } else {
@@ -691,8 +701,16 @@ fn cap_response(results: &mut [Value], max: usize) {
                     obj.insert(flag.to_string(), Value::Bool(true));
                 }
             } else {
-                let out_len = obj.get("stdout").and_then(|v| v.as_str()).map(str::len).unwrap_or(0);
-                let err_len = obj.get("stderr").and_then(|v| v.as_str()).map(str::len).unwrap_or(0);
+                let out_len = obj
+                    .get("stdout")
+                    .and_then(|v| v.as_str())
+                    .map(str::len)
+                    .unwrap_or(0);
+                let err_len = obj
+                    .get("stderr")
+                    .and_then(|v| v.as_str())
+                    .map(str::len)
+                    .unwrap_or(0);
                 if out_len > 0 {
                     obj.insert(
                         "stdout".to_string(),
@@ -713,7 +731,6 @@ fn cap_response(results: &mut [Value], max: usize) {
         }
     }
 }
-
 
 /// `execute` の中の `psexec.*` の実体。`psexec.run` の結果を `results` に溜める。
 struct McpApi {
@@ -752,15 +769,22 @@ impl crate::jsengine::PsexecApi for McpApi {
         r
     }
 
-    fn run_all(&self, hosts: &[String], opts: &Value, dl: &crate::jsengine::Deadline) -> Vec<Value> {
+    fn run_all(
+        &self,
+        hosts: &[String],
+        opts: &Value,
+        dl: &crate::jsengine::Deadline,
+    ) -> Vec<Value> {
         let parallel = opts
             .get("parallel")
             .and_then(|v| v.as_u64())
             .unwrap_or(1)
             .clamp(1, 16) as usize;
         // 掃除の有無は逐次で決める（1 ホスト 1 回）。
-        let jobs: Vec<(String, bool)> =
-            hosts.iter().map(|h| (h.clone(), self.need_sweep(h))).collect();
+        let jobs: Vec<(String, bool)> = hosts
+            .iter()
+            .map(|h| (h.clone(), self.need_sweep(h)))
+            .collect();
         // JS 予算の停止・再開はエンジン側の PauseGuard が行う。
         let progress = crate::progress::RunProgress::start(jobs.len(), self.no_progress);
         let results = if parallel > 1 && jobs.len() > 1 {
@@ -831,10 +855,7 @@ fn hosts_json(
     }
     let limit = parse_limit(opts)?;
     // 生の全件をキャッシュする（`limit` はキャッシュ後に適用する）。
-    let cached = cache
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let cached = cache.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let found = match cached {
         Some(v) => v,
         None => {
@@ -1079,8 +1100,15 @@ fn run_json(
     }
 
     let requested = {
-        let t = opts.get("timeout_sec").and_then(|v| v.as_u64()).unwrap_or(300);
-        if t == 0 { 300 } else { t.min(3600) }
+        let t = opts
+            .get("timeout_sec")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(300);
+        if t == 0 {
+            300
+        } else {
+            t.min(3600)
+        }
     };
     // クランプは run_host の setup 完了後（svc-start 直前）に残時間で行う。
     let timeout = requested;
@@ -1194,7 +1222,11 @@ fn build_argv(
     let host = args.get("host").and_then(|v| v.as_str()).unwrap_or("");
     let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
     let mut argv: Vec<String> = vec![format!("\\\\{}", host)];
-    if args.get("system").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if args
+        .get("system")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         argv.push("-s".into());
     }
     match args.get("interactive") {
@@ -1205,7 +1237,11 @@ fn build_argv(
         }
         _ => {}
     }
-    if args.get("detached").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if args
+        .get("detached")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         argv.push("-d".into());
     }
     argv.push("-t".into());
@@ -1221,7 +1257,11 @@ fn build_argv(
     if let Some(p) = args.get("priority").and_then(|v| v.as_str()) {
         argv.push(format!("-{}", p));
     }
-    if args.get("no_profile").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if args
+        .get("no_profile")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         argv.push("-e".into());
     }
     if let Some(env) = args.get("env").and_then(|v| v.as_object()) {
@@ -1263,7 +1303,11 @@ fn build_argv(
         argv.push("--encoding".into());
         argv.push(enc);
     }
-    if args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if args
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         argv.push("--dry-run".into());
     }
     if let Some(n) = args.get("parallel").and_then(|v| v.as_u64()) {
@@ -1274,13 +1318,25 @@ fn build_argv(
         argv.push("-r".into());
         argv.push(n.into());
     }
-    if args.get("elevated").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if args
+        .get("elevated")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         argv.push("-h".into());
     }
-    if args.get("limited").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if args
+        .get("limited")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         argv.push("-l".into());
     }
-    if args.get("background").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if args
+        .get("background")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         argv.push("-background".into());
     }
     if let Some(c) = args.get("copy") {
@@ -1319,7 +1375,10 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
     if !host_allowed(host, &ctx.allow) {
         return ok(
             id,
-            tool_err_text(&format!("host '{}' は許可されていません（--allow-host）", host)),
+            tool_err_text(&format!(
+                "host '{}' は許可されていません（--allow-host）",
+                host
+            )),
         );
     }
 
@@ -1339,7 +1398,10 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
         Some(pw) => match write_temp_password(pw) {
             Ok(t) => Some(t),
             Err(e) => {
-                return ok(id, tool_err_text(&format!("一時ファイルを作成できません: {}", e)))
+                return ok(
+                    id,
+                    tool_err_text(&format!("一時ファイルを作成できません: {}", e)),
+                )
             }
         },
         None => None,
@@ -1400,8 +1462,12 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
     };
     let dur = start.elapsed().as_millis();
 
-    let (so_b, so_drop) = so_thread.map(|t| t.join().unwrap_or_default()).unwrap_or_default();
-    let (se_b, se_drop) = se_thread.map(|t| t.join().unwrap_or_default()).unwrap_or_default();
+    let (so_b, so_drop) = so_thread
+        .map(|t| t.join().unwrap_or_default())
+        .unwrap_or_default();
+    let (se_b, se_drop) = se_thread
+        .map(|t| t.join().unwrap_or_default())
+        .unwrap_or_default();
     let mut so = String::from_utf8_lossy(&so_b).into_owned();
     let mut se = String::from_utf8_lossy(&se_b).into_owned();
     // 取り込みを切った時点で注記を 1 回だけ付ける。
@@ -1420,7 +1486,10 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
             se.push_str("[mcp] クライアントの stdin が閉じられたため子プロセスを停止しました");
         }
         Some("timeout") => {
-            teprintln!("[mcp] timeout_sec={} を超えたため子プロセスを停止しました", timeout);
+            teprintln!(
+                "[mcp] timeout_sec={} を超えたため子プロセスを停止しました",
+                timeout
+            );
             if !se.is_empty() && !se.ends_with('\n') {
                 se.push('\n');
             }
@@ -1603,11 +1672,12 @@ fn temp_dir() -> std::path::PathBuf {
 fn restrict_to_current_user(path: &std::path::Path) -> std::io::Result<()> {
     use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
     use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SDDL_REVISION_1,
-        SE_FILE_OBJECT,
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
+        SDDL_REVISION_1, SE_FILE_OBJECT,
     };
     use windows_sys::Win32::Security::{
-        GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION,
     };
 
     let sddl: Vec<u16> = "D:P(A;;FA;;;OW)\0".encode_utf16().collect();
@@ -1774,7 +1844,10 @@ mod tests {
             "command": "cmd",
             "args": ["-s", "/c", "whoami"]
         }));
-        assert_eq!(a, vec!["\\\\127.0.0.1", "-t", "300", "cmd", "-s", "/c", "whoami"]);
+        assert_eq!(
+            a,
+            vec!["\\\\127.0.0.1", "-t", "300", "cmd", "-s", "/c", "whoami"]
+        );
         assert_eq!(a.iter().filter(|x| x.as_str() == "-s").count(), 1);
     }
 
@@ -1864,7 +1937,10 @@ mod tests {
         // 既定: opts なし + CLI なし -> auto
         assert_eq!(resolve_encoding(&json!({}), EncMode::Auto).unwrap(), "auto");
         // CLI --encoding が opts より優先される（opts なし）
-        assert_eq!(resolve_encoding(&json!({}), EncMode::Cp932).unwrap(), "cp932");
+        assert_eq!(
+            resolve_encoding(&json!({}), EncMode::Cp932).unwrap(),
+            "cp932"
+        );
         // JS の opts.encoding が CLI --encoding より優先される
         assert_eq!(
             resolve_encoding(&json!({"encoding": "utf8"}), EncMode::Cp932).unwrap(),
@@ -1880,7 +1956,10 @@ mod tests {
             None,
             EncMode::Cp932,
         );
-        let i = a.iter().position(|x| x == "--encoding").expect("--encoding");
+        let i = a
+            .iter()
+            .position(|x| x == "--encoding")
+            .expect("--encoding");
         assert_eq!(a[i + 1], "cp932");
         let a = build_argv(
             &json!({"host": "h", "command": "cmd", "encoding": "utf8"}),
@@ -1888,7 +1967,10 @@ mod tests {
             None,
             EncMode::Cp932,
         );
-        let i = a.iter().position(|x| x == "--encoding").expect("--encoding");
+        let i = a
+            .iter()
+            .position(|x| x == "--encoding")
+            .expect("--encoding");
         assert_eq!(a[i + 1], "utf8");
         let a = build_argv(
             &json!({"host": "h", "command": "cmd"}),
@@ -1921,7 +2003,6 @@ mod tests {
         assert!(a.iter().position(|x| x == "-r").unwrap() < ci);
         assert_eq!(a.last().unwrap(), "whoami");
     }
-
 
     #[test]
     fn star_without_timeout_warns_first() {
@@ -2069,7 +2150,11 @@ mod temp_password_tests {
         ];
         assert_eq!(
             normalize_hosts_js(&list),
-            vec!["srv01".to_string(), "Srv02".to_string(), "srv03".to_string()]
+            vec![
+                "srv01".to_string(),
+                "Srv02".to_string(),
+                "srv03".to_string()
+            ]
         );
     }
 
@@ -2083,7 +2168,11 @@ mod temp_password_tests {
         assert_eq!(v["hosts"].as_array().unwrap().len(), 2);
         assert_eq!(v["total"], json!(5), "total is the count before truncation");
         assert_eq!(v["truncated"], json!(true));
-        assert_eq!(v["partial"], json!(false), "limit truncation is not partial");
+        assert_eq!(
+            v["partial"],
+            json!(false),
+            "limit truncation is not partial"
+        );
         assert_eq!(v["enumError"], json!(null));
         // limit 0 は無制限
         let v0 = hosts_result(&e, 0);
@@ -2106,7 +2195,10 @@ mod temp_password_tests {
         let v = hosts_result(&e, 0);
         assert_eq!(v["partial"], json!(true));
         assert_eq!(v["truncated"], json!(false));
-        assert_eq!(v["enumError"]["context"], json!("NetQueryDisplayInformation"));
+        assert_eq!(
+            v["enumError"]["context"],
+            json!("NetQueryDisplayInformation")
+        );
         assert_eq!(v["enumError"]["win32"], json!(1234));
     }
 
@@ -2116,9 +2208,18 @@ mod temp_password_tests {
         assert_eq!(parse_limit(&json!({"limit": 3})).unwrap(), 3);
         assert_eq!(parse_limit(&json!({"limit": 0})).unwrap(), 0);
         assert_eq!(parse_limit(&json!({"limit": null})).unwrap(), 0);
-        assert_eq!(parse_limit(&json!({"limit": -1})).unwrap_err()["name"], json!("TypeError"));
-        assert_eq!(parse_limit(&json!({"limit": 1.5})).unwrap_err()["code"], json!("type"));
-        assert_eq!(parse_limit(&json!({"limit": "2"})).unwrap_err()["code"], json!("type"));
+        assert_eq!(
+            parse_limit(&json!({"limit": -1})).unwrap_err()["name"],
+            json!("TypeError")
+        );
+        assert_eq!(
+            parse_limit(&json!({"limit": 1.5})).unwrap_err()["code"],
+            json!("type")
+        );
+        assert_eq!(
+            parse_limit(&json!({"limit": "2"})).unwrap_err()["code"],
+            json!("type")
+        );
     }
 
     #[test]

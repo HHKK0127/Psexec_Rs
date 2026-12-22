@@ -41,7 +41,11 @@ pub struct RemMsg {
 
 impl RemMsg {
     pub fn new(msg_id: u16, process_id: u32) -> Self {
-        Self { msg_id, process_id, payload: Vec::new() }
+        Self {
+            msg_id,
+            process_id,
+            payload: Vec::new(),
+        }
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -94,15 +98,24 @@ impl RemMsg {
             return None;
         }
 
-        Some(Self { msg_id, process_id, payload: body[8..8 + len].to_vec() })
+        Some(Self {
+            msg_id,
+            process_id,
+            payload: body[8..8 + len].to_vec(),
+        })
     }
 
     pub fn writer(&mut self) -> Writer<'_> {
-        Writer { buf: &mut self.payload }
+        Writer {
+            buf: &mut self.payload,
+        }
     }
 
     pub fn reader(&self) -> Reader<'_> {
-        Reader { buf: &self.payload, pos: 0 }
+        Reader {
+            buf: &self.payload,
+            pos: 0,
+        }
     }
 }
 
@@ -111,9 +124,15 @@ pub struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    pub fn u32(&mut self, v: u32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
-    pub fn u64(&mut self, v: u64) { self.buf.extend_from_slice(&v.to_le_bytes()); }
-    pub fn bool(&mut self, v: bool) { self.buf.push(v as u8); }
+    pub fn u32(&mut self, v: u32) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn u64(&mut self, v: u64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn bool(&mut self, v: bool) {
+        self.buf.push(v as u8);
+    }
     pub fn str(&mut self, s: &str) {
         let b = s.as_bytes();
         self.u32(b.len() as u32);
@@ -129,7 +148,9 @@ pub struct Reader<'a> {
 impl Reader<'_> {
     fn take(&mut self, n: usize) -> Option<&[u8]> {
         let end = self.pos.checked_add(n)?;
-        if end > self.buf.len() { return None; }
+        if end > self.buf.len() {
+            return None;
+        }
         let s = &self.buf[self.pos..end];
         self.pos = end;
         Some(s)

@@ -16,11 +16,15 @@ pub struct Wide {
 
 impl Wide {
     pub fn new(s: &str) -> Self {
-        Self { buf: s.encode_utf16().chain(Some(0)).collect() }
+        Self {
+            buf: s.encode_utf16().chain(Some(0)).collect(),
+        }
     }
 
     pub fn from_os(s: &OsStr) -> Self {
-        Self { buf: s.encode_wide().chain(Some(0)).collect() }
+        Self {
+            buf: s.encode_wide().chain(Some(0)).collect(),
+        }
     }
 
     pub fn from_path(p: &Path) -> Self {
@@ -87,7 +91,8 @@ pub unsafe fn from_wide_ptr(p: *const u16) -> String {
 pub fn module_path() -> Result<PathBuf> {
     let mut buf = vec![0u16; 512];
     loop {
-        let n = unsafe { GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) };
+        let n =
+            unsafe { GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) };
         if n == 0 {
             return Err(PsexecRsError::win32("GetModuleFileNameW"));
         }
@@ -117,8 +122,11 @@ pub fn is_admin() -> bool {
             return false;
         }
         let mut member: windows_sys::core::BOOL = 0;
-        CheckTokenMembership(std::ptr::null_mut(), sid.as_mut_ptr() as *mut c_void, &mut member)
-            != 0
+        CheckTokenMembership(
+            std::ptr::null_mut(),
+            sid.as_mut_ptr() as *mut c_void,
+            &mut member,
+        ) != 0
             && member != 0
     }
 }

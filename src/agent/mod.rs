@@ -48,7 +48,9 @@ fn report(state: u32, accepted: u32, exit_code: u32) {
         dwCheckPoint: 0,
         dwWaitHint: 0,
     };
-    unsafe { SetServiceStatus(h as SERVICE_STATUS_HANDLE, &status); }
+    unsafe {
+        SetServiceStatus(h as SERVICE_STATUS_HANDLE, &status);
+    }
 }
 
 unsafe extern "system" fn handler(
@@ -198,7 +200,8 @@ fn run_body() {
         // 失敗を通知（エラーコード + メッセージ。クライアントはコードをそのまま返す）
         crate::win::debug_line(&format!(
             "psexec_rs: session start failed (code={}): {}",
-            e.code(), e
+            e.code(),
+            e
         ));
         session.fail(e.code(), &e.to_string());
         // クライアントが FAILED を読んで閉じるまで待つ（最大2秒、50ms間隔）
@@ -210,7 +213,10 @@ fn run_body() {
         return;
     }
 
-    CHILD.store(session.child_handle().map(|h| h as isize).unwrap_or(0), Ordering::Relaxed);
+    CHILD.store(
+        session.child_handle().map(|h| h as isize).unwrap_or(0),
+        Ordering::Relaxed,
+    );
 
     // 起動を通知（通常・切り離し共通。クライアントはこれで起動を確認する）。
     // payload にサービスの OEM コードページを載せ、クライアントの出力変換に使う。

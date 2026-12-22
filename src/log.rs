@@ -102,7 +102,11 @@ pub fn init(opts: &LogOptions) {
     let mut file_path = None;
     // 上限は `max_bytes == 0` なら無制限。追記時は open 時点の残り容量
     // （max - 既存サイズ）で固定し、以降はファイルのメタデータを読み直さない。
-    let mut limit = if max_bytes == 0 { None } else { Some(max_bytes) };
+    let mut limit = if max_bytes == 0 {
+        None
+    } else {
+        Some(max_bytes)
+    };
     if let Some(p) = &opts.file {
         let path = resolve_path(p);
         let display = path.to_string_lossy().into_owned();
@@ -169,9 +173,12 @@ pub fn enabled(level: Level) -> bool {
 }
 
 pub fn file_path() -> Option<String> {
-    LOGGER
-        .get()
-        .and_then(|m| m.lock().unwrap_or_else(|e| e.into_inner()).file_path.clone())
+    LOGGER.get().and_then(|m| {
+        m.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .file_path
+            .clone()
+    })
 }
 
 fn emit(line: &str) {
@@ -190,7 +197,11 @@ fn emit(line: &str) {
             return;
         }
         let marker = TRUNCATED_MARKER.as_bytes();
-        let reserve = if limit >= marker.len() { marker.len() } else { 0 };
+        let reserve = if limit >= marker.len() {
+            marker.len()
+        } else {
+            0
+        };
         if g.written.saturating_add(line.len()) > limit.saturating_sub(reserve) {
             // マーカーは上限内に収まるときだけ、1 回だけ書く。
             if !g.marker_written && g.written.saturating_add(marker.len()) <= limit {
@@ -283,14 +294,18 @@ pub fn parse_mcp_args(args: &[String]) -> Result<LogOptions, String> {
                 match name {
                     "--log-level" => {
                         o.level = Some(Level::parse(&v).ok_or_else(|| {
-                            format!("--log-level: unknown value '{}' (error|warn|info|debug|trace)", v)
+                            format!(
+                                "--log-level: unknown value '{}' (error|warn|info|debug|trace)",
+                                v
+                            )
                         })?)
                     }
                     "--log-file" => o.file = Some(v),
                     "--log-max-bytes" => {
-                        o.max_bytes = Some(v.parse().map_err(|_| {
-                            format!("--log-max-bytes: invalid number: {}", v)
-                        })?)
+                        o.max_bytes = Some(
+                            v.parse()
+                                .map_err(|_| format!("--log-max-bytes: invalid number: {}", v))?,
+                        )
                     }
                     _ => unreachable!(),
                 }
@@ -316,8 +331,16 @@ mod tests {
 
     #[test]
     fn parse_mcp_options() {
-        let a: Vec<String> = ["--log-level=debug", "--log-file", "x.log", "--log-append", "--log-max-bytes=1024"]
-            .iter().map(|s| s.to_string()).collect();
+        let a: Vec<String> = [
+            "--log-level=debug",
+            "--log-file",
+            "x.log",
+            "--log-append",
+            "--log-max-bytes=1024",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let o = parse_mcp_args(&a).unwrap();
         assert_eq!(o.level, Some(Level::Debug));
         assert_eq!(o.file.as_deref(), Some("x.log"));

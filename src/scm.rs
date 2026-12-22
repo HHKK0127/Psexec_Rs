@@ -8,10 +8,10 @@ use windows_sys::Win32::System::Services::{
     OpenSCManagerW, OpenServiceW, QueryServiceConfigW, QueryServiceStatusEx, StartServiceW,
     ENUM_SERVICE_STATUS_PROCESSW, QUERY_SERVICE_CONFIGW, SC_ENUM_PROCESS_INFO, SC_HANDLE,
     SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SC_MANAGER_ENUMERATE_SERVICE,
-    SC_STATUS_PROCESS_INFO, SERVICE_CONTROL_STOP,
-    SERVICE_DEMAND_START, SERVICE_ERROR_IGNORE, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS,
-    SERVICE_START, SERVICE_STATE_ALL, SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP,
-    SERVICE_STOPPED, SERVICE_WIN32, SERVICE_WIN32_OWN_PROCESS,
+    SC_STATUS_PROCESS_INFO, SERVICE_CONTROL_STOP, SERVICE_DEMAND_START, SERVICE_ERROR_IGNORE,
+    SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_START, SERVICE_STATE_ALL, SERVICE_STATUS,
+    SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOPPED, SERVICE_WIN32,
+    SERVICE_WIN32_OWN_PROCESS,
 };
 
 use crate::consts::SERVICE_PREFIX;
@@ -36,7 +36,10 @@ impl Scm {
             )
         };
         if bad(h) {
-            return Err(PsexecRsError::win32_exit("OpenSCManagerW", EXIT_SERVICE_START));
+            return Err(PsexecRsError::win32_exit(
+                "OpenSCManagerW",
+                EXIT_SERVICE_START,
+            ));
         }
         Ok(Self(h))
     }
@@ -44,7 +47,9 @@ impl Scm {
 
 impl Drop for Scm {
     fn drop(&mut self) {
-        unsafe { CloseServiceHandle(self.0); }
+        unsafe {
+            CloseServiceHandle(self.0);
+        }
     }
 }
 
@@ -81,8 +86,14 @@ pub fn create(
             std::ptr::null(),
             std::ptr::null_mut(),
             std::ptr::null(),
-            user_w.as_ref().map(|w| w.pcwstr()).unwrap_or(std::ptr::null()),
-            pass_w.as_ref().map(|w| w.pcwstr()).unwrap_or(std::ptr::null()),
+            user_w
+                .as_ref()
+                .map(|w| w.pcwstr())
+                .unwrap_or(std::ptr::null()),
+            pass_w
+                .as_ref()
+                .map(|w| w.pcwstr())
+                .unwrap_or(std::ptr::null()),
         )
     };
     if bad(h) {
@@ -127,14 +138,21 @@ pub fn test_start_fail_code() -> Option<u32> {
 
 pub fn start(service: SC_HANDLE) -> Result<()> {
     if let Some(code) = test_start_fail_code() {
-        return Err(PsexecRsError::win32_code("StartServiceW", code, EXIT_SERVICE_START));
+        return Err(PsexecRsError::win32_code(
+            "StartServiceW",
+            code,
+            EXIT_SERVICE_START,
+        ));
     }
     if unsafe { StartServiceW(service, 0, std::ptr::null()) } != 0 {
         return Ok(());
     }
     match unsafe { GetLastError() } {
         ERROR_SERVICE_ALREADY_RUNNING => Ok(()),
-        _ => Err(PsexecRsError::win32_exit("StartServiceW", EXIT_SERVICE_START)),
+        _ => Err(PsexecRsError::win32_exit(
+            "StartServiceW",
+            EXIT_SERVICE_START,
+        )),
     }
 }
 
@@ -145,7 +163,10 @@ pub fn stop(service: SC_HANDLE, timeout_ms: u32) -> Result<()> {
         // 既に停止済みは成功扱い。それ以外（START_PENDING 中の要求など）は失敗を返す。
         return match unsafe { GetLastError() } {
             ERROR_SERVICE_NOT_ACTIVE => Ok(()),
-            _ => Err(PsexecRsError::win32_exit("ControlService", EXIT_SERVICE_START)),
+            _ => Err(PsexecRsError::win32_exit(
+                "ControlService",
+                EXIT_SERVICE_START,
+            )),
         };
     }
 
@@ -166,25 +187,35 @@ fn query_running(service: SC_HANDLE) -> Result<bool> {
     let mut needed = 0u32;
     let r = unsafe {
         QueryServiceStatusEx(
-            service, SC_STATUS_PROCESS_INFO,
-            buf.as_mut_ptr(), buf.len() as u32, &mut needed,
+            service,
+            SC_STATUS_PROCESS_INFO,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            &mut needed,
         )
     };
     if r == 0 {
-        return Err(PsexecRsError::win32_exit("QueryServiceStatusEx", EXIT_SERVICE_START));
+        return Err(PsexecRsError::win32_exit(
+            "QueryServiceStatusEx",
+            EXIT_SERVICE_START,
+        ));
     }
     let s = unsafe { &*(buf.as_ptr() as *const SERVICE_STATUS_PROCESS) };
     Ok(s.dwCurrentState != SERVICE_STOPPED)
 }
 
 pub fn close(service: SC_HANDLE) {
-    unsafe { CloseServiceHandle(service); }
+    unsafe {
+        CloseServiceHandle(service);
+    }
 }
 
 /// サービスの `lpBinaryPathName`（binPath）。
 fn service_bin_path(service: SC_HANDLE) -> Option<String> {
     let mut needed = 0u32;
-    unsafe { QueryServiceConfigW(service, std::ptr::null_mut(), 0, &mut needed); }
+    unsafe {
+        QueryServiceConfigW(service, std::ptr::null_mut(), 0, &mut needed);
+    }
     if needed == 0 {
         return None;
     }
@@ -192,7 +223,10 @@ fn service_bin_path(service: SC_HANDLE) -> Option<String> {
     let mut buf = vec![0u64; (needed as usize + 7) / 8];
     if unsafe {
         QueryServiceConfigW(
-            service, buf.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW, needed, &mut needed,
+            service,
+            buf.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW,
+            needed,
+            &mut needed,
         )
     } == 0
     {
@@ -217,7 +251,8 @@ fn pid_alive(pid: u32) -> bool {
     let h = unsafe {
         windows_sys::Win32::System::Threading::OpenProcess(
             windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION,
-            0, pid,
+            0,
+            pid,
         )
     };
     if h.is_null() {
@@ -225,7 +260,9 @@ fn pid_alive(pid: u32) -> bool {
     }
     let mut code = 0u32;
     let ok = unsafe { windows_sys::Win32::System::Threading::GetExitCodeProcess(h, &mut code) };
-    unsafe { CloseHandle(h); }
+    unsafe {
+        CloseHandle(h);
+    }
     ok != 0 && code == 259 // STILL_ACTIVE
 }
 
@@ -255,9 +292,16 @@ pub fn list_services_raw(scm: isize) -> Vec<String> {
     loop {
         let r = unsafe {
             EnumServicesStatusExW(
-                scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL,
-                buf.as_mut_ptr(), buf.len() as u32, &mut needed, &mut returned,
-                &mut resume, std::ptr::null(),
+                scm,
+                SC_ENUM_PROCESS_INFO,
+                SERVICE_WIN32,
+                SERVICE_STATE_ALL,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                &mut needed,
+                &mut returned,
+                &mut resume,
+                std::ptr::null(),
             )
         };
         if returned > 0 {
@@ -329,7 +373,9 @@ pub fn sweep_candidates_raw(
                 report.deleted.push(name.clone());
             }
         }
-        unsafe { CloseServiceHandle(h); }
+        unsafe {
+            CloseServiceHandle(h);
+        }
     }
     report
 }

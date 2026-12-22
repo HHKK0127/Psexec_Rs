@@ -3,23 +3,21 @@ use std::mem::size_of;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-    ERROR_BROKEN_PIPE, ERROR_MORE_DATA, ERROR_PIPE_CONNECTED,
+    CloseHandle, GetLastError, ERROR_BROKEN_PIPE, ERROR_MORE_DATA, ERROR_PIPE_CONNECTED, HANDLE,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::{
     AddAccessAllowedAce, CreateWellKnownSid, InitializeAcl, InitializeSecurityDescriptor,
-    SetSecurityDescriptorDacl, ACL, ACL_REVISION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    SetSecurityDescriptorDacl, WinBuiltinAdministratorsSid, WinLocalSystemSid, ACL, ACL_REVISION,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, PIPE_ACCESS_INBOUND,
-    PIPE_ACCESS_OUTBOUND,
+    CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    OPEN_EXISTING, PIPE_ACCESS_DUPLEX, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, NAMED_PIPE_MODE, PeekNamedPipe,
-    PIPE_READMODE_MESSAGE, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
-    WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PeekNamedPipe, WaitNamedPipeW,
+    NAMED_PIPE_MODE, PIPE_READMODE_MESSAGE, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 
@@ -69,40 +67,68 @@ impl PipeSd {
 
         unsafe {
             if CreateWellKnownSid(
-                WinLocalSystemSid, std::ptr::null_mut(),
-                system.as_mut_ptr() as PSID, &mut n,
+                WinLocalSystemSid,
+                std::ptr::null_mut(),
+                system.as_mut_ptr() as PSID,
+                &mut n,
             ) == 0
             {
-                return Err(PsexecRsError::win32_exit("CreateWellKnownSid(SYSTEM)", EXIT_PIPE_COMM));
+                return Err(PsexecRsError::win32_exit(
+                    "CreateWellKnownSid(SYSTEM)",
+                    EXIT_PIPE_COMM,
+                ));
             }
             n = SID_MAX as u32;
             if CreateWellKnownSid(
-                WinBuiltinAdministratorsSid, std::ptr::null_mut(),
-                admins.as_mut_ptr() as PSID, &mut n,
+                WinBuiltinAdministratorsSid,
+                std::ptr::null_mut(),
+                admins.as_mut_ptr() as PSID,
+                &mut n,
             ) == 0
             {
-                return Err(PsexecRsError::win32_exit("CreateWellKnownSid(Admins)", EXIT_PIPE_COMM));
+                return Err(PsexecRsError::win32_exit(
+                    "CreateWellKnownSid(Admins)",
+                    EXIT_PIPE_COMM,
+                ));
             }
             if InitializeSecurityDescriptor(sd, SECURITY_DESCRIPTOR_REVISION) == 0 {
-                return Err(PsexecRsError::win32_exit("InitializeSecurityDescriptor", EXIT_PIPE_COMM));
+                return Err(PsexecRsError::win32_exit(
+                    "InitializeSecurityDescriptor",
+                    EXIT_PIPE_COMM,
+                ));
             }
             if InitializeAcl(acl, acl_len as u32, ACL_REVISION) == 0 {
                 return Err(PsexecRsError::win32_exit("InitializeAcl", EXIT_PIPE_COMM));
             }
             if AddAccessAllowedAce(
-                acl, ACL_REVISION, FILE_ALL_ACCESS, system.as_mut_ptr() as PSID,
+                acl,
+                ACL_REVISION,
+                FILE_ALL_ACCESS,
+                system.as_mut_ptr() as PSID,
             ) == 0
             {
-                return Err(PsexecRsError::win32_exit("AddAccessAllowedAce(SYSTEM)", EXIT_PIPE_COMM));
+                return Err(PsexecRsError::win32_exit(
+                    "AddAccessAllowedAce(SYSTEM)",
+                    EXIT_PIPE_COMM,
+                ));
             }
             if AddAccessAllowedAce(
-                acl, ACL_REVISION, FILE_ALL_ACCESS, admins.as_mut_ptr() as PSID,
+                acl,
+                ACL_REVISION,
+                FILE_ALL_ACCESS,
+                admins.as_mut_ptr() as PSID,
             ) == 0
             {
-                return Err(PsexecRsError::win32_exit("AddAccessAllowedAce(Admins)", EXIT_PIPE_COMM));
+                return Err(PsexecRsError::win32_exit(
+                    "AddAccessAllowedAce(Admins)",
+                    EXIT_PIPE_COMM,
+                ));
             }
             if SetSecurityDescriptorDacl(sd, 1, acl as *const ACL, 0) == 0 {
-                return Err(PsexecRsError::win32_exit("SetSecurityDescriptorDacl", EXIT_PIPE_COMM));
+                return Err(PsexecRsError::win32_exit(
+                    "SetSecurityDescriptorDacl",
+                    EXIT_PIPE_COMM,
+                ));
             }
         }
 
@@ -132,16 +158,29 @@ pub fn create(name: &str, dir: Direction, sd: &mut PipeSd) -> Result<HANDLE> {
         bInheritHandle: 1,
     };
 
-    let buf_size = if dir == Direction::Duplex { CONTROL_BUF } else { BUF as u32 };
+    let buf_size = if dir == Direction::Duplex {
+        CONTROL_BUF
+    } else {
+        BUF as u32
+    };
     let h = unsafe {
         CreateNamedPipeW(
-            w.pcwstr(), access, mode, PIPE_UNLIMITED_INSTANCES,
-            buf_size, buf_size, 0, &mut sa,
+            w.pcwstr(),
+            access,
+            mode,
+            PIPE_UNLIMITED_INSTANCES,
+            buf_size,
+            buf_size,
+            0,
+            &mut sa,
         )
     };
 
     if h == INVALID_HANDLE_VALUE {
-        return Err(PsexecRsError::win32_exit("CreateNamedPipeW", EXIT_PIPE_COMM));
+        return Err(PsexecRsError::win32_exit(
+            "CreateNamedPipeW",
+            EXIT_PIPE_COMM,
+        ));
     }
     Ok(h)
 }
@@ -153,7 +192,10 @@ pub fn connect_server(h: HANDLE) -> Result<()> {
     if unsafe { GetLastError() } == ERROR_PIPE_CONNECTED {
         Ok(())
     } else {
-        Err(PsexecRsError::win32_exit("ConnectNamedPipe", EXIT_PIPE_COMM))
+        Err(PsexecRsError::win32_exit(
+            "ConnectNamedPipe",
+            EXIT_PIPE_COMM,
+        ))
     }
 }
 
@@ -170,8 +212,12 @@ pub fn connect_client(name: &str, dir: Direction, timeout: Duration) -> Result<H
         unsafe {
             if WaitNamedPipeW(w.pcwstr(), 1_000) != 0 {
                 let h = CreateFileW(
-                    w.pcwstr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                    std::ptr::null_mut(), OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                    w.pcwstr(),
+                    access,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null_mut(),
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL,
                     std::ptr::null_mut(),
                 );
                 if h != INVALID_HANDLE_VALUE {
@@ -194,8 +240,12 @@ pub fn peek_available(h: HANDLE) -> Option<u32> {
     let mut avail = 0u32;
     if unsafe {
         PeekNamedPipe(
-            h, std::ptr::null_mut(), 0,
-            std::ptr::null_mut(), &mut avail, std::ptr::null_mut(),
+            h,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &mut avail,
+            std::ptr::null_mut(),
         )
     } != 0
     {
@@ -213,8 +263,11 @@ pub fn read_msg(h: HANDLE) -> Result<RemMsg> {
         let mut n = 0u32;
         let r = unsafe {
             ReadFile(
-                h, chunk.as_mut_ptr(), BUF as u32,
-                &mut n, std::ptr::null_mut(),
+                h,
+                chunk.as_mut_ptr(),
+                BUF as u32,
+                &mut n,
+                std::ptr::null_mut(),
             )
         };
         if buf.len() + n as usize > MAX_PAYLOAD {
@@ -248,7 +301,13 @@ pub fn write_msg(h: HANDLE, msg: &RemMsg) -> Result<()> {
     let data = msg.encode();
     let mut n = 0u32;
     if unsafe {
-        WriteFile(h, data.as_ptr(), data.len() as u32, &mut n, std::ptr::null_mut())
+        WriteFile(
+            h,
+            data.as_ptr(),
+            data.len() as u32,
+            &mut n,
+            std::ptr::null_mut(),
+        )
     } == 0
     {
         return Err(PsexecRsError::win32_exit("WriteFile", EXIT_PIPE_COMM));
@@ -259,7 +318,13 @@ pub fn write_msg(h: HANDLE, msg: &RemMsg) -> Result<()> {
 pub fn read_raw(h: HANDLE, buf: &mut [u8]) -> Result<usize> {
     let mut n = 0u32;
     let r = unsafe {
-        ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut())
+        ReadFile(
+            h,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            &mut n,
+            std::ptr::null_mut(),
+        )
     };
     if r == 0 {
         return match unsafe { GetLastError() } {
@@ -273,7 +338,13 @@ pub fn read_raw(h: HANDLE, buf: &mut [u8]) -> Result<usize> {
 pub fn write_raw(h: HANDLE, buf: &[u8]) -> Result<usize> {
     let mut n = 0u32;
     if unsafe {
-        WriteFile(h, buf.as_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut())
+        WriteFile(
+            h,
+            buf.as_ptr(),
+            buf.len() as u32,
+            &mut n,
+            std::ptr::null_mut(),
+        )
     } == 0
     {
         return Err(PsexecRsError::win32_exit("WriteFile", EXIT_PIPE_COMM));
@@ -282,12 +353,16 @@ pub fn write_raw(h: HANDLE, buf: &[u8]) -> Result<usize> {
 }
 
 pub fn disconnect(h: HANDLE) {
-    unsafe { DisconnectNamedPipe(h); }
+    unsafe {
+        DisconnectNamedPipe(h);
+    }
 }
 
 pub fn close(h: HANDLE) {
     if !h.is_null() && h != INVALID_HANDLE_VALUE {
-        unsafe { CloseHandle(h); }
+        unsafe {
+            CloseHandle(h);
+        }
     }
 }
 
@@ -300,7 +375,12 @@ mod tests {
 
     fn unique_pipe(prefix: &str) -> String {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        format!("\\\\.\\pipe\\psexec_rs_test_{}_{}_{}", prefix, std::process::id(), n)
+        format!(
+            "\\\\.\\pipe\\psexec_rs_test_{}_{}_{}",
+            prefix,
+            std::process::id(),
+            n
+        )
     }
 
     /// テスト用の制御パイプ。PipeSd は SYSTEM/Administrators のみ許可するため、
@@ -310,8 +390,14 @@ mod tests {
         let mode = PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT;
         let h = unsafe {
             CreateNamedPipeW(
-                w.pcwstr(), PIPE_ACCESS_DUPLEX, mode, PIPE_UNLIMITED_INSTANCES,
-                CONTROL_BUF, CONTROL_BUF, 0, std::ptr::null_mut(),
+                w.pcwstr(),
+                PIPE_ACCESS_DUPLEX,
+                mode,
+                PIPE_UNLIMITED_INSTANCES,
+                CONTROL_BUF,
+                CONTROL_BUF,
+                0,
+                std::ptr::null_mut(),
             )
         };
         assert!(h != INVALID_HANDLE_VALUE, "CreateNamedPipeW failed");
@@ -324,7 +410,8 @@ mod tests {
         let server = create_test_pipe(&name);
         let client_name = name.clone();
         let t = std::thread::spawn(move || {
-            let c = connect_client(&client_name, Direction::Duplex, Duration::from_secs(5)).unwrap();
+            let c =
+                connect_client(&client_name, Direction::Duplex, Duration::from_secs(5)).unwrap();
             let mut m = RemMsg::new(77, 0);
             m.writer().str(&"a".repeat(200 * 1024));
             write_msg(c, &m).unwrap();
@@ -345,7 +432,8 @@ mod tests {
         let server = create_test_pipe(&name);
         let client_name = name.clone();
         let t = std::thread::spawn(move || {
-            let c = connect_client(&client_name, Direction::Duplex, Duration::from_secs(5)).unwrap();
+            let c =
+                connect_client(&client_name, Direction::Duplex, Duration::from_secs(5)).unwrap();
             let mut m = RemMsg::new(88, 0);
             m.writer().str(&"b".repeat(MAX_PAYLOAD));
             // 本文 = 4 + MAX_PAYLOAD で上限を超える。バッファには収まる。
@@ -355,8 +443,15 @@ mod tests {
         connect_server(server).unwrap();
         let r = read_msg(server);
         let err = r.expect_err("oversized message must be a fatal error");
-        assert!(err.to_string().contains("exceeds"), "unexpected error: {}", err);
-        assert!(peek_available(server).is_none(), "pipe must be disconnected after oversize");
+        assert!(
+            err.to_string().contains("exceeds"),
+            "unexpected error: {}",
+            err
+        );
+        assert!(
+            peek_available(server).is_none(),
+            "pipe must be disconnected after oversize"
+        );
         t.join().unwrap();
         close(server);
     }

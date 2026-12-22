@@ -183,7 +183,10 @@ mod tests {
         ]);
         let (kept, removed) = filter_pairs(&input);
         assert_eq!(removed, 1);
-        assert_eq!(kept, multi(&["\\??\\C:\\Temp\\foo.tmp", "\\??\\C:\\Temp\\bar.tmp"]));
+        assert_eq!(
+            kept,
+            multi(&["\\??\\C:\\Temp\\foo.tmp", "\\??\\C:\\Temp\\bar.tmp"])
+        );
     }
 
     #[test]

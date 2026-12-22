@@ -19,83 +19,83 @@ pub struct CliArgs {
     // Authentication
     pub user: Option<String>,
     pub password: Option<String>,
-    pub password_file: Option<String>,      // -p@ <path>
-    pub password_file_delete: bool,         // -p@d
-    pub profile: Option<String>,            // --profile <name>（Credential Manager）
+    pub password_file: Option<String>, // -p@ <path>
+    pub password_file_delete: bool,    // -p@d
+    pub profile: Option<String>,       // --profile <name>（Credential Manager）
     pub use_ntlm: bool,
     pub use_kerberos: bool,
 
     // Process execution options
-    pub use_system_account: bool,           // -s
-    pub interactive: bool,                  // -i
-    pub session_id: Option<i32>,            // -i <session>
-    pub run_limited: bool,                  // -l
-    pub no_profile: bool,                   // -noprofile
+    pub use_system_account: bool, // -s
+    pub interactive: bool,        // -i
+    pub session_id: Option<i32>,  // -i <session>
+    pub run_limited: bool,        // -l
+    pub no_profile: bool,         // -noprofile
 
     // File copy options
-    pub copy_files: bool,                   // -c
-    pub force_copy: bool,                   // -f
-    pub version_check_copy: bool,           // -v
-    pub copy_to: Option<String>,            // -csrc <path>
+    pub copy_files: bool,         // -c
+    pub force_copy: bool,         // -f
+    pub version_check_copy: bool, // -v
+    pub copy_to: Option<String>,  // -csrc <path>
 
     // Working environment
-    pub working_dir: Option<String>,        // -w
+    pub working_dir: Option<String>,          // -w
     pub environment: HashMap<String, String>, // -e
 
     // Process control
-    pub dont_wait: bool,                    // -d
-    pub timeout_seconds: Option<u32>,       // -n <seconds>
-    pub terminate_after: Option<u32>,       // -t <seconds>
-    pub kill_if_hung: bool,                 // -h
+    pub dont_wait: bool,              // -d
+    pub timeout_seconds: Option<u32>, // -n <seconds>
+    pub terminate_after: Option<u32>, // -t <seconds>
+    pub kill_if_hung: bool,           // -h
 
     // Process priority
-    pub priority: ProcessPriority,           // -low, -belownormal, etc.
+    pub priority: ProcessPriority, // -low, -belownormal, etc.
 
     // Processor affinity
-    pub processors: Option<Vec<u16>>,       // -a <processors>
+    pub processors: Option<Vec<u16>>, // -a <processors>
 
     // Console/display options
-    pub console: bool,                      // -x
-    pub elevate: bool,                      // -elevated
+    pub console: bool, // -x
+    pub elevate: bool, // -elevated
 
     // Output encoding (client-side)
-    pub encoding: EncMode,                  // --encoding auto|utf8|cp932|raw
+    pub encoding: EncMode, // --encoding auto|utf8|cp932|raw
     pub hyperlink: crate::terminal::HyperlinkMode, // --hyperlink auto|always|never
     pub console_encoding: crate::terminal::ConsoleEncMode, // --console-encoding auto|utf8|cp932|raw
-    pub log: crate::log::LogOptions,        // --log-level / --log-file 等
-    pub dry_run: bool,                      // --dry-run
-    pub parallel: u32,                      // --parallel N
+    pub log: crate::log::LogOptions, // --log-level / --log-file 等
+    pub dry_run: bool,     // --dry-run
+    pub parallel: u32,     // --parallel N
 
     // EULA acceptance
-    pub accept_eula: bool,                  // -accepteula
+    pub accept_eula: bool, // -accepteula
 
     // Remote Psexec_rs options
-    pub remote_paexec_path: Option<String>, // -rpath
-    pub service_name: Option<String>,       // -sname
+    pub remote_paexec_path: Option<String>,   // -rpath
+    pub service_name: Option<String>,         // -sname
     pub service_display_name: Option<String>, // -sdname
 
     // Input/output redirection
-    pub redirect_stdin: Option<String>,     // -stdin
-    pub redirect_stdout: Option<String>,    // -stdout
-    pub redirect_stderr: Option<String>,    // -stderr
+    pub redirect_stdin: Option<String>,  // -stdin
+    pub redirect_stdout: Option<String>, // -stdout
+    pub redirect_stderr: Option<String>, // -stderr
 
     // Background mode
-    pub background: bool,                   // -background
+    pub background: bool, // -background
 
     // Help
-    pub show_help: bool,                    // -?, /?, -h, --help
-    pub show_usage: bool,                   // Legacy compatibility
+    pub show_help: bool,  // -?, /?, -h, --help
+    pub show_usage: bool, // Legacy compatibility
 }
 
 /// Process priority levels
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessPriority {
-    Realtime,       // -realtime
-    High,           // -high
-    AboveNormal,    // -abovenormal
-    Normal,         // default
-    BelowNormal,    // -belownormal
-    Idle,           // -low, -idle
+    Realtime,    // -realtime
+    High,        // -high
+    AboveNormal, // -abovenormal
+    Normal,      // default
+    BelowNormal, // -belownormal
+    Idle,        // -low, -idle
 }
 
 impl Default for ProcessPriority {
@@ -228,10 +228,7 @@ fn prescan_tail_host(args: &[String]) -> PreScan {
     }
 
     if let Some(idx) = host_idx {
-        let hosts: Vec<String> = args[idx][2..]
-            .split(',')
-            .map(|s| s.to_string())
-            .collect();
+        let hosts: Vec<String> = args[idx][2..].split(',').map(|s| s.to_string()).collect();
         let mut out = Vec::with_capacity(args.len() - 1);
         let mut prot = Vec::with_capacity(args.len() - 1);
         for (j, a) in args.iter().enumerate() {
@@ -296,9 +293,7 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
             // handling later `\\` tokens (second and subsequent hosts) and
             // `\\*`. A token that is an option value is never a host.
             arg if arg.starts_with("\\\\") && !protected.get(i).copied().unwrap_or(false) => {
-                let computers: Vec<String> = arg[2..].split(',')
-                    .map(|s| s.to_string())
-                    .collect();
+                let computers: Vec<String> = arg[2..].split(',').map(|s| s.to_string()).collect();
                 if computers.len() == 1 && computers[0] == "*" {
                     if !cli.computer_list.is_empty() {
                         teprintln!("[!] \\\\* が優先されます（他のホスト指定は無視）");
@@ -333,17 +328,24 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
             }
 
             "--log-level" | "-log-level" => {
-                if i + 1 >= args.len() { return Err(format!("{} requires a value", arg)); }
+                if i + 1 >= args.len() {
+                    return Err(format!("{} requires a value", arg));
+                }
                 i += 1;
                 cli.log.level = Some(crate::log::Level::parse(&args[i]).ok_or_else(|| {
-                    format!("--log-level: unknown value '{}' (error|warn|info|debug|trace)", args[i])
+                    format!(
+                        "--log-level: unknown value '{}' (error|warn|info|debug|trace)",
+                        args[i]
+                    )
                 })?);
             }
             "--debug" | "-debug" => {
                 cli.log.level = Some(crate::log::Level::Debug);
             }
             "--log-file" | "-log-file" => {
-                if i + 1 >= args.len() { return Err(format!("{} requires a value", arg)); }
+                if i + 1 >= args.len() {
+                    return Err(format!("{} requires a value", arg));
+                }
                 i += 1;
                 cli.log.file = Some(args[i].clone());
             }
@@ -351,16 +353,23 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                 cli.log.append = true;
             }
             "--log-max-bytes" | "-log-max-bytes" => {
-                if i + 1 >= args.len() { return Err(format!("{} requires a value", arg)); }
+                if i + 1 >= args.len() {
+                    return Err(format!("{} requires a value", arg));
+                }
                 i += 1;
-                cli.log.max_bytes = Some(args[i].parse::<usize>().map_err(|_| {
-                    format!("--log-max-bytes: invalid number: {}", args[i])
-                })?);
+                cli.log.max_bytes = Some(
+                    args[i]
+                        .parse::<usize>()
+                        .map_err(|_| format!("--log-max-bytes: invalid number: {}", args[i]))?,
+                );
             }
             arg if arg.starts_with("--log-level=") && cli.app.is_empty() => {
                 let v = &arg["--log-level=".len()..];
                 cli.log.level = Some(crate::log::Level::parse(v).ok_or_else(|| {
-                    format!("--log-level: unknown value '{}' (error|warn|info|debug|trace)", v)
+                    format!(
+                        "--log-level: unknown value '{}' (error|warn|info|debug|trace)",
+                        v
+                    )
                 })?);
             }
             arg if arg.starts_with("--log-file=") && cli.app.is_empty() => {
@@ -368,9 +377,10 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
             }
             arg if arg.starts_with("--log-max-bytes=") && cli.app.is_empty() => {
                 let v = &arg["--log-max-bytes=".len()..];
-                cli.log.max_bytes = Some(v.parse::<usize>().map_err(|_| {
-                    format!("--log-max-bytes: invalid number: {}", v)
-                })?);
+                cli.log.max_bytes = Some(
+                    v.parse::<usize>()
+                        .map_err(|_| format!("--log-max-bytes: invalid number: {}", v))?,
+                );
             }
 
             "--parallel" | "-parallel" => {
@@ -380,12 +390,7 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                 i += 1;
                 match args[i].parse::<u32>() {
                     Ok(n) if n >= 1 => cli.parallel = n,
-                    _ => {
-                        return Err(format!(
-                            "--parallel: invalid value '{}' (1..=16)",
-                            args[i]
-                        ))
-                    }
+                    _ => return Err(format!("--parallel: invalid value '{}' (1..=16)", args[i])),
                 }
             }
 
@@ -552,7 +557,10 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                     let value = env_str[eq_pos + 1..].to_string();
                     cli.environment.insert(key, value);
                 } else {
-                    return Err(format!("Environment variable must be VAR=VALUE: {}", env_str));
+                    return Err(format!(
+                        "Environment variable must be VAR=VALUE: {}",
+                        env_str
+                    ));
                 }
             }
 
@@ -641,7 +649,8 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                 }
                 i += 1;
                 let name = &args[i];
-                if name.is_empty() || name.len() > 256 || name.contains('\\') || name.contains('/') {
+                if name.is_empty() || name.len() > 256 || name.contains('\\') || name.contains('/')
+                {
                     return Err(format!(
                         "-r: 無効なサービス名 '{}'（空・256 文字超・\\ または / を含む）",
                         name
@@ -692,7 +701,8 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
 
             // Application and arguments
             _ => {
-                if arg.starts_with('@') && cli.app.is_empty()
+                if arg.starts_with('@')
+                    && cli.app.is_empty()
                     && (cli.computer_list.is_empty() || cli.star_hosts)
                 {
                     if cli.star_hosts {
@@ -789,12 +799,20 @@ fn parse_processors(spec: &str) -> Result<Vec<u16>, String> {
         }
         let (lo, hi) = match part.split_once('-') {
             Some((a, b)) => {
-                let a: u16 = a.trim().parse().map_err(|_| format!("Invalid processor: {}", part))?;
-                let b: u16 = b.trim().parse().map_err(|_| format!("Invalid processor: {}", part))?;
+                let a: u16 = a
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("Invalid processor: {}", part))?;
+                let b: u16 = b
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("Invalid processor: {}", part))?;
                 (a.min(b), a.max(b))
             }
             None => {
-                let v: u16 = part.parse().map_err(|_| format!("Invalid processor: {}", part))?;
+                let v: u16 = part
+                    .parse()
+                    .map_err(|_| format!("Invalid processor: {}", part))?;
                 (v, v)
             }
         };
@@ -813,7 +831,9 @@ fn parse_processors(spec: &str) -> Result<Vec<u16>, String> {
 
 /// このマシンの論理 CPU 数（`-a` の事前警告用）。
 fn local_cpu_count() -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
 }
 
 fn warn_unimplemented(w: &mut Vec<String>, flag: &str) {
@@ -857,7 +877,10 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
     // --parallel は 16 でクランプする。
     let mut parallel = cli.parallel;
     if parallel > 16 {
-        w.push(format!("--parallel: {} は上限の 16 にクランプします", parallel));
+        w.push(format!(
+            "--parallel: {} は上限の 16 にクランプします",
+            parallel
+        ));
         parallel = 16;
     }
     if cli.console && !cli.interactive {
@@ -895,7 +918,11 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
         (false, _) => 0,
     };
 
-    let copy_files = if cli.copy_files { vec![cli.app.clone()] } else { Vec::new() };
+    let copy_files = if cli.copy_files {
+        vec![cli.app.clone()]
+    } else {
+        Vec::new()
+    };
 
     let settings = Settings {
         app: cli.app.clone(),
@@ -960,8 +987,7 @@ fn read_computer_list(path: &str) -> Result<Vec<String>, String> {
 /// Quote one argument for a Windows command line (CommandLineToArgvW / MSVC
 /// CRT rules). Arguments without spaces, tabs, or quotes are returned as-is.
 pub fn quote_windows_arg(arg: &str) -> String {
-    let needs_quotes = arg.is_empty()
-        || arg.chars().any(|c| c == ' ' || c == '\t' || c == '"');
+    let needs_quotes = arg.is_empty() || arg.chars().any(|c| c == ' ' || c == '\t' || c == '"');
     if !needs_quotes {
         return arg.to_string();
     }
@@ -1122,7 +1148,11 @@ fn format_help_option(opt: &HelpOption) -> Vec<String> {
     let mut out = Vec::new();
     let mut lines = opt.description.lines();
     let first = lines.next().unwrap_or("");
-    let suffix = if opt.unimplemented.is_some() { " (未実装)" } else { "" };
+    let suffix = if opt.unimplemented.is_some() {
+        " (未実装)"
+    } else {
+        ""
+    };
     out.push(format!("  {:<25}{}{}", opt.usage, first, suffix));
     for line in lines {
         out.push(format!("  {:<25}{}", "", line));
@@ -1147,7 +1177,9 @@ fn format_help_options() -> Vec<String> {
 pub fn print_help() {
     tprintln!("Psexec_rs - Execute processes remotely");
     tprintln!();
-    tprintln!("Usage: psexec_rs [\\\\computer[,computer[,...]] | @file] [options] program [arguments]");
+    tprintln!(
+        "Usage: psexec_rs [\\\\computer[,computer[,...]] | @file] [options] program [arguments]"
+    );
     tprintln!();
     for line in format_help_options() {
         tprintln!("{}", line);
@@ -1173,10 +1205,7 @@ mod tests {
 
     #[test]
     fn test_parse_basic() {
-        let args = vec![
-            "\\\\server".to_string(),
-            "cmd".to_string(),
-        ];
+        let args = vec!["\\\\server".to_string(), "cmd".to_string()];
 
         let cli = parse_command_line_args(&args).unwrap();
         assert_eq!(cli.computer_list, vec!["server"]);
@@ -1275,10 +1304,7 @@ mod tests {
 
     #[test]
     fn test_parse_multiple_computers() {
-        let args = vec![
-            "\\\\server1,server2,server3".to_string(),
-            "cmd".to_string(),
-        ];
+        let args = vec!["\\\\server1,server2,server3".to_string(), "cmd".to_string()];
 
         let cli = parse_command_line_args(&args).unwrap();
         assert_eq!(cli.computer_list, vec!["server1", "server2", "server3"]);
@@ -1324,7 +1350,11 @@ mod tests {
 
     #[test]
     fn test_parse_env_dash_e_is_noprofile() {
-        let args = vec!["\\\\server".to_string(), "-e".to_string(), "cmd".to_string()];
+        let args = vec![
+            "\\\\server".to_string(),
+            "-e".to_string(),
+            "cmd".to_string(),
+        ];
         let cli = parse_command_line_args(&args).unwrap();
         assert!(cli.no_profile);
         assert!(cli.environment.is_empty());
@@ -1457,7 +1487,10 @@ mod tests {
                 bad.to_string(),
                 "cmd".to_string(),
             ];
-            assert!(parse_command_line_args(&args).is_err(), "should reject {bad:?}");
+            assert!(
+                parse_command_line_args(&args).is_err(),
+                "should reject {bad:?}"
+            );
         }
         let long = "x".repeat(257);
         let args = vec![
@@ -1695,14 +1728,20 @@ mod tests {
     #[test]
     fn test_quote_windows_arg_plain_unchanged() {
         assert_eq!(quote_windows_arg("plain"), "plain");
-        assert_eq!(quote_windows_arg("C:\\Windows\\System32"), "C:\\Windows\\System32");
+        assert_eq!(
+            quote_windows_arg("C:\\Windows\\System32"),
+            "C:\\Windows\\System32"
+        );
         assert_eq!(quote_windows_arg("-NoProfile"), "-NoProfile");
     }
 
     #[test]
     fn test_quote_windows_arg_spaces_and_empty() {
         assert_eq!(quote_windows_arg(""), "\"\"");
-        assert_eq!(quote_windows_arg("C:\\Program Files"), "\"C:\\Program Files\"");
+        assert_eq!(
+            quote_windows_arg("C:\\Program Files"),
+            "\"C:\\Program Files\""
+        );
         assert_eq!(quote_windows_arg("a\tb"), "\"a\tb\"");
         assert_eq!(quote_windows_arg("C:\\a b\\c"), "\"C:\\a b\\c\"");
     }
@@ -1714,7 +1753,10 @@ mod tests {
         // Backslashes before an embedded quote are doubled, plus one for the quote.
         assert_eq!(quote_windows_arg("a\\\"b"), "\"a\\\\\\\"b\"");
         // Trailing backslash before the closing quote is doubled.
-        assert_eq!(quote_windows_arg("C:\\dir with space\\"), "\"C:\\dir with space\\\\\"");
+        assert_eq!(
+            quote_windows_arg("C:\\dir with space\\"),
+            "\"C:\\dir with space\\\\\""
+        );
     }
 
     #[test]
@@ -1740,12 +1782,7 @@ mod tests {
             vec!["/c", "dir", "C:\\Program Files"]
         );
 
-        let args = args_of(&[
-            "\\\\h",
-            "powershell",
-            "-File",
-            "C:\\Program Files\\x.ps1",
-        ]);
+        let args = args_of(&["\\\\h", "powershell", "-File", "C:\\Program Files\\x.ps1"]);
         let cli = parse_command_line_args(&args).unwrap();
         let opts = to_run_options(cli);
         assert_eq!(opts.settings.args, "-File \"C:\\Program Files\\x.ps1\"");
@@ -1796,18 +1833,35 @@ mod tests {
     #[test]
     fn help_options_match_parser_and_implementation_status() {
         let help = format_help_options().join("\n");
-        assert!(help.contains("-e / -noprofile"), "missing -e/-noprofile help line");
+        assert!(
+            help.contains("-e / -noprofile"),
+            "missing -e/-noprofile help line"
+        );
         assert!(help.contains("-env VAR=VALUE"), "missing -env help line");
-        assert!(!help.contains("-e VAR=VALUE"), "old wrong -e env help line remains");
-        assert!(!help.contains("-realtime / -r"), "wrong -realtime/-r alias remains");
+        assert!(
+            !help.contains("-e VAR=VALUE"),
+            "old wrong -e env help line remains"
+        );
+        assert!(
+            !help.contains("-realtime / -r"),
+            "wrong -realtime/-r alias remains"
+        );
         assert!(help.contains("-n seconds               Timeout for connection (default: 30)"));
 
         for opt in HELP_OPTIONS {
-            assert!(help.contains(opt.usage), "help output missing usage {:?}", opt.usage);
+            assert!(
+                help.contains(opt.usage),
+                "help output missing usage {:?}",
+                opt.usage
+            );
             let lines = format_help_option(opt);
             let args = args_of(opt.probe);
-            let cli = parse_command_line_args(&args)
-                .unwrap_or_else(|e| panic!("help option {:?} probe {:?} rejected: {e}", opt.usage, opt.probe));
+            let cli = parse_command_line_args(&args).unwrap_or_else(|e| {
+                panic!(
+                    "help option {:?} probe {:?} rejected: {e}",
+                    opt.usage, opt.probe
+                )
+            });
             let ro = to_run_options(cli);
             if let Some(flag) = opt.unimplemented {
                 assert!(
@@ -1833,10 +1887,10 @@ mod tests {
                 assert!(
                     !ro.warnings.iter().any(|w| w.contains("未実装")),
                     "implemented option {:?} emitted 未実装 warning: {:?}",
-                    opt.usage, ro.warnings
+                    opt.usage,
+                    ro.warnings
                 );
             }
         }
     }
-
 }

@@ -104,7 +104,8 @@ impl Deadline {
     /// 2 本の予算を設定する（スクリプトの実行開始時に呼ぶ）。
     pub fn configure(&self, js_ms: u64, total_ms: u64) {
         self.js_limit_ms.store(js_ms.max(1), Ordering::Relaxed);
-        self.total_limit_ms.store(total_ms.max(1), Ordering::Relaxed);
+        self.total_limit_ms
+            .store(total_ms.max(1), Ordering::Relaxed);
     }
 
     /// `total_start` からの経過 ms。
@@ -399,7 +400,10 @@ fn syntax_snippet(line: &str, col: Option<u32>) -> (String, Option<String>) {
         (w, idx)
     };
     let caret = col.map(|_| {
-        let prefix: String = source.chars().take(caret_idx.min(source.chars().count())).collect();
+        let prefix: String = source
+            .chars()
+            .take(caret_idx.min(source.chars().count()))
+            .collect();
         let spaces = unicode_width::UnicodeWidthStr::width(prefix.as_str());
         format!("{}^", " ".repeat(spaces))
     });
@@ -1082,7 +1086,10 @@ fn classify<'js>(
         Err(_) => "{}".to_string(),
     };
     let meta: Value = serde_json::from_str(&meta_raw).unwrap_or_else(|_| serde_json::json!({}));
-    let is_error = meta.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
+    let is_error = meta
+        .get("isError")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let name = meta
         .get("name")
         .and_then(|v| v.as_str())
@@ -1136,7 +1143,14 @@ fn classify<'js>(
     } else {
         "error"
     };
-    let mut err = JsError::new(code, if message.is_empty() { "error".into() } else { message });
+    let mut err = JsError::new(
+        code,
+        if message.is_empty() {
+            "error".into()
+        } else {
+            message
+        },
+    );
     err.name = name;
     err.stack = stack;
     attach_position(&mut err, pos);
@@ -1350,7 +1364,10 @@ mod tests {
         assert!(st.contains("script:"), "stack was {st}");
         assert!(st.matches("  at ").count() <= 10, "too many frames: {st}");
         // ホストパスを出さない。
-        assert!(!st.contains("C:\\") && !st.contains("/build"), "stack was {st}");
+        assert!(
+            !st.contains("C:\\") && !st.contains("/build"),
+            "stack was {st}"
+        );
     }
 
     #[test]
@@ -1424,13 +1441,16 @@ mod tests {
     fn opts_over_1mb_is_too_large() {
         let e = run_js("psexec.run({host:'h', args:'x'.repeat(1048576)})").unwrap_err();
         assert_eq!(e.code, "too_large");
-        assert!(e.message.contains("too large"), "message was: {}", e.message);
+        assert!(
+            e.message.contains("too large"),
+            "message was: {}",
+            e.message
+        );
 
         // JS 側で catch した場合も code が too_large として読める。
-        let o = run_js(
-            "try { psexec.run({host:'h', args:'x'.repeat(1048576)}) } catch (e) { e.code }",
-        )
-        .expect("run");
+        let o =
+            run_js("try { psexec.run({host:'h', args:'x'.repeat(1048576)}) } catch (e) { e.code }")
+                .expect("run");
         assert_eq!(o.value, serde_json::json!("too_large"));
 
         // 上限未満は通る。
@@ -1477,13 +1497,18 @@ mod tests {
     #[test]
     fn long_line_caret_stays_under_column() {
         // 400 文字の行の 250 列目（1 始まり）を指すとき、窓を左へずらしてキャレットを合わせる。
-        let line: String = (1..=400).map(|i| if i == 250 { ';' } else { 'a' }).collect();
+        let line: String = (1..=400)
+            .map(|i| if i == 250 { ';' } else { 'a' })
+            .collect();
         let (src, caret) = syntax_snippet(&line, Some(250));
         assert!(src.starts_with('…'), "source must start with ellipsis");
         assert!(src.ends_with('…'), "source must end with ellipsis");
         let caret_pos = caret.expect("caret").find('^').expect("caret pos");
         let chars: Vec<char> = src.chars().collect();
-        assert_eq!(chars[caret_pos], ';', "caret must be under ';' (caret_pos={caret_pos}, src={src})");
+        assert_eq!(
+            chars[caret_pos], ';',
+            "caret must be under ';' (caret_pos={caret_pos}, src={src})"
+        );
         // 窓内に収まっている。
         assert!(caret_pos < chars.len());
         // 左端より手前には出ない（左に … の 1 文字があるので 0 にはならない）。
@@ -1491,17 +1516,31 @@ mod tests {
         // 末尾は窓内（column + 100 以内）に収まり、右側にも … が付く。
         assert!(caret_pos < 200, "caret_pos={caret_pos}");
         // 300 文字の行（右端まで窓が届く）では右の … が付かない。
-        let short: String = (1..=300).map(|i| if i == 250 { ';' } else { 'a' }).collect();
+        let short: String = (1..=300)
+            .map(|i| if i == 250 { ';' } else { 'a' })
+            .collect();
         let (s2, _) = syntax_snippet(&short, Some(250));
-        assert!(s2.starts_with('…') && !s2.ends_with('…'), "s2 ends with: {:?}", s2.chars().last());
+        assert!(
+            s2.starts_with('…') && !s2.ends_with('…'),
+            "s2 ends with: {:?}",
+            s2.chars().last()
+        );
     }
 
     #[test]
     fn long_line_error_real_run_matches() {
         // 実際の構文エラーでも、キャレットが指す文字が元の行の column 位置と一致する。
-        let mut line: Vec<char> = (1..=300).map(|i| if i == 250 { ';' } else { 'a' }).collect();
-        line[240] = 'l'; line[241] = 'e'; line[242] = 't'; line[243] = ' ';
-        line[244] = 'c'; line[245] = ' '; line[246] = '='; line[247] = ' ';
+        let mut line: Vec<char> = (1..=300)
+            .map(|i| if i == 250 { ';' } else { 'a' })
+            .collect();
+        line[240] = 'l';
+        line[241] = 'e';
+        line[242] = 't';
+        line[243] = ' ';
+        line[244] = 'c';
+        line[245] = ' ';
+        line[246] = '=';
+        line[247] = ' ';
         let line: String = line.into_iter().collect();
         let e = run_js(&line).unwrap_err();
         assert_eq!(e.code, "syntax");
@@ -1519,8 +1558,17 @@ mod tests {
     fn truncation_is_marked_with_ellipsis() {
         let e = run_js("const n='n'.repeat(300); const m='m'.repeat(5000); const x = new Error(m); x.name = n; throw x").unwrap_err();
         let name = e.name.as_deref().unwrap();
-        assert!(name.len() <= 256 && name.ends_with('…'), "name len {} tail {:?}", name.len(), name.chars().last());
-        assert!(e.message.len() <= 4096 && e.message.ends_with('…'), "message len {}", e.message.len());
+        assert!(
+            name.len() <= 256 && name.ends_with('…'),
+            "name len {} tail {:?}",
+            name.len(),
+            name.chars().last()
+        );
+        assert!(
+            e.message.len() <= 4096 && e.message.ends_with('…'),
+            "message len {}",
+            e.message.len()
+        );
         // ちょうど上限なら印は付かない。
         let exact = format!("x{}", "y".repeat(4095)); // 4096 バイト
         assert_eq!(cap_text(&exact, 4096), exact);
@@ -1563,7 +1611,11 @@ mod tests {
     fn long_name_and_message_are_capped() {
         let e = run_js("const n='n'.repeat(300); const m='m'.repeat(5000); const x = new Error(m); x.name = n; throw x").unwrap_err();
         assert_eq!(e.code, "error");
-        assert!(e.name.as_deref().unwrap().len() <= 256, "name len {}", e.name.as_deref().unwrap().len());
+        assert!(
+            e.name.as_deref().unwrap().len() <= 256,
+            "name len {}",
+            e.name.as_deref().unwrap().len()
+        );
         assert!(e.message.len() <= 4096, "message len {}", e.message.len());
     }
 
@@ -1576,9 +1628,14 @@ mod tests {
 
     #[test]
     fn deep_recursion_stack_is_capped_to_10_frames() {
-        let e = run_js("function f(n){ if (n === 0) throw new Error('bottom'); f(n-1) } f(500)").unwrap_err();
+        let e = run_js("function f(n){ if (n === 0) throw new Error('bottom'); f(n-1) } f(500)")
+            .unwrap_err();
         let st = e.stack.expect("stack");
-        assert!(st.matches("  at ").count() <= 10, "frames: {}", st.matches("  at ").count());
+        assert!(
+            st.matches("  at ").count() <= 10,
+            "frames: {}",
+            st.matches("  at ").count()
+        );
         assert!(st.len() <= 8 * 1024, "stack bytes {}", st.len());
     }
 
@@ -1691,7 +1748,9 @@ mod tests {
         );
         assert!(trunc);
         let s = v.as_str().expect("string");
-        let payload = s.strip_prefix("{\"stderrBase64\":\"").expect("stderr prefix");
+        let payload = s
+            .strip_prefix("{\"stderrBase64\":\"")
+            .expect("stderr prefix");
         assert_eq!(payload.len() % 4, 0);
 
         // return が base64 文字列そのものなら、引用符を含めず 4 の倍数文字を返す（復号可能）。
@@ -1700,7 +1759,9 @@ mod tests {
         let s = v.as_str().expect("string");
         assert_eq!(s.len(), 64);
         assert_eq!(s.len() % 4, 0);
-        assert!(s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'='));
+        assert!(s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'='));
 
         // raw 以外は従来どおり（4 の倍数に丸めない）。
         let (v, trunc) = cap_value(serde_json::json!("X".repeat(100)), 63, false);
@@ -1785,7 +1846,11 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(80));
         assert!(dl.expired(), "js budget (30ms) must expire");
         let rem = dl.remaining_ms().expect("total is limited");
-        assert!(rem > 9_000, "total budget must keep counting down slowly: {}", rem);
+        assert!(
+            rem > 9_000,
+            "total budget must keep counting down slowly: {}",
+            rem
+        );
         dl.pause_js();
         assert!(!dl.expired(), "js budget is off during host calls");
         dl.clear();

@@ -58,7 +58,12 @@ fn file_version(path: &str) -> Option<(u32, u32)> {
     let mut len = 0u32;
     let sub = Wide::new("\\");
     if unsafe {
-        VerQueryValueW(buf.as_ptr() as *const c_void, sub.pcwstr(), &mut ptr, &mut len)
+        VerQueryValueW(
+            buf.as_ptr() as *const c_void,
+            sub.pcwstr(),
+            &mut ptr,
+            &mut len,
+        )
     } == 0
         || ptr.is_null()
         || len < size_of::<VS_FIXEDFILEINFO>() as u32
@@ -157,8 +162,14 @@ fn connect_one(
     let rc = unsafe {
         WNetAddConnection2W(
             &mut nr,
-            pass_w.as_ref().map(|w| w.pcwstr()).unwrap_or(std::ptr::null()),
-            user_w.as_ref().map(|w| w.pcwstr()).unwrap_or(std::ptr::null()),
+            pass_w
+                .as_ref()
+                .map(|w| w.pcwstr())
+                .unwrap_or(std::ptr::null()),
+            user_w
+                .as_ref()
+                .map(|w| w.pcwstr())
+                .unwrap_or(std::ptr::null()),
             0,
         )
     };
@@ -201,14 +212,17 @@ pub fn probe_smb(host: &str, timeout_secs: u32) -> Result<()> {
     use std::ffi::CString;
     use windows_sys::Win32::Networking::WinSock::{
         closesocket, connect, freeaddrinfo, getaddrinfo, getsockopt, ioctlsocket, select, socket,
-        ADDRINFOA, FD_SET, FIONBIO, INVALID_SOCKET, SO_ERROR, SOL_SOCKET, TIMEVAL, WSAEWOULDBLOCK,
-        WSAGetLastError, WSAStartup, WSADATA,
+        WSAGetLastError, WSAStartup, ADDRINFOA, FD_SET, FIONBIO, INVALID_SOCKET, SOL_SOCKET,
+        SO_ERROR, TIMEVAL, WSADATA, WSAEWOULDBLOCK,
     };
 
     unsafe {
         let mut data: WSADATA = std::mem::zeroed();
         if WSAStartup(0x0202, &mut data) != 0 {
-            return Err(PsexecRsError::win32_exit("WSAStartup", EXIT_CONNECT_TIMEOUT));
+            return Err(PsexecRsError::win32_exit(
+                "WSAStartup",
+                EXIT_CONNECT_TIMEOUT,
+            ));
         }
 
         let node = CString::new(host).map_err(|_| PsexecRsError::Args("invalid host".into()))?;
@@ -231,7 +245,8 @@ pub fn probe_smb(host: &str, timeout_secs: u32) -> Result<()> {
             return Err(PsexecRsError::ConnectTimeout(host.to_string()));
         }
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs as u64);
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs as u64);
         let mut cur = res;
         let mut ok = false;
         while !cur.is_null() {
@@ -248,15 +263,27 @@ pub fn probe_smb(host: &str, timeout_secs: u32) -> Result<()> {
                             tv_sec: rem.as_secs() as i32,
                             tv_usec: rem.subsec_micros() as i32,
                         };
-                        let mut wset = FD_SET { fd_count: 1, fd_array: [0; 64] };
+                        let mut wset = FD_SET {
+                            fd_count: 1,
+                            fd_array: [0; 64],
+                        };
                         wset.fd_array[0] = s;
-                        let n = select(0, std::ptr::null_mut(), &mut wset, std::ptr::null_mut(), &tv);
+                        let n = select(
+                            0,
+                            std::ptr::null_mut(),
+                            &mut wset,
+                            std::ptr::null_mut(),
+                            &tv,
+                        );
                         if n > 0 {
                             let mut err: i32 = 0;
                             let mut len = size_of::<i32>() as i32;
                             getsockopt(
-                                s, SOL_SOCKET, SO_ERROR,
-                                &mut err as *mut i32 as *mut u8, &mut len,
+                                s,
+                                SOL_SOCKET,
+                                SO_ERROR,
+                                &mut err as *mut i32 as *mut u8,
+                                &mut len,
                             );
                             connected = err == 0;
                         }
@@ -282,7 +309,10 @@ pub fn probe_smb(host: &str, timeout_secs: u32) -> Result<()> {
 
 /// SCM 用に IPC$、コピー用に ADMIN$ へ接続する。
 pub fn open(host: &str, user: Option<&str>, pass: Option<&str>) -> Result<Session> {
-    let mut s = Session { host: host.to_string(), connected: Vec::new() };
+    let mut s = Session {
+        host: host.to_string(),
+        connected: Vec::new(),
+    };
     let (ipc, added_ipc) = connect_one(host, "IPC$", user, pass, RESOURCETYPE_ANY)?;
     if added_ipc {
         s.connected.push(ipc);
@@ -379,122 +409,130 @@ impl Session {
         self.admin_dir_raw().map_err(PsexecRsError::CopyApp)
     }
 
-/// ローカルファイルを ADMIN$ 直下へコピーし、サイズと SHA-256 を検証する。
-/// `as_app` が真（`-c` のアプリ転送）なら失敗を `-8`、偽（自分自身）なら `-4` にする。
-fn copy_file(
-    &self,
-    local: &Path,
-    file_name: &str,
-    as_app: bool,
-    expect_hash: Option<[u8; 32]>,
-) -> Result<()> {
-    let mk = |m: String| {
-        if as_app {
-            PsexecRsError::CopyApp(m)
-        } else {
-            PsexecRsError::CopySelf(m)
-        }
-    };
-    let unc = format!("\\\\{}\\ADMIN$\\{}", self.host, file_name);
+    /// ローカルファイルを ADMIN$ 直下へコピーし、サイズと SHA-256 を検証する。
+    /// `as_app` が真（`-c` のアプリ転送）なら失敗を `-8`、偽（自分自身）なら `-4` にする。
+    fn copy_file(
+        &self,
+        local: &Path,
+        file_name: &str,
+        as_app: bool,
+        expect_hash: Option<[u8; 32]>,
+    ) -> Result<()> {
+        let mk = |m: String| {
+            if as_app {
+                PsexecRsError::CopyApp(m)
+            } else {
+                PsexecRsError::CopySelf(m)
+            }
+        };
+        let unc = format!("\\\\{}\\ADMIN$\\{}", self.host, file_name);
 
-    // コピー前にローカルのサイズを計算する。
-    let expect_size = std::fs::metadata(local)
-        .map_err(|e| mk(e.to_string()))?
-        .len();
-    // SHA-256 は呼び出し側が計算済みなら使う（並列で同じファイルを N 回計算しない）。
-    let expect_hash = match expect_hash {
-        Some(h) => h,
-        None => sha256_file(local).map_err(|e| mk(e.to_string()))?,
-    };
-
-    let local_w = Wide::from_path(local);
-    let unc_w = Wide::new(&unc);
-    if unsafe { CopyFileW(local_w.pcwstr(), unc_w.pcwstr(), 0) } == 0 {
-        return Err(mk(format!("CopyFileW: {}", PsexecRsError::win32("CopyFileW"))));
-    }
-
-    // サイズ照合（部分コピーを弾く）。
-    let got_size = remote_size(&unc).ok_or_else(|| mk("copy 後のリモートファイルが見つかりません".into()))?;
-    if got_size != expect_size {
-        delete_remote_path(&unc);
-        return Err(mk(format!(
-            "size mismatch after copy: {} != {}",
-            got_size, expect_size
-        )));
-    }
-
-    // SHA-256 照合（内容の完全性）。不一致ならリモートを消して -8/-4。
-    let got_hash = sha256_file(Path::new(&unc)).map_err(|e| mk(e.to_string()))?;
-    if got_hash != expect_hash {
-        delete_remote_path(&unc);
-        return Err(mk(format!(
-            "hash mismatch after copy: remote={} local={}",
-            hex32(&got_hash),
-            hex32(&expect_hash)
-        )));
-    }
-    Ok(())
-}
-
-/// リモートの Windows ディレクトリへコピーし、リモート側のフルパスを返す。
-pub fn copy_to_windows_dir(&self, local: &Path, file_name: &str) -> Result<String> {
-    let dir = self.admin_dir()?;
-    self.copy_file(local, file_name, false, None)?;
-    Ok(format!("{}\\{}", dir.trim_end_matches('\\'), file_name))
-}
-
-/// `-c`: ローカルのアプリを ADMIN$ 直下へ転送し、(リモートフルパス, コピーしたか) を返す。
-///
-/// 既定は同名が既にあればコピーしない。`force` で常に上書き、`version_check` で
-/// ローカルの方が新しいときだけコピーする。
-pub fn copy_app(
-    &self,
-    local: &Path,
-    remote_name: &str,
-    force: bool,
-    version_check: bool,
-    expect_hash: Option<[u8; 32]>,
-) -> Result<(String, bool)> {
-    let local_str = local.to_string_lossy().into_owned();
-    let unc = format!("\\\\{}\\ADMIN$\\{}", self.host, remote_name);
-    let exists = write_time(&unc).is_some();
-
-    let need_copy = if force {
-        true
-    } else if !exists {
-        true
-    } else if version_check {
-        local_newer(&local_str, &unc)
-    } else {
-        false
-    };
-
-    if need_copy {
-        self.copy_file(local, remote_name, true, expect_hash)?;
-    } else {
-        // 再利用: 転送しないのでサイズのみ照合する（ハッシュは読まない）。
-        let expect = std::fs::metadata(local)
-            .map_err(|e| PsexecRsError::CopyApp(e.to_string()))?
+        // コピー前にローカルのサイズを計算する。
+        let expect_size = std::fs::metadata(local)
+            .map_err(|e| mk(e.to_string()))?
             .len();
-        let got = remote_size(&unc)
-            .ok_or_else(|| PsexecRsError::CopyApp(format!("再利用対象が見つかりません: {}", unc)))?;
-        if got != expect {
-            return Err(PsexecRsError::CopyApp(format!(
-                "size mismatch (reuse): {} != {}",
-                got, expect
+        // SHA-256 は呼び出し側が計算済みなら使う（並列で同じファイルを N 回計算しない）。
+        let expect_hash = match expect_hash {
+            Some(h) => h,
+            None => sha256_file(local).map_err(|e| mk(e.to_string()))?,
+        };
+
+        let local_w = Wide::from_path(local);
+        let unc_w = Wide::new(&unc);
+        if unsafe { CopyFileW(local_w.pcwstr(), unc_w.pcwstr(), 0) } == 0 {
+            return Err(mk(format!(
+                "CopyFileW: {}",
+                PsexecRsError::win32("CopyFileW")
             )));
         }
-    }
-    let dir = self.admin_dir_app()?;
-    Ok((format!("{}\\{}", dir.trim_end_matches('\\'), remote_name), need_copy))
-}
 
-pub fn delete_remote(&self, file_name: &str) {
-    let unc = Wide::new(&format!("\\\\{}\\ADMIN$\\{}", self.host, file_name));
-    unsafe {
-        DeleteFileW(unc.pcwstr());
+        // サイズ照合（部分コピーを弾く）。
+        let got_size = remote_size(&unc)
+            .ok_or_else(|| mk("copy 後のリモートファイルが見つかりません".into()))?;
+        if got_size != expect_size {
+            delete_remote_path(&unc);
+            return Err(mk(format!(
+                "size mismatch after copy: {} != {}",
+                got_size, expect_size
+            )));
+        }
+
+        // SHA-256 照合（内容の完全性）。不一致ならリモートを消して -8/-4。
+        let got_hash = sha256_file(Path::new(&unc)).map_err(|e| mk(e.to_string()))?;
+        if got_hash != expect_hash {
+            delete_remote_path(&unc);
+            return Err(mk(format!(
+                "hash mismatch after copy: remote={} local={}",
+                hex32(&got_hash),
+                hex32(&expect_hash)
+            )));
+        }
+        Ok(())
     }
-}
+
+    /// リモートの Windows ディレクトリへコピーし、リモート側のフルパスを返す。
+    pub fn copy_to_windows_dir(&self, local: &Path, file_name: &str) -> Result<String> {
+        let dir = self.admin_dir()?;
+        self.copy_file(local, file_name, false, None)?;
+        Ok(format!("{}\\{}", dir.trim_end_matches('\\'), file_name))
+    }
+
+    /// `-c`: ローカルのアプリを ADMIN$ 直下へ転送し、(リモートフルパス, コピーしたか) を返す。
+    ///
+    /// 既定は同名が既にあればコピーしない。`force` で常に上書き、`version_check` で
+    /// ローカルの方が新しいときだけコピーする。
+    pub fn copy_app(
+        &self,
+        local: &Path,
+        remote_name: &str,
+        force: bool,
+        version_check: bool,
+        expect_hash: Option<[u8; 32]>,
+    ) -> Result<(String, bool)> {
+        let local_str = local.to_string_lossy().into_owned();
+        let unc = format!("\\\\{}\\ADMIN$\\{}", self.host, remote_name);
+        let exists = write_time(&unc).is_some();
+
+        let need_copy = if force {
+            true
+        } else if !exists {
+            true
+        } else if version_check {
+            local_newer(&local_str, &unc)
+        } else {
+            false
+        };
+
+        if need_copy {
+            self.copy_file(local, remote_name, true, expect_hash)?;
+        } else {
+            // 再利用: 転送しないのでサイズのみ照合する（ハッシュは読まない）。
+            let expect = std::fs::metadata(local)
+                .map_err(|e| PsexecRsError::CopyApp(e.to_string()))?
+                .len();
+            let got = remote_size(&unc).ok_or_else(|| {
+                PsexecRsError::CopyApp(format!("再利用対象が見つかりません: {}", unc))
+            })?;
+            if got != expect {
+                return Err(PsexecRsError::CopyApp(format!(
+                    "size mismatch (reuse): {} != {}",
+                    got, expect
+                )));
+            }
+        }
+        let dir = self.admin_dir_app()?;
+        Ok((
+            format!("{}\\{}", dir.trim_end_matches('\\'), remote_name),
+            need_copy,
+        ))
+    }
+
+    pub fn delete_remote(&self, file_name: &str) {
+        let unc = Wide::new(&format!("\\\\{}\\ADMIN$\\{}", self.host, file_name));
+        unsafe {
+            DeleteFileW(unc.pcwstr());
+        }
+    }
 }
 
 #[cfg(test)]
