@@ -31,6 +31,7 @@
 | `#087` mcp `--encoding` | `--encoding cp932 mcp --eval` と `mcp --encoding=cp932 --eval` の両方で rc=0・JSON 正常、不正値 `bogus` は rc=-2。`opts.encoding`（JS）> `--encoding`（CLI）> `auto` の 3 段を単体テストで固定。`psexec.hosts` 非適用、`--help` に MCP 節、`docs/MCP.md` に優先順位を明記 |
 | `#080` `--allow-host` 警告 | 未指定: `mcp --eval` の stderr に 1 行警告、stdout JSON の `return` は 3 で一致。`--allow-host *` 明示時は stderr 空。`cargo test --release` 177 passed、`tests/diag.ps1` ALL OK（pass 40） |
 | `#082` 脅威モデル | `docs/THREAT_MODEL.md` を追加（資産・境界・認証の有無・成立しない攻撃・前提のリスク・将来の改善。クライアントがサーバを認証しないことを制約として明記） |
+| TTY 7 項目（2026-12-22、v1.1.1 `ef1b75f` ビルド、`C:\Temp\p063\ttyharness.exe` で実 conhost を自動採取） | (1) 既定バー: バー描画、`done ok=2 fail=0`、rc=0、VT_AFTER=0、終了後バー残なし。(2) `encoding: "cp932"` 子出力: `日本語テスト` 正常、バー描画、`done ok=2 fail=0`、rc=0、VT_AFTER=0。(3) `--color=never`: `日本語テスト` 正常、バー描画、`done ok=2 fail=0`、rc=0、VT_AFTER=0。(4a) `NO_PROGRESS=1` / (4b) `--no-progress`: バー 0 回、rc=0、結果 ok=2。(5) Ctrl-C: rc=-11、バー消去、`done ok=0 fail=2`、VT_AFTER=0。(6) 非 TTY: stdout JSON ok=2、stderr は `--allow-host` 警告 1 行のみでバーなし、rc=0。(7) `--log-file` + `--log-level info`: バー描画、`done ok=2 fail=0`、rc=0、VT_AFTER=0、`tty.log` は UTF-8 6 行 |
 
 ### v1.1.0（2026-12-18）
 
