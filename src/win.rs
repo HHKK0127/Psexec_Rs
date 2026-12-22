@@ -76,6 +76,11 @@ pub fn std_handle(which: u32) -> windows_sys::Win32::Foundation::HANDLE {
 }
 
 /// UTF-16 ヌル終端ポインタから String を作る。
+///
+/// # Safety
+///
+/// `p` はヌル終端された有効な UTF-16 文字列を指し、走査の間有効でなければならない。
+/// `p` がヌルの場合は空文字列を返す。
 pub unsafe fn from_wide_ptr(p: *const u16) -> String {
     if p.is_null() {
         return String::new();
