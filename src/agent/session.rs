@@ -161,77 +161,90 @@ impl Session {
         let mut prefetched: Option<HANDLE> = None;
         // `-s` は SYSTEM を意味し、制限 SYSTEM はサービス用ウィンドウステーションの
         // DACL で明示許可されているためセッション 0 でも失敗しない。寄せる必要はない。
-        if self.settings.run_limited && !self.settings.interactive && !self.settings.run_as_system {
-            // ログオン中のユーザーがいるコンソールセッションにだけ寄せる。
-            // セッションが存在してもログオン画面のままだと WTSQueryUserToken が
-            // ERROR_NO_TOKEN(1008) で失敗するため、その場合はセッション 0 に留まる。
-            match token::console_user_session() {
-                Some(console) => match token::session_user_token(console) {
-                    Ok(t) => {
-                        // 昇格済み（Full）は Administrators が有効なので、リンク先の
-                        // フィルタ済みトークンへ差し替える（deny-only はフィルタ済みでのみ成立）。
-                        match token::elevation_type(t) {
-                            Ok(e) if token::decide_elevation(e) == token::TokenChoice::Linked => {
-                                match token::linked_token(t) {
-                                    Ok(Some(filtered)) => {
-                                        unsafe {
-                                            CloseHandle(t);
+        if self.settings.run_limited
+            && !self.settings.interactive
+            && !self.settings.run_as_system
+            && !self.settings.show_on_winlogon
+        {
+            if let Err(e) = token::enable_privilege(SE_TCB_NAME) {
+                self.warn(&format!(
+                    "-l: SeTcbPrivilege を有効化できないためセッション 0 で起動します（Administrators は deny-only になりません）: {}",
+                    e
+                ));
+            } else {
+                // ログオン中のユーザーがいるコンソールセッションにだけ寄せる。
+                // セッションが存在してもログオン画面のままだと WTSQueryUserToken が
+                // ERROR_NO_TOKEN(1008) で失敗するため、その場合はセッション 0 に留まる。
+                match token::console_user_session() {
+                    Some(console) => match token::session_user_token(console) {
+                        Ok(t) => {
+                            // 昇格済み（Full）は Administrators が有効なので、リンク先の
+                            // フィルタ済みトークンへ差し替える（deny-only はフィルタ済みでのみ成立）。
+                            match token::elevation_type(t) {
+                                Ok(e)
+                                    if token::decide_elevation(e) == token::TokenChoice::Linked =>
+                                {
+                                    match token::linked_token(t) {
+                                        Ok(Some(filtered)) => {
+                                            unsafe {
+                                                CloseHandle(t);
+                                            }
+                                            self.info(
+                                                "-l: セッションユーザーのフィルタ済みトークンを使用します（昇格済みのためリンクトークンへ切替）",
+                                            );
+                                            prefetched = Some(filtered);
                                         }
-                                        self.info(
-                                            "-l: セッションユーザーのフィルタ済みトークンを使用します（昇格済みのためリンクトークンへ切替）",
-                                        );
-                                        prefetched = Some(filtered);
-                                    }
-                                    _ => {
-                                        self.warn(
-                                            "-l: セッションユーザーのトークンが昇格済みで、リンクトークンを取得できませんでした（Administrators は deny-only になりません）",
-                                        );
-                                        prefetched = Some(t);
+                                        _ => {
+                                            self.warn(
+                                                "-l: セッションユーザーのトークンが昇格済みで、リンクトークンを取得できませんでした（Administrators は deny-only になりません）",
+                                            );
+                                            prefetched = Some(t);
+                                        }
                                     }
                                 }
+                                Ok(e) if e == token::ELEVATION_LIMITED => {
+                                    // Limited: フィルタ済みトークン。deny-only が成立する。
+                                    self.info(
+                                        "-l: セッションユーザーのフィルタ済みトークンを使用します",
+                                    );
+                                    prefetched = Some(t);
+                                }
+                                Ok(e) if e == token::ELEVATION_DEFAULT => {
+                                    // Default: UAC 無効または組込 Administrator。フィルタされて
+                                    // いないトークンなので「フィルタ済み」とは言わない（[info] も出さない）。
+                                    // deny-only の検査で警告が出る。
+                                    prefetched = Some(t);
+                                }
+                                Ok(other) => {
+                                    self.warn(&format!(
+                                        "-l: 昇格種別が不明（{}）のためそのまま使用します（Administrators は deny-only にならない可能性があります）",
+                                        token::elevation_name(other)
+                                    ));
+                                    prefetched = Some(t);
+                                }
+                                Err(e) => {
+                                    self.warn(&format!(
+                                        "-l: 昇格種別を取得できないためそのまま使用します: {}",
+                                        e
+                                    ));
+                                    prefetched = Some(t);
+                                }
                             }
-                            Ok(e) if e == token::ELEVATION_LIMITED => {
-                                // Limited: フィルタ済みトークン。deny-only が成立する。
-                                self.info(
-                                    "-l: セッションユーザーのフィルタ済みトークンを使用します",
-                                );
-                                prefetched = Some(t);
-                            }
-                            Ok(e) if e == token::ELEVATION_DEFAULT => {
-                                // Default: UAC 無効または組込 Administrator。フィルタされて
-                                // いないトークンなので「フィルタ済み」とは言わない（[info] も出さない）。
-                                // deny-only の検査で警告が出る。
-                                prefetched = Some(t);
-                            }
-                            Ok(other) => {
-                                self.warn(&format!(
-                                    "-l: 昇格種別が不明（{}）のためそのまま使用します（Administrators は deny-only にならない可能性があります）",
-                                    token::elevation_name(other)
-                                ));
-                                prefetched = Some(t);
-                            }
-                            Err(e) => {
-                                self.warn(&format!(
-                                    "-l: 昇格種別を取得できないためそのまま使用します: {}",
-                                    e
-                                ));
-                                prefetched = Some(t);
-                            }
+                            interactive = true;
+                            session_id = console;
                         }
-                        interactive = true;
-                        session_id = console;
+                        Err(e) => {
+                            self.warn(&format!(
+                                "-l: コンソールセッションのユーザートークンを取得できないためセッション 0 で起動します（Administrators は deny-only になりません）: {}",
+                                e
+                            ));
+                        }
+                    },
+                    None => {
+                        self.warn(
+                            "-l: コンソールセッションにログオン中のユーザーがいないためセッション 0 で起動します（Administrators は deny-only になりません）",
+                        );
                     }
-                    Err(e) => {
-                        self.warn(&format!(
-                            "-l: コンソールセッションのユーザートークンを取得できないためセッション 0 で起動します（Administrators は deny-only になりません）: {}",
-                            e
-                        ));
-                    }
-                },
-                None => {
-                    self.warn(
-                        "-l: コンソールセッションにログオン中のユーザーがいないためセッション 0 で起動します（Administrators は deny-only になりません）",
-                    );
                 }
             }
         }
@@ -349,6 +362,13 @@ impl Session {
             }
             Some(t)
         };
+
+        // 使われなかった事前取得トークン（-l -x など）を閉じる。
+        if let Some(t) = prefetched.take() {
+            unsafe {
+                CloseHandle(t);
+            }
+        }
 
         // -h / -l のトークン変換。所有権のあるハンドルは spawn 後に閉じる。
         let mut extra: Vec<HANDLE> = Vec::new();
