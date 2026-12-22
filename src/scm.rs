@@ -357,7 +357,9 @@ fn pid_alive(pid: u32) -> bool {
         )
     };
     if h.is_null() {
-        return false;
+        // プロセス不在（ERROR_INVALID_PARAMETER）だけを死亡扱いにする。
+        // アクセス拒否などは生存扱いにして、稼働中のサービスを sweep しない。
+        return crate::win::last_error() != windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
     }
     let mut code = 0u32;
     let ok = unsafe { windows_sys::Win32::System::Threading::GetExitCodeProcess(h, &mut code) };
