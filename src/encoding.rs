@@ -220,7 +220,7 @@ impl Decoder {
     }
 
     /// 一度決まった符号化を途中で切り替えない Decoder。
-    /// `Auto` は最初の非 ASCII バイトで `Utf8` / `Cp932` を決め、以降は維持する。
+    /// `Auto` は最初の非 ASCII 文字の UTF-8 シーケンスを検証して `Utf8` / `Cp932` を決め、以降は維持する。
     pub fn new_fixed(mode: EncMode, oem_cp: u32) -> Self {
         let mut d = Self::new(mode, oem_cp);
         d.fixed = true;
@@ -250,6 +250,14 @@ impl Decoder {
             self.at_start = false;
             let bytes = std::mem::take(&mut self.bom_buf);
             for x in bytes {
+                self.feed_now(x, out);
+            }
+        }
+        if self.state == State::Undecided && !self.pending.is_empty() {
+            // ストリーム終端まで UTF-8 シーケンスが完成しなかった。CP932 として流す。
+            let held = std::mem::take(&mut self.pending);
+            self.state = State::Cp932;
+            for x in held {
                 self.feed_now(x, out);
             }
         }
@@ -337,16 +345,38 @@ impl Decoder {
             }
             State::Undecided => {
                 self.seen += 1;
-                if b < 0x80 {
-                    out.push(b);
-                } else if is_valid_utf8_lead(b) {
-                    self.state = State::Utf8;
-                    self.feed_now(b, out);
+                if self.pending.is_empty() {
+                    if b < 0x80 {
+                        out.push(b);
+                    } else if is_valid_utf8_lead(b) {
+                        // CP932 の先行バイト（0xE0..0xEF）や半角カナ（0xC2..0xDF）は
+                        // UTF-8 の先頭バイトと重なる。最初の UTF-8 シーケンスが完成する
+                        // まで確定を遅らせ、不正なら CP932 としてやり直す。
+                        self.pending.push(b);
+                    } else {
+                        self.state = State::Cp932;
+                        self.feed_now(b, out);
+                    }
                 } else {
-                    self.state = State::Cp932;
-                    self.feed_now(b, out);
+                    self.pending.push(b);
+                    let lead = self.pending[0];
+                    let len = utf8_expected_len(lead);
+                    if !utf8_prefix_valid(&self.pending) {
+                        let held = std::mem::take(&mut self.pending);
+                        self.state = State::Cp932;
+                        for x in held {
+                            self.feed_now(x, out);
+                        }
+                    } else if self.pending.len() == len {
+                        out.extend_from_slice(&self.pending);
+                        self.pending.clear();
+                        self.state = State::Utf8;
+                    }
                 }
-                if self.state == State::Undecided && self.seen >= 64 * 1024 {
+                if self.state == State::Undecided
+                    && self.pending.is_empty()
+                    && self.seen >= 64 * 1024
+                {
                     self.state = State::Raw;
                 }
             }
@@ -481,6 +511,42 @@ mod tests {
         let mut expect = "あ".as_bytes().to_vec();
         expect.extend_from_slice(&[0x93, 0xFA]);
         assert_eq!(out, expect);
+    }
+
+    #[test]
+    fn fixed_auto_cp932_lead_not_misdetected_as_utf8() {
+        let cases: &[&[u8]] = &[&[0xE0, 0x40], &[0xEF, 0x81, 0x40], &[0xC2, 0x40]];
+        for bytes in cases {
+            let mut d = Decoder::new_fixed(EncMode::Auto, 932);
+            let mut out = Vec::new();
+            d.push(bytes, &mut out);
+            d.finish(&mut out);
+            assert_eq!(d.state_name(), "cp932", "bytes={:02X?}", bytes);
+            assert_eq!(out, to_utf8(bytes, 932), "bytes={:02X?}", bytes);
+        }
+    }
+
+    #[test]
+    fn fixed_auto_cp932_lead_split_across_chunks() {
+        let mut d = Decoder::new_fixed(EncMode::Auto, 932);
+        let mut out = Vec::new();
+        d.push(&[0xE0], &mut out);
+        assert!(out.is_empty(), "UTF-8 candidate must be held over");
+        assert_eq!(d.state_name(), "undecided");
+        d.push(&[0x40], &mut out);
+        d.finish(&mut out);
+        assert_eq!(d.state_name(), "cp932");
+        assert_eq!(out, to_utf8(&[0xE0, 0x40], 932));
+    }
+
+    #[test]
+    fn fixed_auto_incomplete_lead_at_eof_is_flushed_as_cp932() {
+        let mut d = Decoder::new_fixed(EncMode::Auto, 932);
+        let mut out = Vec::new();
+        d.push(&[0xE0], &mut out);
+        d.finish(&mut out);
+        assert_eq!(d.state_name(), "cp932");
+        assert_eq!(out, to_utf8(&[0xE0], 932));
     }
 
     #[test]
