@@ -10,12 +10,12 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 
 ![Rust](https://img.shields.io/badge/Rust-1.93.1-red)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-blue)
-![Status](https://img.shields.io/badge/Status-1.1.0-blue)
+![Status](https://img.shields.io/badge/Status-1.1.1-blue)
 ![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-green)
 
 ## 実装状況
 
-**v1.1.0 を公開済みです。README の記載と実装が一致するよう、この表を随時更新します。**
+**v1.1.1 を公開済みです。README の記載と実装が一致するよう、この表を随時更新します。**
 
 | 機能 | 状態 |
 |---|---|
@@ -341,7 +341,7 @@ Win32 呼び出しは `win.rs` / `share.rs` / `scm.rs` / `pipes.rs` / `client.rs
 - `-i` はログオン中のセッションが必要です
 - Store アプリ版の `notepad` / `calc` などは `-i` でも起動しません（AppModel 経由の起動は未対応）。`explorer.exe "shell:AppsFolder\<AUMID>"` での回避策は [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) を参照
 - `-n` は TCP 接続とパイプ接続に効きます。名前解決（DNS）は対象外です。SMB の認証・交渉（`WNetAddConnection2W`）は中断できないため、TCP 445 が応答しないホストでは OS 既定の待ち（到達不能ホストで約 50 秒）で `-4` になります
-- 実機での自動統合テストは `scripts/test_e2e.ps1` にありますが、CI では実行していません。GitHub Actions は `cargo build --release` / `cargo test --release` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` を実行します
+- 実機での自動統合テストは `scripts/test_e2e.ps1` にありますが、CI では実行していません。GitHub Actions は `cargo fmt --check` / `cargo build --release` / `cargo test --release` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / `cargo audit` を実行します
 
 ## ロードマップ
 
@@ -355,6 +355,7 @@ Win32 呼び出しは `win.rs` / `share.rs` / `scm.rs` / `pipes.rs` / `client.rs
 - [x] 1.0.0 公開（2026-12-17）
 - [x] 1.1.0 向けの実装（`--console-encoding` / `--hyperlink` / `mcp --eval` / 進捗バー / 末尾ホスト / 子出力符号化修正）
 - [x] 1.1.0 リリース（2026-12-18）
+- [x] 1.1.1 リリース（2026-12-22）
 
 ## テスト
 

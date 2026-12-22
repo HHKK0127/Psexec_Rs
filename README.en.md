@@ -10,12 +10,12 @@ The scope verified on real machines and the remaining untested items are summari
 
 ![Rust](https://img.shields.io/badge/Rust-1.93.1-red)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-blue)
-![Status](https://img.shields.io/badge/Status-1.1.0-blue)
+![Status](https://img.shields.io/badge/Status-1.1.1-blue)
 ![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-green)
 
 ## Implementation status
 
-**v1.1.0 has been released. This table is updated so that the README stays in sync with the implementation.**
+**v1.1.1 has been released. This table is updated so that the README stays in sync with the implementation.**
 
 | Feature | Status |
 |---|---|
@@ -343,7 +343,7 @@ Common symptoms and solutions are collected in [docs/TROUBLESHOOTING.md](docs/TR
 - `-i` requires a logged-on session
 - Store app versions of `notepad` / `calc` etc. do not start even with `-i` (AppModel activation is not supported). See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for the `explorer.exe "shell:AppsFolder\<AUMID>"` workaround
 - `-n` applies to TCP connections and pipe connections; name resolution (DNS) is not covered. SMB authentication/negotiation (`WNetAddConnection2W`) cannot be interrupted, so a host that does not respond on TCP 445 fails with `-4` after the OS default wait (about 50 seconds for an unreachable host)
-- Real-machine automated integration tests live in `scripts/test_e2e.ps1` but are not run in CI. GitHub Actions runs `cargo build --release` / `cargo test --release` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1`
+- Real-machine automated integration tests live in `scripts/test_e2e.ps1` but are not run in CI. GitHub Actions runs `cargo fmt --check` / `cargo build --release` / `cargo test --release` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / `cargo audit`
 
 ## Roadmap
 
@@ -357,6 +357,7 @@ Common symptoms and solutions are collected in [docs/TROUBLESHOOTING.md](docs/TR
 - [x] 1.0.0 release (2026-12-17)
 - [x] Work for 1.1.0 (`--console-encoding` / `--hyperlink` / `mcp --eval` / progress bar / trailing host / child output encoding fixes)
 - [x] 1.1.0 release (2026-12-18)
+- [x] 1.1.1 release (2026-12-22)
 
 ## Tests
 
