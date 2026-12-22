@@ -5,7 +5,10 @@ use psexec_rs::cli::{parse_command_line_args, print_help, print_usage, to_run_op
 use psexec_rs::error::EXIT_ARGS;
 
 fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<String> = env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
 
     if args.first().map(|a| a.as_str()) == Some("-service") {
         exit(psexec_rs::agent::service_main());
