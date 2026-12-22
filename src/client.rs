@@ -1629,7 +1629,26 @@ impl Trace {
 }
 
 /// sweep スレッドの join 結果（known 名の更新結果と sweep 所要 ms）。
-type SweepThread = std::thread::JoinHandle<(std::result::Result<Vec<String>, String>, u128)>;
+type SweepResult = (std::result::Result<Vec<String>, String>, u128);
+type SweepThread = std::thread::JoinHandle<SweepResult>;
+
+/// 早期 return でも sweep スレッドを join してから SCM/SMB を閉じるためのガード。
+struct SweepJoin(Option<SweepThread>);
+
+impl SweepJoin {
+    fn join(mut self) -> SweepResult {
+        let h = self.0.take().expect("sweep thread");
+        h.join().unwrap_or((Err("join failed".into()), 0))
+    }
+}
+
+impl Drop for SweepJoin {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() {
+            let _ = h.join();
+        }
+    }
+}
 
 struct RunOutcome {
     code: i32,
@@ -1722,12 +1741,12 @@ fn run_host(
     // join は svc-start の直前（svc-create も重ねる）。
     // スレッドは整理後の known 名（削除した名前・現存しない名前・24 時間超の行を除く）を返す。
     // known.txt の書き込みは join 後に 1 回だけ行う（削除→作成の往復を避ける）。
-    let mut sweep_thread: Option<SweepThread> = None;
+    let mut sweep_thread: Option<SweepJoin> = None;
     if sweep {
         tr.mark("orphans-start");
         let h = host.to_string();
         let override_name = opts.service_name_override.clone();
-        sweep_thread = Some(std::thread::spawn(move || {
+        sweep_thread = Some(SweepJoin(Some(std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
             let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                 || -> std::result::Result<Vec<String>, String> {
@@ -1793,7 +1812,7 @@ fn run_host(
             };
             // sweep_ms はスレッド自身の実行時間（join 待ちは含めない）。
             (result, t0.elapsed().as_millis())
-        }));
+        }))));
     }
 
     if !settings.copy_files.is_empty() {
@@ -1890,7 +1909,7 @@ fn run_host(
     // 失敗は trace にだけ残して続行する。
     let mut cleaned_known: Option<Vec<String>> = None;
     if let Some(h) = sweep_thread.take() {
-        let (result, sweep_ms) = h.join().unwrap_or((Err("join failed".into()), 0));
+        let (result, sweep_ms) = h.join();
         let failed = result.is_err();
         if let Err(err) = &result {
             crate::log_warn!("[!] sweep failed: host={} error={}", host, err);
