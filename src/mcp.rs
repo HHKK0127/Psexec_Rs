@@ -492,11 +492,8 @@ fn run_script(
         Ok(o) => {
             // ロックは push/clone の短い区間だけ。JS スレッドが panic してポイズンしても
             // 中身は読めるので `into_inner` で受ける（結果を落とさない）。
-            let mut results = api
-                .results
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            let mut results =
+                std::mem::take(&mut *api.results.lock().unwrap_or_else(|e| e.into_inner()));
             // レスポンス総量の上限。`results[]` の累積が超えたら stdout/stderr を
             // 置換して JSON は壊さない（クライアントのパースを守る）。
             cap_response(&mut results, limits.max_response);
@@ -524,11 +521,8 @@ fn run_script(
             // `codeFrame`（`ansi: true` のときだけ `codeFrameAnsi`））。
             // タイムアウト・OOM でも、途中までに集めた results[] を残す（raw の部分出力を含む）。
             let mut body = crate::jsengine::error_json(&e);
-            let mut results = api
-                .results
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            let mut results =
+                std::mem::take(&mut *api.results.lock().unwrap_or_else(|e| e.into_inner()));
             cap_response(&mut results, limits.max_response);
             if let Some(obj) = body.as_object_mut() {
                 obj.insert("results".to_string(), Value::Array(results));
