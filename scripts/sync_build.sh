@@ -60,7 +60,7 @@ if [ "$PROFILE" = release ]; then FLAG="--release"; else FLAG=""; fi
 # RUSTFLAGS を設定すると config の `target.*.rustflags` が無視されるため、`+crt-static` も明示する。
 # 注意: WSL は任意の環境変数を Windows へ渡さない。WSLENV に登録して初めて cargo.exe に届く。
 export WSLENV="${WSLENV:+${WSLENV}:}RUSTFLAGS"
-export RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=${WINPROFILE}=/build"
+export RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/Brepro --remap-path-prefix=${WINPROFILE}=/build"
 
 cd "$DST"
 "${BUILD[@]}" build $FLAG 2>&1 | tee "$LOG" | tail -5

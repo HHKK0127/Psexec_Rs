@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 変更
+
+- **再現可能ビルド（#088）**: MSVC リンカに `/Brepro` を渡すようにした（`.cargo/config.toml` と `scripts/sync_build.sh` の RUSTFLAGS）。同一環境・同一ソースでの再ビルドで SHA256 が一致することを確認した（`--remap-path-prefix` は既存）。
+
 ### 修正
 
 - **失敗した run の孤児サービス exe を sweep で回収する（#064）**: `known.txt` に載る前に中断して残った `C:\Windows\psexec_rs_*.exe`（作成から 60 秒以上）を sweep で削除するようにした。実行中で削除できないファイルは無視する。
