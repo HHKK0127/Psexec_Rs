@@ -198,21 +198,10 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
                 std::io::Error::from_raw_os_error(crate::win::last_error() as i32)
             ));
         }
-        if ResumeThread(pi.hThread) == u32::MAX {
-            let err = crate::win::last_error();
-            TerminateProcess(pi.hProcess, 1);
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-            return Err(PsexecRsError::RemoteSpawn(format!(
-                "ResumeThread: {}",
-                std::io::Error::from_raw_os_error(err as i32)
-            )));
-        }
-        CloseHandle(pi.hThread);
         // 背景モード。`PROCESS_MODE_BACKGROUND_BEGIN` は Windows が自プロセスにしか
         // 設定を許さない（他プロセスでは ERROR_INVALID_PARAMETER 87）。他プロセスには
         // CPU を IDLE、メモリを Low、I/O を Very Low にして近づける（`-low` との差は
-        // メモリと I/O だけ）。
+        // メモリと I/O だけ）。ResumeThread より前に設定して起動直後の窓を作らない。
         if a.background {
             if SetPriorityClass(pi.hProcess, PROCESS_MODE_BACKGROUND_BEGIN) == 0
                 && SetPriorityClass(pi.hProcess, IDLE_PRIORITY_CLASS) == 0
@@ -239,6 +228,17 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
             }
             set_io_priority_very_low(pi.hProcess);
         }
+        if ResumeThread(pi.hThread) == u32::MAX {
+            let err = crate::win::last_error();
+            TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return Err(PsexecRsError::RemoteSpawn(format!(
+                "ResumeThread: {}",
+                std::io::Error::from_raw_os_error(err as i32)
+            )));
+        }
+        CloseHandle(pi.hThread);
     }
 
     Ok(Spawned {
