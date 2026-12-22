@@ -12,6 +12,17 @@
 
 ## 検証済み
 
+### v1.1.2（2026-12-23）
+
+| 条件 | 実測 |
+|------|------|
+| `#081` clippy | 62 warning → 0。CI に非ブロッキング clippy ステップを追加（0 件確認後 `-D warnings` へ切替予定） |
+| `#088` 再現可能ビルド | `/Brepro` により同一環境・同一ソースの再ビルドで SHA256 一致を確認 |
+| `#062` リモート SCM | `-u` で SCM 接続を偽装。KAI-BALDUR に `-s` で到達し rc=0・サービス/exe 残骸 0 |
+| `#064` 孤児 exe sweep | サービス exe 名を厳密判定し `-c` のアプリ転送を保護。`tests/sweep.ps1` ALL OK（pass 12） |
+| `#091` バグ監査・修正 | 26 修正コミット。`cargo test --release` 192 passed、`tests/diag.ps1` 40 pass、`tests/sweep.ps1` 12 pass、`tests/mcp.ps1 -NoExec` 52 pass、`tests/log.ps1` 26 pass、clippy 0、fmt OK |
+| TTY 7 項目（2026-12-23、v1.1.2 ビルド、`C:\Temp\p063\ttyharness.exe`） | 全 7 項目合格: 既定バー / `encoding:"cp932"` / `--color=never` / `NO_PROGRESS=1` / `--no-progress` / Ctrl-C rc=-11・VT_AFTER=0 / 非 TTY / `--log-file` + `--log-level info`（`C:\Temp\p063\v112\summary.txt`） |
+
 ### v1.1.1（2026-12-21）
 
 | 条件 | 実測 |
