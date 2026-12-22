@@ -88,20 +88,15 @@ pub struct CliArgs {
 }
 
 /// Process priority levels
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProcessPriority {
     Realtime,    // -realtime
     High,        // -high
     AboveNormal, // -abovenormal
-    Normal,      // default
+    #[default]
+    Normal, // default
     BelowNormal, // -belownormal
     Idle,        // -low, -idle
-}
-
-impl Default for ProcessPriority {
-    fn default() -> Self {
-        ProcessPriority::Normal
-    }
 }
 
 impl CliArgs {
@@ -155,6 +150,12 @@ impl CliArgs {
             show_help: false,
             show_usage: false,
         }
+    }
+}
+
+impl Default for CliArgs {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -974,13 +975,7 @@ fn read_computer_list(path: &str) -> Result<Vec<String>, String> {
         .lines()
         .map(|line| line.trim().to_string())
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| {
-            if line.starts_with("\\\\") {
-                Ok(line[2..].to_string())
-            } else {
-                Ok(line)
-            }
-        })
+        .map(|line| Ok(line.strip_prefix("\\\\").unwrap_or(&line).to_string()))
         .collect()
 }
 
