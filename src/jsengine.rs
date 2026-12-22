@@ -685,6 +685,10 @@ fn raw_cut_aligned(s: &str, max_body: usize) -> usize {
         if end <= ps + payload_len {
             let rel = end - ps;
             end = ps + rel - (rel % 4);
+            // payload が base64 以外の多バイト文字を含む場合に UTF-8 境界を割らない。
+            while end > ps && !s.is_char_boundary(end) {
+                end -= 1;
+            }
         }
     }
     end
@@ -1777,6 +1781,18 @@ mod tests {
         let (v, trunc) = cap_value(serde_json::json!({"stdoutBase64": "QUJD"}), 100, true);
         assert!(!trunc);
         assert!(v.is_object());
+    }
+
+    #[test]
+    fn raw_truncation_does_not_split_multibyte_char() {
+        let (v, trunc) = cap_value(
+            serde_json::json!({"stdoutBase64": "あ".repeat(100)}),
+            64,
+            true,
+        );
+        assert!(trunc);
+        assert!(v.is_string());
+        assert!(v.as_str().unwrap().starts_with("{\"stdoutBase64\":\""));
     }
 
     #[test]
