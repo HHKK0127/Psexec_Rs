@@ -71,6 +71,10 @@ unsafe extern "system" fn handler(
 
 unsafe extern "system" fn ctrl(_ctrl_type: u32) -> windows_sys::core::BOOL {
     STOP.store(true, Ordering::Relaxed);
+    let p = CHILD.load(Ordering::Relaxed);
+    if p != 0 {
+        spawn::kill(p as HANDLE);
+    }
     1
 }
 
@@ -169,6 +173,17 @@ fn wait_client_close(h: HANDLE, max_ms: u64) {
     }
 }
 
+/// 子の終了を待つ。待機 API の失敗を終了コード 0 として扱わない。
+fn wait_child(session: &session::Session) -> u32 {
+    match session.wait(session.settings.timeout_secs) {
+        Ok(code) => code,
+        Err(e) => {
+            crate::win::debug_line(&format!("psexec_rs: wait failed: {}", e));
+            e.code() as u32
+        }
+    }
+}
+
 /// サービス本体。SCM 経由でもコンソールからでも同じ処理を通る。
 fn run_body() {
     report(SERVICE_START_PENDING, 0, 0);
@@ -230,7 +245,7 @@ fn run_body() {
         // 切り離し: 子の終了まで待つ。制御パイプ切断では止めない。
         register_reboot_delete(&session.settings.app);
         report(SERVICE_RUNNING, 0, 0);
-        let code = session.wait(session.settings.timeout_secs).unwrap_or(0);
+        let code = wait_child(&session);
         // クライアントは既に去っていることが多い。失敗 (232/109) は無視する。
         let _ = crate::pipes::write_msg(session.control, &session.exit_code_msg(code));
         report(SERVICE_STOP_PENDING, 0, 0);
@@ -246,7 +261,7 @@ fn run_body() {
     report(SERVICE_RUNNING, SERVICE_ACCEPT_STOP, 0);
 
     if !session.settings.dont_wait {
-        let code = session.wait(session.settings.timeout_secs).unwrap_or(0);
+        let code = wait_child(&session);
         let msg = session.exit_code_msg(code);
         let _ = crate::pipes::write_msg(session.control, &msg);
     } else {
