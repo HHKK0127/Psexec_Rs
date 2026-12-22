@@ -46,7 +46,7 @@ fn main() {
     let cli = match parse_command_line_args(&args) {
         Ok(c) => c,
         Err(e) => {
-            psexec_rs::terminal::err_line(&format!("{}", e));
+            psexec_rs::terminal::err_line(&e);
             print_usage();
             exit(EXIT_ARGS);
         }
