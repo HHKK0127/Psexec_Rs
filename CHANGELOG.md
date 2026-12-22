@@ -7,6 +7,7 @@
 ### 変更
 
 - **再現可能ビルド（#088）**: MSVC リンカに `/Brepro` を渡すようにした（`.cargo/config.toml` と `scripts/sync_build.sh` の RUSTFLAGS）。同一環境・同一ソースでの再ビルドで SHA256 が一致することを確認した（`--remap-path-prefix` は既存）。
+- **clippy 警告を整理（#081）**: `cargo clippy --all-targets -- -W clippy::all` の警告 62 件を解消した（機械的修正と、設計上残すものへの理由付き `allow`）。CI に clippy を非ブロッキングで追加した。
 
 ### 修正
 
