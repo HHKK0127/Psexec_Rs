@@ -1039,10 +1039,7 @@ fn run_jobs_parallel(
 /// `psexec.run` の実体。`{ok, exitCode, stdout, stderr, durationMs, host}` を返す。
 /// 失敗も例外にせず `{ok:false, error}` で返す（`mustRun` だけが throw する）。
 /// `opts.encoding`（JS）> `--encoding`（CLI）> `auto` の優先順位で実効値を返す。
-fn resolve_encoding<'a>(
-    opts: &'a Value,
-    default_encoding: crate::encoding::EncMode,
-) -> Result<&'a str, ()> {
+fn resolve_encoding(opts: &Value, default_encoding: crate::encoding::EncMode) -> Result<&str, ()> {
     match opts.get("encoding") {
         None => Ok(default_encoding.as_str()),
         Some(Value::String(s)) if matches!(s.as_str(), "auto" | "utf8" | "cp932" | "raw") => {
@@ -2121,7 +2118,7 @@ mod temp_password_tests {
         // DACL は 1 ACE のみ、フルアクセス（= 所有者だけ）
         let (count, mask) = ace_count_and_mask(&path);
         assert_eq!(count, 1, "DACL should have exactly one ACE");
-        assert_eq!(mask, 0x1F01_FF, "ACE should be FILE_ALL_ACCESS");
+        assert_eq!(mask, 0x001F_01FF, "ACE should be FILE_ALL_ACCESS");
         // drop で残骸を消す
         drop(t);
         assert!(!path.exists(), "temp file must be removed on drop");
