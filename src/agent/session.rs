@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-use windows_sys::Win32::Security::SE_TCB_NAME;
+use windows_sys::Win32::Security::{SECURITY_ATTRIBUTES, SE_TCB_NAME};
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::UI::Shell::{LoadUserProfileW, UnloadUserProfile, PROFILEINFOW};
 
@@ -603,12 +603,17 @@ fn open_nul() -> Result<HANDLE> {
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
     let name = Wide::new("NUL");
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: std::ptr::null_mut(),
+        bInheritHandle: 1,
+    };
     let h = unsafe {
         CreateFileW(
             name.pcwstr(),
             0xC000_0000, // GENERIC_READ | GENERIC_WRITE
             FILE_SHARE_READ | FILE_SHARE_WRITE,
-            std::ptr::null_mut(),
+            &sa,
             OPEN_EXISTING,
             FILE_ATTRIBUTE_NORMAL,
             std::ptr::null_mut(),
