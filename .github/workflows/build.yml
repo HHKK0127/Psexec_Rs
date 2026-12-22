@@ -39,3 +39,7 @@ jobs:
         uses: rustsec/audit-check@v2.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          # cargo-audit 0.23 requires rustc >= 1.95; build/run the audit tool
+          # with the runner's stable toolchain instead of the project's 1.93.1.
+          RUSTUP_TOOLCHAIN: stable
