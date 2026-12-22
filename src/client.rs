@@ -1907,10 +1907,11 @@ fn run_host(
     } else {
         format!(" -parent {}", std::process::id())
     };
+    let name_arg = crate::cli::quote_windows_arg(&name);
     let bin_path = format!(
         "\"{}\" -service -name {} -pipe {}{}{}",
         remote_exe,
-        name,
+        name_arg,
         base,
         parent_arg,
         if detach { " -detach" } else { "" }
