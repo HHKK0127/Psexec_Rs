@@ -24,6 +24,10 @@
 | `#078` read_msg 上限 / 制御パイプ | `MAX_PAYLOAD` 超過で `DisconnectNamedPipe` + Err を返すよう変更。単体テストで `MAX_PAYLOAD+1` の Err/切断と 200KB メッセージの往復を確認（`cargo test --release` 170 passed）。制御パイプ（メッセージモード）のバッファを `MAX_PAYLOAD + 1024` に拡大 |
 | `#079` OutputDebugStringW | 意図的に `session::open` を失敗（長すぎる `-pipe`）させ、DBWIN リスナーで `psexec_rs: session setup failed: CreateNamedPipeW: 指定されたパスが見つかりません。 (os error 3)` を捕捉。`session::start` 失敗・セルフ削除失敗・親監視終了にも 1 行出力 |
 | バッチ 2 soak | `\\127.0.0.1` へ 24 回連続実行（default / `-s` / `-l` 混在）、全回 rc=0、各回および最終回で service 0 / remote exe 0 / pipe 0（`scripts/verify_clean.ps1` OK）。クライアント強制終了テスト: サービス消滅 279ms、exe 削除可能・残骸 0 |
+| `#083` throw null / undefined | `throw null` は code `throw` / message `null` / value `null`、`throw undefined` は code `throw` / message `undefined` / value `"undefined"`（例外抽出失敗時のみ `oom`）。既存のメモリ上限テストの `oom` も維持 |
+| `#084` opts 上限 1 MiB | `js_to_json` のシリアライズ結果が 1,048,576 バイト超で `too_large`（JS 側 catch 時も `e.code === "too_large"`）。上限未満は通過。逆方向 `json_to_js` は既存の `max_body` / `max_response` に委ね追加上限なし |
+| `#085` 組み込み事前捕捉 | グローバル `JSON.stringify` / `JSON.parse` / `String` / `Object.freeze` / `TypeError` / `Error` を差し替えても `psexec.run`・`console.log`・TypeError・throw 抽出・`too_large` が正常。QuickJS 内部 JSON API と非書換プロパティ `__psexecIntrinsics` を使用 |
+| `#086` pause_guard | `McpApi` の手動 pause/resume を廃止し、エンジン側の `Deadline::pause_guard()`（Drop で resume）で `psexec.run` / `runAll` / `hosts` を包む。80ms sleep のダミー API + 40ms JS 予算で、呼び出し中は予算停止・直後の有限ループで誤発火なしを確認。`cargo test --release` 175 passed、`tests/diag.ps1` ALL OK（pass 38） |
 
 ### v1.1.0（2026-12-18）
 
