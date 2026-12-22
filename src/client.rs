@@ -1050,22 +1050,21 @@ struct Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        if self.detach {
-            // 切り離し時はサービスと exe をサービス自身が後始末する
-            return;
-        }
         if !self.service.is_null() {
-            for _ in 0..25 {
-                if scm::stop(self.service, 5_000).is_ok() {
-                    break;
+            if !self.detach {
+                for _ in 0..25 {
+                    if scm::stop(self.service, 5_000).is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
                 }
-                std::thread::sleep(Duration::from_millis(200));
+                // 起動前に失敗した場合など、削除マークが未付与なら付ける
+                scm::mark_delete(self.service);
             }
-            // 起動前に失敗した場合など、削除マークが未付与なら付ける
-            scm::mark_delete(self.service);
+            // detach 成功時も SCM ハンドルは閉じる（サービス本体の後始末はサービス側）。
             scm::close(self.service);
         }
-        if self.copied {
+        if self.copied && !self.detach {
             let path = format!("\\\\{}\\ADMIN$\\{}.exe", self.host, self.name);
             delete_guard_exe(&path);
         }
@@ -1851,7 +1850,8 @@ fn run_host(
         name: exe_base.clone(),
         service: std::ptr::null_mut(),
         copied: true,
-        detach,
+        // 起動確認まで成功したときだけ detach を有効にする。
+        detach: false,
     };
 
     // -i はサービスを LocalSystem で動かす必要がある（WTSQueryUserToken のため）。
@@ -1981,7 +1981,6 @@ fn run_host(
         }
         // 起動を確認できなかったので、クライアントが後始末する
         hlog!("[!] 起動を確認できませんでした（exit={}）", started);
-        guard.detach = false;
         drop(guard);
         drop(session);
         let cap = Capture {
@@ -2000,6 +1999,7 @@ fn run_host(
 
     if detach {
         // 切り離し: 起動確認だけして復帰する。後始末はサービス側が行う。
+        guard.detach = true;
         for h in [control, stdin, stdout, stderr] {
             pipes::disconnect(h);
             pipes::close(h);
