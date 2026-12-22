@@ -102,8 +102,7 @@ fn should_show(
 /// ホスト名やラベルを ASCII 印字可能文字だけに落とす（最大 `LABEL_MAX` 文字）。
 fn ascii_label(s: &str) -> String {
     let mut out = String::new();
-    let mut n = 0usize;
-    for ch in s.chars() {
+    for (n, ch) in s.chars().enumerate() {
         if n >= LABEL_MAX {
             break;
         }
@@ -112,7 +111,6 @@ fn ascii_label(s: &str) -> String {
         } else {
             '?'
         });
-        n += 1;
     }
     if out.is_empty() {
         out.push('?');
