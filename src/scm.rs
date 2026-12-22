@@ -2,6 +2,10 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_MORE_DATA, ERROR_SERVICE_ALREADY_RUNNING,
     ERROR_SERVICE_NOT_ACTIVE,
 };
+use windows_sys::Win32::Security::{
+    ImpersonateLoggedOnUser, LogonUserW, RevertToSelf, LOGON32_LOGON_NEW_CREDENTIALS,
+    LOGON32_PROVIDER_DEFAULT,
+};
 use windows_sys::Win32::Storage::FileSystem::DELETE;
 use windows_sys::Win32::System::Services::{
     CloseServiceHandle, ControlService, CreateServiceW, DeleteService, EnumServicesStatusExW,
@@ -25,8 +29,85 @@ fn bad(h: SC_HANDLE) -> bool {
 
 pub struct Scm(SC_HANDLE);
 
+/// リモート SCM 接続の間だけ `-u` の資格情報でスレッドを偽装する（Drop で復帰）。
+struct Impersonation {
+    token: windows_sys::Win32::Foundation::HANDLE,
+}
+
+impl Impersonation {
+    fn logon(user: &str, pass: &str) -> Result<Self> {
+        let (domain, name) = match user.split_once('\\') {
+            Some((d, u)) => (Some(d), u),
+            None => (None, user),
+        };
+        let name_w = Wide::new(name);
+        let domain_w = domain.map(Wide::new);
+        let pass_w = zeroize::Zeroizing::new(Wide::new(pass));
+        let mut token: windows_sys::Win32::Foundation::HANDLE = std::ptr::null_mut();
+        let ok = unsafe {
+            LogonUserW(
+                name_w.pcwstr(),
+                domain_w
+                    .as_ref()
+                    .map(|w| w.pcwstr())
+                    .unwrap_or(std::ptr::null()),
+                pass_w.pcwstr(),
+                LOGON32_LOGON_NEW_CREDENTIALS,
+                LOGON32_PROVIDER_DEFAULT,
+                &mut token,
+            )
+        };
+        if ok == 0 {
+            return Err(PsexecRsError::Auth(format!(
+                "LogonUserW({}): {}",
+                user,
+                std::io::Error::from_raw_os_error(crate::win::last_error() as i32)
+            )));
+        }
+        if unsafe { ImpersonateLoggedOnUser(token) } == 0 {
+            let code = crate::win::last_error();
+            unsafe {
+                CloseHandle(token);
+            }
+            return Err(PsexecRsError::Auth(format!(
+                "ImpersonateLoggedOnUser({}): {}",
+                user,
+                std::io::Error::from_raw_os_error(code as i32)
+            )));
+        }
+        Ok(Self { token })
+    }
+}
+
+impl Drop for Impersonation {
+    fn drop(&mut self) {
+        unsafe {
+            RevertToSelf();
+            CloseHandle(self.token);
+        }
+    }
+}
+
+/// 接続先が自分自身（ローカル SCM）か。ローカルでは -u の偽装を使わない。
+fn is_local_host(host: &str) -> bool {
+    let h = host.trim().trim_start_matches('\\').to_ascii_lowercase();
+    if matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]") {
+        return true;
+    }
+    std::env::var("COMPUTERNAME")
+        .map(|n| h == n.to_ascii_lowercase())
+        .unwrap_or(false)
+}
+
 impl Scm {
-    pub fn connect(host: Option<&str>) -> Result<Self> {
+    /// リモート SCM に接続する。`-u` が指定されていれば、その資格情報で
+    /// `LOGON32_LOGON_NEW_CREDENTIALS` のトークンを作って SCM 接続だけ偽装する
+    /// （Windows のリモート SCM は SMB セッションではなく呼び出し元トークンで認証されるため）。
+    pub fn connect(host: Option<&str>, user: Option<&str>, pass: Option<&str>) -> Result<Self> {
+        let _imp = match (host, user, pass) {
+            (Some(h), Some(u), Some(p)) if !is_local_host(h) => Some(Impersonation::logon(u, p)?),
+            _ => None,
+        };
         let w = host.map(Wide::new);
         let h = unsafe {
             OpenSCManagerW(
@@ -42,6 +123,19 @@ impl Scm {
             ));
         }
         Ok(Self(h))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_host_detection() {
+        assert!(is_local_host("127.0.0.1"));
+        assert!(is_local_host("\\\\localhost"));
+        assert!(is_local_host("::1"));
+        assert!(!is_local_host("KAI-BALDUR"));
     }
 }
 

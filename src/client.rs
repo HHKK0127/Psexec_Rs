@@ -1720,7 +1720,7 @@ fn run_host(
     tr.mark("connect");
 
     // SCM 接続は先に済ませ、同じハンドルを sweep スレッドでも使う（接続の重複を避ける）。
-    let scm = Scm::connect(Some(host))?;
+    let scm = Scm::connect(Some(host), opts.user.as_deref(), password)?;
     tr.mark("scm");
     let scm_raw = scm.raw();
 

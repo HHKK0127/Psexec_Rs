@@ -10,6 +10,7 @@
 
 ### 修正
 
+- **リモート SCM 接続で `-u` の資格情報を使う（#062）**: `-u` 指定時（ローカル以外）に `LogonUserW(LOGON32_LOGON_NEW_CREDENTIALS)` + `ImpersonateLoggedOnUser` で SCM 接続を偽装し、SMB と SCM の認証主体を一致させた。DC では `-u` アカウントにサービスログオン権がない場合 `StartServiceW` 1069 になるため `-s`（SYSTEM サービス）を併用する。
 - **失敗した run の孤児サービス exe を sweep で回収する（#064）**: `known.txt` に載る前に中断して残った `C:\Windows\psexec_rs_*.exe`（作成から 60 秒以上）を sweep で削除するようにした。実行中で削除できないファイルは無視する。
 
 ## [1.1.1] - 2026-12-22
