@@ -324,42 +324,44 @@ impl Session {
             // USERPROFILE は ProfileList から引ける）。LoadUserProfileW だけをスキップする。
             let t = self.caller.token();
             let mut block: *mut c_void = std::ptr::null_mut();
-            if unsafe { CreateEnvironmentBlock(&mut block, t, 0) } != 0 {
-                // プロファイル未ロードのトークン（ネットワークログオン）では
-                // LOCALAPPDATA が無いので、既定ではロードしてから作り直す。
-                if !self.settings.no_profile && !env_block_has(block, "LOCALAPPDATA=") {
-                    if let Ok(acct) = token::account_name(t) {
-                        let mut name_w = Wide::new(&acct);
-                        let mut pi = PROFILEINFOW {
-                            dwSize: std::mem::size_of::<PROFILEINFOW>() as u32,
-                            dwFlags: 1, // PI_NOUI
-                            lpUserName: name_w.pwstr(),
-                            lpProfilePath: std::ptr::null_mut(),
-                            lpDefaultPath: std::ptr::null_mut(),
-                            lpServerName: std::ptr::null_mut(),
-                            lpPolicyPath: std::ptr::null_mut(),
-                            hProfile: std::ptr::null_mut(),
-                        };
-                        // LoadUserProfileW は SeRestorePrivilege / SeBackupPrivilege が
-                        // 有効でないと一時プロファイルになる（LocalSystem でも既定は無効）。
-                        let _ =
-                            token::enable_privilege(windows_sys::Win32::Security::SE_RESTORE_NAME);
-                        let _ =
-                            token::enable_privilege(windows_sys::Win32::Security::SE_BACKUP_NAME);
-                        if unsafe { LoadUserProfileW(t, &mut pi) } != 0 && !pi.hProfile.is_null() {
-                            self.loaded_profile = Some(pi.hProfile);
-                            let mut block2: *mut c_void = std::ptr::null_mut();
-                            if unsafe { CreateEnvironmentBlock(&mut block2, t, 0) } != 0 {
-                                unsafe {
-                                    DestroyEnvironmentBlock(block);
-                                }
-                                block = block2;
+            if unsafe { CreateEnvironmentBlock(&mut block, t, 0) } == 0 {
+                return Err(PsexecRsError::win32_exit(
+                    "CreateEnvironmentBlock",
+                    EXIT_REMOTE_SPAWN,
+                ));
+            }
+            // プロファイル未ロードのトークン（ネットワークログオン）では
+            // LOCALAPPDATA が無いので、既定ではロードしてから作り直す。
+            if !self.settings.no_profile && !env_block_has(block, "LOCALAPPDATA=") {
+                if let Ok(acct) = token::account_name(t) {
+                    let mut name_w = Wide::new(&acct);
+                    let mut pi = PROFILEINFOW {
+                        dwSize: std::mem::size_of::<PROFILEINFOW>() as u32,
+                        dwFlags: 1, // PI_NOUI
+                        lpUserName: name_w.pwstr(),
+                        lpProfilePath: std::ptr::null_mut(),
+                        lpDefaultPath: std::ptr::null_mut(),
+                        lpServerName: std::ptr::null_mut(),
+                        lpPolicyPath: std::ptr::null_mut(),
+                        hProfile: std::ptr::null_mut(),
+                    };
+                    // LoadUserProfileW は SeRestorePrivilege / SeBackupPrivilege が
+                    // 有効でないと一時プロファイルになる（LocalSystem でも既定は無効）。
+                    let _ = token::enable_privilege(windows_sys::Win32::Security::SE_RESTORE_NAME);
+                    let _ = token::enable_privilege(windows_sys::Win32::Security::SE_BACKUP_NAME);
+                    if unsafe { LoadUserProfileW(t, &mut pi) } != 0 && !pi.hProfile.is_null() {
+                        self.loaded_profile = Some(pi.hProfile);
+                        let mut block2: *mut c_void = std::ptr::null_mut();
+                        if unsafe { CreateEnvironmentBlock(&mut block2, t, 0) } != 0 {
+                            unsafe {
+                                DestroyEnvironmentBlock(block);
                             }
+                            block = block2;
                         }
                     }
                 }
-                env = block;
             }
+            env = block;
             Some(t)
         };
 
