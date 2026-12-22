@@ -25,10 +25,9 @@ jobs:
           components: rustfmt, clippy
       - name: Format check
         run: cargo fmt --check
-      # Non-blocking: report clippy warnings without failing the build.
-      # Switch to -D warnings after one release confirms 0 warnings.
-      - name: Clippy (non-blocking)
-        run: cargo clippy --all-targets -- -W clippy::all
+      # Blocking: 1.1.2 shipped with 0 clippy warnings, so treat warnings as errors.
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings -W clippy::all
       - name: Build
         run: cargo build --release
       - name: Test
