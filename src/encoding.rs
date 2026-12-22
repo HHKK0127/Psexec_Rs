@@ -17,18 +17,13 @@
 use windows_sys::Win32::Globalization::{MultiByteToWideChar, WideCharToMultiByte, CP_UTF8};
 
 /// `--encoding` の値。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EncMode {
+    #[default]
     Auto,
     Utf8,
     Cp932,
     Raw,
-}
-
-impl Default for EncMode {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 impl EncMode {
