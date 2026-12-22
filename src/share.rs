@@ -148,7 +148,7 @@ fn connect_one(
     // drop でゼロ化される（早期 return でも潰れる）
     let pass_w = pass.map(|p| zeroize::Zeroizing::new(Wide::new(p)));
 
-    let mut nr = NETRESOURCEW {
+    let nr = NETRESOURCEW {
         dwScope: 0,
         dwType: kind,
         dwDisplayType: 0,
@@ -161,7 +161,7 @@ fn connect_one(
 
     let rc = unsafe {
         WNetAddConnection2W(
-            &mut nr,
+            &nr,
             pass_w
                 .as_ref()
                 .map(|w| w.pcwstr())
@@ -493,15 +493,7 @@ impl Session {
         let unc = format!("\\\\{}\\ADMIN$\\{}", self.host, remote_name);
         let exists = write_time(&unc).is_some();
 
-        let need_copy = if force {
-            true
-        } else if !exists {
-            true
-        } else if version_check {
-            local_newer(&local_str, &unc)
-        } else {
-            false
-        };
+        let need_copy = force || !exists || (version_check && local_newer(&local_str, &unc));
 
         if need_copy {
             self.copy_file(local, remote_name, true, expect_hash)?;
