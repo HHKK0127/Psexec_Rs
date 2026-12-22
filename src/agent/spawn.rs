@@ -1,3 +1,10 @@
+//! サービス側での子プロセス起動（トークン・コンソール・優先度・ジョブ）。
+//!
+//! 公開関数は呼び出し側が管理する有効な HANDLE を受け取る。`unsafe fn` にすると
+//! 同じ前提を全呼び出し元の `unsafe` ブロックへ押し広げるだけで、実際の安全境界は
+//! 変わらないため、このモジュールでは lint を許可する。
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
@@ -355,7 +362,7 @@ fn set_io_priority_very_low(process: HANDLE) {
         if h.is_null() {
             return;
         }
-        let Some(addr) = GetProcAddress(h, b"NtSetInformationProcess\0".as_ptr()) else {
+        let Some(addr) = GetProcAddress(h, c"NtSetInformationProcess".as_ptr() as *const u8) else {
             return;
         };
         let f: NtSetInformationProcess = std::mem::transmute(addr);
