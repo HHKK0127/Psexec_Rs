@@ -976,16 +976,18 @@ fn classify<'js>(
         return JsError::new(code, cap_text(&scrub_paths(&s), 4096));
     }
     let thrown = ctx.catch();
-    // QuickJS の OOM では catch が null を返す（例外値を作る余裕がない）。
-    // メモリ上限を設定しているときだけ oom とみなす。
-    if mem_limited && (thrown.is_null() || thrown.is_undefined()) {
-        let mut err = JsError::new("oom", "out of memory");
-        err.stack = None; // stack 抽出は失敗し得る。取れなければ null。
-        return err;
-    }
-    let meta_raw = extract
-        .call::<_, String>((thrown,))
-        .unwrap_or_else(|_| "{}".to_string());
+    // 例外値の抽出は事前コンパイルした関数で行う。OOM などで抽出自体が失敗したら
+    // メモリ上限がある場合に限り oom とみなす。null / undefined の throw は
+    // 抽出に成功して isError:false になるので、本物の throw として扱う。
+    let meta_raw = match extract.call::<_, String>((thrown,)) {
+        Ok(s) => s,
+        Err(_) if mem_limited => {
+            let mut err = JsError::new("oom", "out of memory");
+            err.stack = None;
+            return err;
+        }
+        Err(_) => "{}".to_string(),
+    };
     let meta: Value = serde_json::from_str(&meta_raw).unwrap_or_else(|_| serde_json::json!({}));
     let is_error = meta.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
     let name = meta
@@ -1251,6 +1253,18 @@ mod tests {
         let e = run_js("throw 10n").unwrap_err();
         assert_eq!(e.code, "throw");
         assert_eq!(e.value, Some(serde_json::json!("10")));
+    }
+
+    #[test]
+    fn throw_of_null_and_undefined_is_not_oom() {
+        let e = run_js("throw null").unwrap_err();
+        assert_eq!(e.code, "throw");
+        assert_eq!(e.message, "null");
+        assert_eq!(e.value, Some(Value::Null));
+        let e = run_js("throw undefined").unwrap_err();
+        assert_eq!(e.code, "throw");
+        assert_eq!(e.message, "undefined");
+        assert_eq!(e.value, Some(serde_json::json!("undefined")));
     }
 
     #[test]
