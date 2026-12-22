@@ -392,7 +392,7 @@ pub fn render_cli_frame(script: &str, err: &JsError, cfg: &RenderConfig, path: &
     }
     let ctx = cfg.context_lines;
     let start = line.saturating_sub(ctx).max(1);
-    let end = (line + ctx).min(lines.len());
+    let end = line.saturating_add(ctx).min(lines.len());
     let slice = &lines[start - 1..end];
     let source = slice.join("\n");
 
