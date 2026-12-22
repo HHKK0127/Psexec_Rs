@@ -6,6 +6,7 @@
 
 ### 修正
 
+- **`psexec.*` に渡す opts の上限（1 MiB）を設ける（#084）**: `js_to_json` のシリアライズ結果が 1 MiB を超えたら `too_large` エラーにする（JS 側で catch した場合も `e.code === "too_large"`）。逆方向の `json_to_js` は既存の `max_body` / `max_response` に委ね、追加の上限は設けない。
 - **`throw null` / `throw undefined` が oom に誤分類されるのを直す（#083）**: 例外値の抽出に失敗したときだけ `oom` とみなし、抽出に成功して `isError:false` の null / undefined は通常の `throw`（`message` は `"null"` / `"undefined"`、`value` は `null` / `"undefined"`）として返すようにした。
 - **サービス側の致命的失敗を OutputDebugStringW に記録する（#079）**: `session::open` / `session::start` の失敗、セルフ削除ヘルパーの失敗、親監視による終了（`0xE0000001`）で `OutputDebugStringW` に 1 行残すようにした。
 - **制御メッセージの上限超過を致命的エラーにする（#078）**: `read_msg` で `MAX_PAYLOAD` を超えたら続きを読まずに `DisconnectNamedPipe` してエラーを返すようにした（従来は切り詰めて desync し得た）。制御パイプ（メッセージモード）のバッファを `MAX_PAYLOAD + 1024` に広げ、64KB を超える制御メッセージも送受信できるようにした。

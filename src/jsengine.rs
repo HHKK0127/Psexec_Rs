@@ -23,6 +23,10 @@ use serde_json::Value;
 /// 十分大きく取り、ホスト側のスタックで先に落ちないようにする。
 const THREAD_STACK: usize = 8 * 1024 * 1024;
 
+/// `psexec.*` に渡す opts（JS → ホスト）の JSON シリアライズ上限（1 MiB）。
+/// 超えたら `too_large` で失敗させる（巨大な opts をホスト側へ持ち込まない）。
+const MAX_JS_TO_JSON: usize = 1024 * 1024;
+
 /// 2 本の予算を管理する。
 ///
 /// - **JS 予算**（`--mcp-js-time-limit`）: 割り込みハンドラが JS 実行中だけ見る。
@@ -838,13 +842,34 @@ fn throw_type_error<'js>(
     )
 }
 
+/// `too_large` コード付きの Error を作る（JS 側で catch した場合も code を読める）。
+fn throw_too_large<'js>(
+    ctx: &rquickjs::Ctx<'js>,
+    msg: &str,
+) -> Result<rquickjs::Value<'js>, rquickjs::Error> {
+    let ctor: rquickjs::Function =
+        ctx.eval("(m) => { const e = new Error(m); e.code = 'too_large'; return e; }")?;
+    let obj: rquickjs::Object = ctor.call((msg.to_string(),))?;
+    Ok(obj.into())
+}
+
 /// JS の値を JSON へ（`JSON.stringify` をエンジンにやらせる）。
+/// シリアライズ結果が `MAX_JS_TO_JSON` を超えたら `too_large` を throw する。
 fn js_to_json<'js>(
     ctx: &rquickjs::Ctx<'js>,
     v: rquickjs::Value<'js>,
 ) -> Result<Value, rquickjs::Error> {
     let stringify: rquickjs::Function = ctx.eval("(v) => JSON.stringify(v)")?;
     let s: String = stringify.call((v,))?;
+    if s.len() > MAX_JS_TO_JSON {
+        let msg = format!(
+            "opts is too large: {} bytes (limit {})",
+            s.len(),
+            MAX_JS_TO_JSON
+        );
+        let e = throw_too_large(ctx, &msg)?;
+        return Err(ctx.throw(e));
+    }
     Ok(serde_json::from_str(&s).unwrap_or(Value::Null))
 }
 
@@ -868,10 +893,11 @@ fn js_err(e: rquickjs::Error) -> JsError {
 const EXTRACT_FN_SRC: &str = r#"(e) => {
   var isErr = false;
   try { isErr = (e instanceof Error); } catch (_) { isErr = false; }
-  var nm = null, msg = null, st = null, vkind = null, vtext = null;
+  var nm = null, msg = null, st = null, cd = null, vkind = null, vtext = null;
   try { if (e && e.name) nm = String(e.name); } catch (_) {}
   try { if (e && e.message) msg = String(e.message); } catch (_) {}
   try { if (e && e.stack) st = String(e.stack); } catch (_) {}
+  try { if (e && e.code) cd = String(e.code); } catch (_) {}
   if (!isErr) {
     var j, ok = true;
     try { j = JSON.stringify(e); } catch (_) { ok = false; }
@@ -887,7 +913,7 @@ const EXTRACT_FN_SRC: &str = r#"(e) => {
       }
     }
   }
-  return JSON.stringify({isError: isErr, name: nm, message: msg, stack: st, valueKind: vkind, valueText: vtext});
+  return JSON.stringify({isError: isErr, name: nm, message: msg, stack: st, code: cd, valueKind: vkind, valueText: vtext});
 }"#;
 
 /// スタックを整形する。戻り値は `(整形済みスタック, 最初の位置)`。
@@ -1029,7 +1055,10 @@ fn classify<'js>(
 
     let lower = message.to_lowercase();
     let name_lower = name.as_deref().unwrap_or("").to_lowercase();
-    let code = if lower.contains("out of memory") {
+    let custom_code = meta.get("code").and_then(|v| v.as_str());
+    let code = if custom_code == Some("too_large") {
+        "too_large"
+    } else if lower.contains("out of memory") {
         "oom"
     } else if name_lower == "syntaxerror" {
         "syntax"
@@ -1253,6 +1282,24 @@ mod tests {
         let e = run_js("throw 10n").unwrap_err();
         assert_eq!(e.code, "throw");
         assert_eq!(e.value, Some(serde_json::json!("10")));
+    }
+
+    #[test]
+    fn opts_over_1mb_is_too_large() {
+        let e = run_js("psexec.run({host:'h', args:'x'.repeat(1048576)})").unwrap_err();
+        assert_eq!(e.code, "too_large");
+        assert!(e.message.contains("too large"), "message was: {}", e.message);
+
+        // JS 側で catch した場合も code が too_large として読める。
+        let o = run_js(
+            "try { psexec.run({host:'h', args:'x'.repeat(1048576)}) } catch (e) { e.code }",
+        )
+        .expect("run");
+        assert_eq!(o.value, serde_json::json!("too_large"));
+
+        // 上限未満は通る。
+        let o = run_js("psexec.run({host:'h', args:'x'.repeat(1000000)}); 'ok'").expect("run");
+        assert_eq!(o.value, serde_json::json!("ok"));
     }
 
     #[test]
