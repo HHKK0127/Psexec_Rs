@@ -4,7 +4,7 @@
 //! 再起動時削除のうち、対応ファイルが既に存在しない（＝無意味な）エントリだけを
 //! 取り除く。他製品のエントリや順序は変えない。
 
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE,
@@ -15,8 +15,16 @@ use crate::win::Wide;
 
 const SUBKEY: &str = "SYSTEM\\CurrentControlSet\\Control\\Session Manager";
 const VALUE: &str = "PendingFileRenameOperations";
-/// 我々が転送・配置するファイルの接頭辞（`\??\` を除いた形）。
+/// 我々が転送・配置するファイルの接頭辞（`\??\` を除いた形）のフォールバック。
 const PREFIX: &str = "C:\\Windows\\psexec_rs_";
+
+fn windows_prefix() -> String {
+    std::env::var("SystemRoot")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("{}\\psexec_rs_", s.trim_end_matches('\\')))
+        .unwrap_or_else(|| PREFIX.to_string())
+}
 
 /// 無意味になった自ツールの再起動時削除エントリを取り除く。失敗は無視する。
 pub fn sweep() {
@@ -147,15 +155,24 @@ fn should_remove(src: &str) -> bool {
     let Some(path) = s.strip_prefix("\\??\\") else {
         return false;
     };
-    // パスは大文字小文字を問わない。
-    let Some(head) = path.get(..PREFIX.len()) else {
+    // パスは大文字小文字を問わない。Windows ディレクトリは SystemRoot に従う。
+    let prefix = windows_prefix();
+    let Some(head) = path.get(..prefix.len()) else {
         return false;
     };
-    if !head.eq_ignore_ascii_case(PREFIX) {
+    if !head.eq_ignore_ascii_case(&prefix) {
         return false;
     }
     let w = Wide::new(path);
-    unsafe { GetFileAttributesW(w.pcwstr()) == INVALID_FILE_ATTRIBUTES }
+    let attrs = unsafe { GetFileAttributesW(w.pcwstr()) };
+    if attrs != INVALID_FILE_ATTRIBUTES {
+        return false;
+    }
+    // アクセス拒否などで属性を取得できない場合は、存在しないと断定しない。
+    matches!(
+        crate::win::last_error(),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND
+    )
 }
 
 #[cfg(test)]
