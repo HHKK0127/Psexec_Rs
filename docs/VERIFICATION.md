@@ -28,6 +28,9 @@
 | `#084` opts 上限 1 MiB | `js_to_json` のシリアライズ結果が 1,048,576 バイト超で `too_large`（JS 側 catch 時も `e.code === "too_large"`）。上限未満は通過。逆方向 `json_to_js` は既存の `max_body` / `max_response` に委ね追加上限なし |
 | `#085` 組み込み事前捕捉 | グローバル `JSON.stringify` / `JSON.parse` / `String` / `Object.freeze` / `TypeError` / `Error` を差し替えても `psexec.run`・`console.log`・TypeError・throw 抽出・`too_large` が正常。QuickJS 内部 JSON API と非書換プロパティ `__psexecIntrinsics` を使用 |
 | `#086` pause_guard | `McpApi` の手動 pause/resume を廃止し、エンジン側の `Deadline::pause_guard()`（Drop で resume）で `psexec.run` / `runAll` / `hosts` を包む。80ms sleep のダミー API + 40ms JS 予算で、呼び出し中は予算停止・直後の有限ループで誤発火なしを確認。`cargo test --release` 175 passed、`tests/diag.ps1` ALL OK（pass 38） |
+| `#087` mcp `--encoding` | `--encoding cp932 mcp --eval` と `mcp --encoding=cp932 --eval` の両方で rc=0・JSON 正常、不正値 `bogus` は rc=-2。`opts.encoding`（JS）> `--encoding`（CLI）> `auto` の 3 段を単体テストで固定。`psexec.hosts` 非適用、`--help` に MCP 節、`docs/MCP.md` に優先順位を明記 |
+| `#080` `--allow-host` 警告 | 未指定: `mcp --eval` の stderr に 1 行警告、stdout JSON の `return` は 3 で一致。`--allow-host *` 明示時は stderr 空。`cargo test --release` 177 passed、`tests/diag.ps1` ALL OK（pass 40） |
+| `#082` 脅威モデル | `docs/THREAT_MODEL.md` を追加（資産・境界・認証の有無・成立しない攻撃・前提のリスク・将来の改善。クライアントがサーバを認証しないことを制約として明記） |
 
 ### v1.1.0（2026-12-18）
 
