@@ -758,7 +758,7 @@ pub(crate) fn enumerate_hosts() -> Result<Vec<String>> {
     }
 }
 
-/// `\\host\ADMIN$` の古い転送ファイル（`psexec_rs_*_*`、mtime が 1 時間より前）を削除する。
+/// `\\host\ADMIN$` の古い転送ファイル（`psexec_rs_*_*`、作成から 1 時間より前）を削除する。
 /// 削除失敗は無視する。1 個以上消したら stderr に 1 行出す。
 ///
 /// サービス本体 `psexec_rs_<hex>.exe` は `_` を含まないためパターンに一致せず対象外。
@@ -781,7 +781,8 @@ fn sweep_old_files(host: &str) {
             return;
         }
         loop {
-            if filetime_u64(fd.ftLastWriteTime) < threshold {
+            // CopyFileW は元ファイルの mtime を引き継ぐため、作成時刻で判定する。
+            if filetime_u64(fd.ftCreationTime) < threshold {
                 let name = win::from_wide_ptr(fd.cFileName.as_ptr());
                 let path = format!("\\\\{}\\ADMIN$\\{}", host, name);
                 let path_w = Wide::new(&path);
@@ -800,6 +801,20 @@ fn sweep_old_files(host: &str) {
     if count > 0 {
         crate::log_debug!("[debug] old transfer files deleted: {}", count);
     }
+}
+
+/// サービス本体の exe 名（`psexec_rs_<8hex>.exe` / `psexec_rs_d_<8hex>.exe`）か。
+/// `-c` のアプリ転送（`psexec_rs_<hash>_<name>`）を巻き込まないために厳密に判定する。
+fn is_service_exe_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix(SERVICE_PREFIX) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_suffix(".exe") else {
+        return false;
+    };
+    let rest = rest.strip_prefix("d_").unwrap_or(rest);
+    rest.len() == 8 && rest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// サービス本体の孤児 exe（`psexec_rs_*.exe`）を掃除する。
@@ -827,8 +842,8 @@ fn sweep_orphan_service_exes(host: &str, now_ft: u64) -> u32 {
             return 0;
         }
         loop {
-            if filetime_u64(fd.ftCreationTime) <= cutoff {
-                let name = win::from_wide_ptr(fd.cFileName.as_ptr());
+            let name = win::from_wide_ptr(fd.cFileName.as_ptr());
+            if is_service_exe_name(&name) && filetime_u64(fd.ftCreationTime) <= cutoff {
                 let path = format!("\\\\{}\\ADMIN$\\{}", host, name);
                 let path_w = Wide::new(&path);
                 if DeleteFileW(path_w.pcwstr()) != 0 {
@@ -2105,6 +2120,14 @@ fn run_host(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_exe_name_filter_excludes_app_copies() {
+        assert!(is_service_exe_name("psexec_rs_deadbeef.exe"));
+        assert!(is_service_exe_name("psexec_rs_d_deadbeef.exe"));
+        assert!(!is_service_exe_name("psexec_rs_12345678_cmd.exe"));
+        assert!(!is_service_exe_name("psexec_rs_orphanunk03.exe"));
+    }
 
     #[test]
     fn test_normalize_hosts_sorts_and_dedupes() {

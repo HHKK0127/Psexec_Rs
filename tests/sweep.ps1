@@ -160,7 +160,7 @@ try {
     } else { Bad "8 delete failure rc=$rc exists=$(Test-Path -LiteralPath $plock) lines=$($lines -join ',')" }
 
     # --- 9. unknown orphan service exe (not in known.txt) older than 60s -> swept
-    $eu = 'psexec_rs_orphanunk03'
+    $eu = 'psexec_rs_deadbeef'
     $pu = $adminUnc + '\' + $eu + '.exe'
     [IO.File]::WriteAllText($pu, 'old')
     (Get-Item -LiteralPath $pu).CreationTime = (Get-Date).AddSeconds(-120)
@@ -171,7 +171,7 @@ try {
     } else { Bad "9 unknown old exe rc=$rc exists=$(Test-Path -LiteralPath $pu)" }
 
     # --- 10. new unknown orphan service exe (<60s) is kept
-    $eun = 'psexec_rs_orphanunk04'
+    $eun = 'psexec_rs_feedface'
     $pun = $adminUnc + '\' + $eun + '.exe'
     [IO.File]::WriteAllText($pun, 'new')
     (Get-Item -LiteralPath $pun).CreationTime = (Get-Date)
@@ -185,7 +185,7 @@ finally {
     foreach ($n in @('psexec_rs_orph_test1', 'sweep_custom_r_0001', 'sweep_foreign_orph_01', 'sweep_stale_24h_01', 'sweep_known_orphan_02')) {
         if (Has-Svc $n) { Del-Svc $n }
     }
-    foreach ($e in @('psexec_rs_orphanexeold.exe', 'psexec_rs_orphanexenew.exe', 'psexec_rs_orphanexelock.exe', 'psexec_rs_orphanunk03.exe', 'psexec_rs_orphanunk04.exe')) {
+    foreach ($e in @('psexec_rs_orphanexeold.exe', 'psexec_rs_orphanexenew.exe', 'psexec_rs_orphanexelock.exe', 'psexec_rs_deadbeef.exe', 'psexec_rs_feedface.exe')) {
         $p = '\\127.0.0.1\ADMIN$\' + $e
         if (Test-Path -LiteralPath $p) { [IO.File]::Delete($p) }
     }
