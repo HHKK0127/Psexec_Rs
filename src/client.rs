@@ -1979,14 +1979,48 @@ fn run_host(
 
     let control = pipes::connect_client(&pipe("ctl"), Direction::Duplex, connect_timeout)?;
     tr.mark("pipe-ctl");
-    pipes::write_msg(control, &settings.to_msg(std::process::id()))?;
+    if let Err(e) = pipes::write_msg(control, &settings.to_msg(std::process::id())) {
+        pipes::close(control);
+        return Err(e);
+    }
 
-    let stdin = pipes::connect_client(&pipe("in"), Direction::ToService, connect_timeout)?;
-    let stdout = pipes::connect_client(&pipe("out"), Direction::FromService, connect_timeout)?;
-    let stderr = pipes::connect_client(&pipe("err"), Direction::FromService, connect_timeout)?;
+    let stdin = match pipes::connect_client(&pipe("in"), Direction::ToService, connect_timeout) {
+        Ok(h) => h,
+        Err(e) => {
+            pipes::close(control);
+            return Err(e);
+        }
+    };
+    let stdout = match pipes::connect_client(&pipe("out"), Direction::FromService, connect_timeout)
+    {
+        Ok(h) => h,
+        Err(e) => {
+            pipes::close(control);
+            pipes::close(stdin);
+            return Err(e);
+        }
+    };
+    let stderr = match pipes::connect_client(&pipe("err"), Direction::FromService, connect_timeout)
+    {
+        Ok(h) => h,
+        Err(e) => {
+            for h in [control, stdin, stdout] {
+                pipes::close(h);
+            }
+            return Err(e);
+        }
+    };
     tr.mark("pipe-stdio");
 
-    let reply = pipes::read_msg(control)?;
+    let reply = match pipes::read_msg(control) {
+        Ok(r) => r,
+        Err(e) => {
+            for h in [control, stdin, stdout, stderr] {
+                pipes::close(h);
+            }
+            return Err(e);
+        }
+    };
     tr.mark("settings-ok");
     if reply.msg_id != MSGID_OK {
         let text = reply
