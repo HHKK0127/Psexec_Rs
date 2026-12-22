@@ -1,3 +1,10 @@
+//! Windows サービスマネージャ（SCM）操作（接続・サービス作成・起動・停止・列挙）。
+//!
+//! 公開関数は呼び出し側が管理する有効な SC_HANDLE を受け取る。`unsafe fn` にすると
+//! 同じ前提を全呼び出し元の `unsafe` ブロックへ押し広げるだけで、実際の安全境界は
+//! 変わらないため、このモジュールでは lint を許可する。
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_MORE_DATA, ERROR_SERVICE_ALREADY_RUNNING,
     ERROR_SERVICE_NOT_ACTIVE,
@@ -314,7 +321,7 @@ fn service_bin_path(service: SC_HANDLE) -> Option<String> {
         return None;
     }
     // 8 バイト境界を保証するため u64 単位で確保する。
-    let mut buf = vec![0u64; (needed as usize + 7) / 8];
+    let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
     if unsafe {
         QueryServiceConfigW(
             service,
