@@ -29,12 +29,11 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 
 use crate::error::{PsexecRsError, Result, EXIT_PIPE_COMM};
-use crate::proto::RemMsg;
+use crate::proto::{DecodeError, RemMsg, MAX_MESSAGE_LEN, MAX_PAYLOAD};
 use crate::win::Wide;
 
 const BUF: usize = 64 * 1024;
 /// 制御メッセージの上限。超えたら切断して致命的エラーにする。
-const MAX_PAYLOAD: usize = 1024 * 1024;
 /// 制御パイプ（メッセージモード）の送受信バッファ。MAX_PAYLOAD の本文に
 /// ヘッダを足した 1 メッセージが収まる大きさにする（64KB だと WriteFile が
 /// ERROR_MORE_DATA になり得る）。
@@ -162,7 +161,9 @@ pub fn create(name: &str, dir: Direction, sd: &mut PipeSd) -> Result<HANDLE> {
     let sa = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: sd.as_ptr(),
-        bInheritHandle: 1,
+        // 制御パイプ（Duplex）は子プロセスへ継承させない。stdin/stdout/stderr だけが
+        // CreateProcess に継承される必要がある。
+        bInheritHandle: if dir == Direction::Duplex { 0 } else { 1 },
     };
 
     let buf_size = if dir == Direction::Duplex {
@@ -277,16 +278,16 @@ pub fn read_msg(h: HANDLE) -> Result<RemMsg> {
                 std::ptr::null_mut(),
             )
         };
-        if buf.len() + n as usize > MAX_PAYLOAD {
+        if buf.len().saturating_add(n as usize) > MAX_MESSAGE_LEN {
             // 上限を超えた。続きを読まずに切断して、呼び出し側を致命的エラーにする。
             crate::win::trace(&format!(
-                "read_msg: payload exceeds {} bytes; fatal",
-                MAX_PAYLOAD
+                "read_msg: message exceeds {} bytes; fatal",
+                MAX_MESSAGE_LEN
             ));
             disconnect(h);
             return Err(PsexecRsError::PipeComm(format!(
                 "message exceeds {} bytes",
-                MAX_PAYLOAD
+                MAX_MESSAGE_LEN
             )));
         }
         buf.extend_from_slice(&chunk[..n as usize]);
@@ -301,7 +302,21 @@ pub fn read_msg(h: HANDLE) -> Result<RemMsg> {
         }
     }
 
-    RemMsg::decode(&buf).ok_or_else(|| PsexecRsError::PipeComm("malformed message".into()))
+    match RemMsg::decode(&buf) {
+        Ok(m) => Ok(m),
+        Err(DecodeError::Malformed) => Err(PsexecRsError::PipeComm("malformed message".into())),
+        Err(DecodeError::TooLarge) => {
+            crate::win::trace(&format!(
+                "read_msg: payload exceeds {} bytes; fatal",
+                MAX_PAYLOAD
+            ));
+            disconnect(h);
+            Err(PsexecRsError::PipeComm(format!(
+                "message exceeds {} bytes",
+                MAX_PAYLOAD
+            )))
+        }
+    }
 }
 
 pub fn write_msg(h: HANDLE, msg: &RemMsg) -> Result<()> {
@@ -429,6 +444,27 @@ mod tests {
         assert_eq!(m.msg_id, 77);
         let s = m.reader().str().unwrap();
         assert_eq!(s.len(), 200 * 1024);
+        t.join().unwrap();
+        close(server);
+    }
+
+    #[test]
+    fn max_payload_message_is_accepted() {
+        let name = unique_pipe("max_ok");
+        let server = create_test_pipe(&name);
+        let client_name = name.clone();
+        let t = std::thread::spawn(move || {
+            let c =
+                connect_client(&client_name, Direction::Duplex, Duration::from_secs(5)).unwrap();
+            let mut m = RemMsg::new(89, 0);
+            m.writer().str(&"c".repeat(MAX_PAYLOAD - 4));
+            write_msg(c, &m).unwrap();
+            close(c);
+        });
+        connect_server(server).unwrap();
+        let m = read_msg(server).unwrap();
+        assert_eq!(m.msg_id, 89);
+        assert_eq!(m.reader().str().unwrap().len(), MAX_PAYLOAD - 4);
         t.join().unwrap();
         close(server);
     }

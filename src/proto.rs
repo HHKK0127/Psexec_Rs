@@ -12,7 +12,15 @@ pub const MSGID_WARNING: u16 = 10;
 pub const MSGID_INFO: u16 = 11;
 
 const HEADER_FIXED: usize = 2 + 4 + 4; // msg_id + process_id + payload_len
-const MAX_PAYLOAD: usize = 1 << 20;
+pub const MAX_PAYLOAD: usize = 1 << 20;
+/// 1 メッセージの最大ワイヤ長（msg_id 2 + key 4 + process_id/len 8 + payload）。
+pub const MAX_MESSAGE_LEN: usize = 2 + 4 + 8 + MAX_PAYLOAD;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodeError {
+    Malformed,
+    TooLarge,
+}
 
 /// 本文全体に 4 バイト単位の XOR をかけ、末尾の端数も処理する。
 fn xor_in_place(buf: &mut [u8], mut key: u32) {
@@ -66,16 +74,16 @@ impl RemMsg {
         out
     }
 
-    pub fn decode(buf: &[u8]) -> Option<Self> {
+    pub fn decode(buf: &[u8]) -> std::result::Result<Self, DecodeError> {
         if buf.len() < 2 {
-            return None;
+            return Err(DecodeError::Malformed);
         }
         let msg_id = u16::from_le_bytes([buf[0], buf[1]]);
         let mut off = 2;
 
         let key = if msg_id == MSGID_SETTINGS {
             if buf.len() < off + 4 {
-                return None;
+                return Err(DecodeError::Malformed);
             }
             let k = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
             off += 4;
@@ -90,15 +98,18 @@ impl RemMsg {
         }
 
         if body.len() < 8 {
-            return None;
+            return Err(DecodeError::Malformed);
         }
         let process_id = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
         let len = u32::from_le_bytes([body[4], body[5], body[6], body[7]]) as usize;
-        if len > MAX_PAYLOAD || body.len() < 8 + len {
-            return None;
+        if len > MAX_PAYLOAD {
+            return Err(DecodeError::TooLarge);
+        }
+        if body.len() < 8 + len {
+            return Err(DecodeError::Malformed);
         }
 
-        Some(Self {
+        Ok(Self {
             msg_id,
             process_id,
             payload: body[8..8 + len].to_vec(),
