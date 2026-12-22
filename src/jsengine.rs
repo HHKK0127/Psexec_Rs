@@ -19,6 +19,35 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+/// ホストが使う組み込み関数を、ユーザースクリプト実行前に捕捉して隠しオブジェクトへ入れる。
+///
+/// ユーザーがグローバルな `JSON.stringify` / `String` / `TypeError` / `Error` 等を
+/// 差し替えても、ホスト側の処理が影響を受けないようにするため。
+const INTRINSICS_SRC: &str = r#"(() => {
+  const freeze = Object.freeze;
+  const defineProperty = Object.defineProperty;
+  const TypeErrorCtor = TypeError;
+  const ErrorCtor = Error;
+  const obj = {
+    freeze: (o) => freeze(o),
+    typeError: (m) => { const e = new TypeErrorCtor(m); e.code = 'type'; return e; },
+    tooLarge: (m) => { const e = new ErrorCtor(m); e.code = 'too_large'; return e; },
+  };
+  freeze(obj);
+  defineProperty(globalThis, '__psexecIntrinsics', {
+    value: obj, writable: false, enumerable: false, configurable: false
+  });
+})()"#;
+
+/// 事前捕捉した組み込み関数を取得する。
+fn intrinsic<'js>(
+    ctx: &rquickjs::Ctx<'js>,
+    name: &str,
+) -> Result<rquickjs::Function<'js>, rquickjs::Error> {
+    let obj: rquickjs::Object = ctx.globals().get("__psexecIntrinsics")?;
+    obj.get(name)
+}
+
 /// JS 実行スレッドのスタック。QuickJS の `set_max_stack_size`（既定 2 MiB）より
 /// 十分大きく取り、ホスト側のスタックで先に落ちないようにする。
 const THREAD_STACK: usize = 8 * 1024 * 1024;
@@ -479,6 +508,7 @@ fn run_inner(script: &str, limits: &Limits, api: Arc<dyn PsexecApi>) -> Result<O
 
     let logs: Rc<RefCell<LogBuf>> = Rc::new(RefCell::new(LogBuf::default()));
     let result = ctx.with(|ctx| {
+        let _: rquickjs::Value = ctx.eval(INTRINSICS_SRC).map_err(js_err)?;
         install_console(&ctx, &logs, limits)?;
         install_psexec(&ctx, api, limits, &dl)?;
         // 例外を取り出す関数は**実行前にコンパイル**しておく。
@@ -540,13 +570,18 @@ fn run_script<'js>(
     let value = if v.is_undefined() {
         Value::Null
     } else {
-        let stringify: rquickjs::Function = ctx
-            .eval("(v) => JSON.stringify(v)")
+        let s = ctx
+            .json_stringify(v)
             .map_err(|e| classify(ctx, e, dl.expired(), extract, mem_limited, script))?;
-        let s: String = stringify
-            .call((v,))
-            .map_err(|e| classify(ctx, e, dl.expired(), extract, mem_limited, script))?;
-        serde_json::from_str(&s).unwrap_or(Value::Null)
+        match s {
+            Some(s) => {
+                let s = s
+                    .to_string()
+                    .map_err(|e| classify(ctx, e, dl.expired(), extract, mem_limited, script))?;
+                serde_json::from_str(&s).unwrap_or(Value::Null)
+            }
+            None => Value::Null,
+        }
     };
     let (value, result_truncated) = cap_value(value, limits.max_body, dl.raw_used());
     Ok(Outcome {
@@ -644,18 +679,16 @@ fn install_console<'js>(
         // 必要な JS 関数は呼び出しごとにグローバルから取る。
         let f = rquickjs::Function::new(
             ctx.clone(),
-            move |ctx: rquickjs::Ctx<'js>,
+            move |_ctx: rquickjs::Ctx<'js>,
                   args: rquickjs::function::Rest<rquickjs::Value<'js>>| {
-                let string_fn: rquickjs::Function = match ctx.globals().get("String") {
-                    Ok(f) => f,
-                    Err(_) => return,
-                };
+                // グローバル `String` はユーザーが差し替え得るため、JS_ToString
+                // （Coerced<String>）で変換する。
                 let parts: Vec<String> = args
                     .0
                     .into_iter()
                     .map(|a| {
-                        string_fn
-                            .call::<_, String>((a,))
+                        a.get::<rquickjs::Coerced<String>>()
+                            .map(|c| c.0)
                             .unwrap_or_else(|_| "[unserializable]".into())
                     })
                     .collect();
@@ -784,7 +817,7 @@ fn install_psexec<'js>(
     for (k, v) in pairs {
         limits_obj.set(k, v as f64).map_err(js_err)?;
     }
-    let freeze: rquickjs::Function = ctx.eval("(o) => Object.freeze(o)").map_err(js_err)?;
+    let freeze = intrinsic(ctx, "freeze").map_err(js_err)?;
     let frozen: rquickjs::Object = freeze.call((limits_obj,)).map_err(js_err)?;
     psexec.set("limits", frozen).map_err(js_err)?;
 
@@ -798,13 +831,12 @@ fn error_to_js<'js>(
     e: &Value,
 ) -> Result<rquickjs::Value<'js>, rquickjs::Error> {
     if e.get("name").and_then(|v| v.as_str()) == Some("TypeError") {
-        let ctor: rquickjs::Function = ctx.eval("(m) => new TypeError(m)")?;
+        let ctor = intrinsic(ctx, "typeError")?;
         let msg = e
             .get("message")
             .and_then(|v| v.as_str())
             .unwrap_or("invalid argument");
         let obj: rquickjs::Object = ctor.call((msg,))?;
-        obj.set("code", "type")?;
         return Ok(obj.into());
     }
     json_to_js(ctx, e)
@@ -847,20 +879,22 @@ fn throw_too_large<'js>(
     ctx: &rquickjs::Ctx<'js>,
     msg: &str,
 ) -> Result<rquickjs::Value<'js>, rquickjs::Error> {
-    let ctor: rquickjs::Function =
-        ctx.eval("(m) => { const e = new Error(m); e.code = 'too_large'; return e; }")?;
+    let ctor = intrinsic(ctx, "tooLarge")?;
     let obj: rquickjs::Object = ctor.call((msg.to_string(),))?;
     Ok(obj.into())
 }
 
-/// JS の値を JSON へ（`JSON.stringify` をエンジンにやらせる）。
+/// JS の値を JSON へ（QuickJS の内部 JSON シリアライザを使う。グローバル
+/// `JSON.stringify` を差し替えられても影響を受けない）。
 /// シリアライズ結果が `MAX_JS_TO_JSON` を超えたら `too_large` を throw する。
 fn js_to_json<'js>(
     ctx: &rquickjs::Ctx<'js>,
     v: rquickjs::Value<'js>,
 ) -> Result<Value, rquickjs::Error> {
-    let stringify: rquickjs::Function = ctx.eval("(v) => JSON.stringify(v)")?;
-    let s: String = stringify.call((v,))?;
+    let Some(s) = ctx.json_stringify(v)? else {
+        return Ok(Value::Null);
+    };
+    let s = s.to_string()?;
     if s.len() > MAX_JS_TO_JSON {
         let msg = format!(
             "opts is too large: {} bytes (limit {})",
@@ -873,14 +907,14 @@ fn js_to_json<'js>(
     Ok(serde_json::from_str(&s).unwrap_or(Value::Null))
 }
 
-/// JSON を JS の値へ（`JSON.parse` をエンジンにやらせる）。
+/// JSON を JS の値へ（QuickJS の内部 JSON パーサを使う。グローバル `JSON.parse` を
+/// 差し替えられても影響を受けない）。
 fn json_to_js<'js>(
     ctx: &rquickjs::Ctx<'js>,
     json: &Value,
 ) -> Result<rquickjs::Value<'js>, rquickjs::Error> {
-    let parse: rquickjs::Function = ctx.eval("(s) => JSON.parse(s)")?;
     let s = serde_json::to_string(json).unwrap_or_else(|_| "null".to_string());
-    parse.call((s,))
+    ctx.json_parse(s.into_bytes())
 }
 
 fn js_err(e: rquickjs::Error) -> JsError {
@@ -890,22 +924,26 @@ fn js_err(e: rquickjs::Error) -> JsError {
 /// 例外の name/message を取り出す JS 関数（実行前にコンパイルしておく）。
 /// 例外オブジェクトから name/message/stack/値 を取り出す JS 関数（実行前にコンパイル）。
 /// OOM 後の eval は失敗し得るので、必ず事前に作っておく。
-const EXTRACT_FN_SRC: &str = r#"(e) => {
+const EXTRACT_FN_SRC: &str = r#"(() => {
+  const stringify = JSON.stringify;
+  const StringFn = String;
+  const ErrorCtor = Error;
+  return (e) => {
   var isErr = false;
-  try { isErr = (e instanceof Error); } catch (_) { isErr = false; }
+  try { isErr = (e instanceof ErrorCtor); } catch (_) { isErr = false; }
   var nm = null, msg = null, st = null, cd = null, vkind = null, vtext = null;
-  try { if (e && e.name) nm = String(e.name); } catch (_) {}
-  try { if (e && e.message) msg = String(e.message); } catch (_) {}
-  try { if (e && e.stack) st = String(e.stack); } catch (_) {}
-  try { if (e && e.code) cd = String(e.code); } catch (_) {}
+  try { if (e && e.name) nm = StringFn(e.name); } catch (_) {}
+  try { if (e && e.message) msg = StringFn(e.message); } catch (_) {}
+  try { if (e && e.stack) st = StringFn(e.stack); } catch (_) {}
+  try { if (e && e.code) cd = StringFn(e.code); } catch (_) {}
   if (!isErr) {
     var j, ok = true;
-    try { j = JSON.stringify(e); } catch (_) { ok = false; }
+    try { j = stringify(e); } catch (_) { ok = false; }
     if (ok && j !== undefined) { vkind = 'json'; vtext = j; }
     else {
       var t = typeof e;
       if (t === 'symbol' || t === 'bigint' || t === 'undefined' || t === 'function') {
-        try { vtext = String(e); vkind = 'string'; } catch (_) {}
+        try { vtext = StringFn(e); vkind = 'string'; } catch (_) {}
       }
       if (vkind === null) {
         // 循環参照のオブジェクトなど、JSON にもならないもの。
@@ -913,8 +951,9 @@ const EXTRACT_FN_SRC: &str = r#"(e) => {
       }
     }
   }
-  return JSON.stringify({isError: isErr, name: nm, message: msg, stack: st, code: cd, valueKind: vkind, valueText: vtext});
-}"#;
+  return stringify({isError: isErr, name: nm, message: msg, stack: st, code: cd, valueKind: vkind, valueText: vtext});
+  };
+})()"#;
 
 /// スタックを整形する。戻り値は `(整形済みスタック, 最初の位置)`。
 /// - `eval_script` → `script`
@@ -1282,6 +1321,52 @@ mod tests {
         let e = run_js("throw 10n").unwrap_err();
         assert_eq!(e.code, "throw");
         assert_eq!(e.value, Some(serde_json::json!("10")));
+    }
+
+    #[test]
+    fn builtins_are_captured_before_user_script() {
+        // グローバルな組み込みを差し替えても、ホスト側の JSON / String / エラー生成が
+        // 影響を受けないこと。
+        let o = run_js(
+            "JSON.stringify = () => { throw new Error('tampered') }; \
+             JSON.parse = () => { throw new Error('tampered') }; \
+             String = () => 'TAMPERED'; \
+             Object.freeze = () => { throw new Error('tampered') }; \
+             TypeError = function(){ throw new Error('tampered') }; \
+             Error = function(){ throw new Error('tampered') }; \
+             try { globalThis.__psexecIntrinsics = {}; } catch (_) {} \
+             console.log(123); \
+             const r = psexec.run({host:'h', command:'cmd'}); \
+             (r.ok === false && r.error === 'no api') ? 'ok' : 'bad'",
+        )
+        .expect("run");
+        assert_eq!(o.value, serde_json::json!("ok"));
+        assert_eq!(o.logs, vec!["123".to_string()]);
+
+        // 不正 encoding の TypeError は差し替え後も code:"type" を返す。
+        let o = run_js(
+            "TypeError = function(){ throw new Error('tampered') }; \
+             try { psexec.run({host:'h', encoding:'bad'}); 'no' } catch (e) { e.code }",
+        )
+        .expect("run");
+        assert_eq!(o.value, serde_json::json!("type"));
+
+        // 例外抽出も差し替え後の JSON.stringify / String に影響されない。
+        let e = run_js(
+            "JSON.stringify = () => { throw new Error('tampered') }; \
+             String = () => 'TAMPERED'; throw 42",
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "throw");
+        assert_eq!(e.value, Some(serde_json::json!(42)));
+
+        // 1MiB 超過の too_large も差し替え後の Error に影響されない。
+        let e = run_js(
+            "Error = function(){ throw new Error('tampered') }; \
+             psexec.run({host:'h', args:'x'.repeat(1048576)})",
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "too_large");
     }
 
     #[test]
