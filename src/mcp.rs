@@ -76,7 +76,13 @@ pub fn main(args: &[String]) -> i32 {
         render.color_enabled,
     ));
     let elevated = crate::win::is_admin();
-    let allow = parse_allow_hosts(args);
+    let allow = match parse_allow_hosts(args) {
+        Ok(a) => a,
+        Err(e) => {
+            teprintln!("[mcp] {}", e);
+            return 2;
+        }
+    };
     if allow.is_none() {
         // stdout には絶対に出さない（JSON-RPC / --eval の JSON を汚さない）。
         teprintln!("[mcp] --allow-host が未指定です（全ホストを許可します）");
@@ -161,22 +167,32 @@ pub fn main(args: &[String]) -> i32 {
     0
 }
 
-/// `--allow-host <glob>` を集める。未指定なら None（全許可）。
-fn parse_allow_hosts(args: &[String]) -> Option<Vec<String>> {
+/// `--allow-host <glob>` / `--allow-host=<glob>` を集める。未指定なら None（全許可）。
+fn parse_allow_hosts(args: &[String]) -> Result<Option<Vec<String>>, String> {
     let mut out = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--allow-host" {
-            if let Some(v) = it.next() {
-                out.push(v.clone());
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let value = if let Some(v) = a.strip_prefix("--allow-host=") {
+            Some(v.to_string())
+        } else if a == "--allow-host" {
+            i += 1;
+            match args.get(i) {
+                Some(v) => Some(v.clone()),
+                None => return Err("--allow-host requires a value".into()),
             }
+        } else {
+            None
+        };
+        if let Some(v) = value {
+            if v.is_empty() {
+                return Err("--allow-host requires a non-empty value".into());
+            }
+            out.push(v);
         }
+        i += 1;
     }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+    Ok(if out.is_empty() { None } else { Some(out) })
 }
 
 /// `--encoding <mode>` / `--encoding=<mode>`（`-encoding` も受理）を読む。
@@ -268,8 +284,14 @@ fn handle(line: &str, ctx: &Ctx) -> Option<(Value, Option<String>)> {
             ))
         }
     };
-    let id = v.get("id").cloned().unwrap_or(Value::Null);
+    let id = v.get("id").cloned();
+    let is_notification = id.is_none();
+    let id = id.unwrap_or(Value::Null);
     let method = v.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    if is_notification {
+        // JSON-RPC 2.0 の通知（id 無し）には応答しない。
+        return None;
+    }
     match method {
         "initialize" => {
             let pv = v
@@ -1719,14 +1741,11 @@ fn restrict_to_current_user(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `--allow-host` の検査。未指定なら全許可、`*` は許可。
+/// `--allow-host` の検査。未指定なら全許可。`*` も許可パターンに一致するときだけ許可する。
 fn host_allowed(host: &str, allow: &Option<Vec<String>>) -> bool {
     let Some(pats) = allow else { return true };
     for h in host.split(',') {
         let h = h.trim().trim_start_matches('\\');
-        if h == "*" {
-            continue;
-        }
         if !pats.iter().any(|p| glob_match(p, h)) {
             return false;
         }
@@ -2059,6 +2078,68 @@ mod tests {
             assert!(at < cmd_at, "{} should precede command", opt);
         }
         assert_eq!(a.last().unwrap(), "cmd");
+    }
+
+    fn test_ctx() -> Ctx {
+        Ctx {
+            allow: None,
+            elevated: true,
+            eof: Arc::new(AtomicBool::new(false)),
+            limits: crate::jsengine::Limits::default(),
+            render: crate::diag::RenderConfig::resolve(
+                &crate::diag::RenderOptions::default(),
+                false,
+                None,
+            ),
+            no_progress: false,
+            default_encoding: crate::encoding::EncMode::Auto,
+        }
+    }
+
+    #[test]
+    fn allow_host_star_is_not_a_bypass() {
+        let only_loopback = Some(vec!["127.0.0.1".to_string()]);
+        assert!(host_allowed("127.0.0.1", &only_loopback));
+        assert!(!host_allowed("*", &only_loopback));
+        assert!(!host_allowed("127.0.0.1,other", &only_loopback));
+        let all = Some(vec!["*".to_string()]);
+        assert!(host_allowed("*", &all));
+        assert!(host_allowed("srv01", &all));
+    }
+
+    #[test]
+    fn parse_allow_hosts_rejects_missing_and_supports_inline() {
+        assert_eq!(parse_allow_hosts(&[]).unwrap(), None);
+        assert_eq!(
+            parse_allow_hosts(&["--allow-host".into(), "srv*".into()]).unwrap(),
+            Some(vec!["srv*".to_string()])
+        );
+        assert_eq!(
+            parse_allow_hosts(&["--allow-host=srv*".into()]).unwrap(),
+            Some(vec!["srv*".to_string()])
+        );
+        assert!(parse_allow_hosts(&["--allow-host".into()]).is_err());
+        assert!(parse_allow_hosts(&["--allow-host=".into()]).is_err());
+    }
+
+    #[test]
+    fn jsonrpc_notifications_get_no_response() {
+        let ctx = test_ctx();
+        assert!(handle(
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            &ctx
+        )
+        .is_none());
+        assert!(handle(
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled"}"#,
+            &ctx
+        )
+        .is_none());
+        assert!(handle(r#"{"jsonrpc":"2.0","method":"ping"}"#, &ctx).is_none());
+        let (v, _) = handle(r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#, &ctx)
+            .expect("ping with id must get a response");
+        assert_eq!(v["id"], 9);
+        assert!(v.get("result").is_some());
     }
 }
 
