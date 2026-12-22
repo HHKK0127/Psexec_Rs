@@ -35,7 +35,7 @@ fn set(profile: Option<&str>) -> i32 {
         return EXIT_ARGS;
     };
     let password = match crate::client::prompt_password() {
-        Ok(p) => p,
+        Ok(p) => zeroize::Zeroizing::new(p),
         Err(e) => {
             teprintln!("[!] {}", e);
             return e.code();
@@ -45,7 +45,7 @@ fn set(profile: Option<&str>) -> i32 {
         teprintln!("[!] cred set: パスワードが空です");
         return EXIT_ARGS;
     }
-    if write(profile, &password) {
+    if write(profile, password.as_str()) {
         teprintln!("[+] cred set: {}", target_name(profile));
         0
     } else {
