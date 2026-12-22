@@ -212,9 +212,18 @@ pub fn probe_smb(host: &str, timeout_secs: u32) -> Result<()> {
     use std::ffi::CString;
     use windows_sys::Win32::Networking::WinSock::{
         closesocket, connect, freeaddrinfo, getaddrinfo, getsockopt, ioctlsocket, select, socket,
-        WSAGetLastError, WSAStartup, ADDRINFOA, FD_SET, FIONBIO, INVALID_SOCKET, SOL_SOCKET,
-        SO_ERROR, TIMEVAL, WSADATA, WSAEWOULDBLOCK,
+        WSACleanup, WSAGetLastError, WSAStartup, ADDRINFOA, FD_SET, FIONBIO, INVALID_SOCKET,
+        SOL_SOCKET, SO_ERROR, TIMEVAL, WSADATA, WSAEWOULDBLOCK,
     };
+
+    struct WsaGuard;
+    impl Drop for WsaGuard {
+        fn drop(&mut self) {
+            unsafe {
+                WSACleanup();
+            }
+        }
+    }
 
     unsafe {
         let mut data: WSADATA = std::mem::zeroed();
@@ -224,6 +233,7 @@ pub fn probe_smb(host: &str, timeout_secs: u32) -> Result<()> {
                 EXIT_CONNECT_TIMEOUT,
             ));
         }
+        let _wsa = WsaGuard;
 
         let node = CString::new(host).map_err(|_| PsexecRsError::Args("invalid host".into()))?;
         let service = CString::new("445").unwrap();
