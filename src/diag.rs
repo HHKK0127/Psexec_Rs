@@ -406,7 +406,7 @@ pub fn render_cli_frame(script: &str, err: &JsError, cfg: &RenderConfig, path: &
         .sum::<usize>();
     let start_b = (before + line_byte).min(source.len());
     let end_b = (start_b + char_len.max(1)).min(source.len());
-    let span = start_b..end_b.max(start_b + 0);
+    let span = start_b..end_b;
 
     let snippet = Snippet::source(&source)
         .path(path)
