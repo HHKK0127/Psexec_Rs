@@ -686,10 +686,8 @@ impl crate::jsengine::PsexecApi for McpApi {
     fn run(&self, opts: &Value, dl: &crate::jsengine::Deadline) -> Value {
         let host = opts.get("host").and_then(|v| v.as_str()).unwrap_or("");
         let sweep = self.need_sweep(host);
-        // ホスト呼び出し中は JS 予算を止める（戻ったら 30 秒から張り直す）。
-        dl.pause_js();
+        // JS 予算の停止・再開はエンジン側の PauseGuard が行う。
         let r = run_json(opts, &self.allow, sweep, Some(dl));
-        dl.resume_js();
         self.results
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -706,8 +704,7 @@ impl crate::jsengine::PsexecApi for McpApi {
         // 掃除の有無は逐次で決める（1 ホスト 1 回）。
         let jobs: Vec<(String, bool)> =
             hosts.iter().map(|h| (h.clone(), self.need_sweep(h))).collect();
-        // 全ホストの実行中は JS を止め、終わったら 30 秒から。
-        dl.pause_js();
+        // JS 予算の停止・再開はエンジン側の PauseGuard が行う。
         let progress = crate::progress::RunProgress::start(jobs.len(), self.no_progress);
         let results = if parallel > 1 && jobs.len() > 1 {
             run_jobs_parallel(&self.allow, &jobs, opts, parallel, dl, &progress)
@@ -721,7 +718,6 @@ impl crate::jsengine::PsexecApi for McpApi {
                 .collect()
         };
         progress.finish();
-        dl.resume_js();
         {
             let mut v = self.results.lock().unwrap_or_else(|e| e.into_inner());
             for r in &results {
@@ -732,10 +728,8 @@ impl crate::jsengine::PsexecApi for McpApi {
     }
 
     fn hosts(&self, opts: &Value, dl: &crate::jsengine::Deadline) -> Result<Value, Value> {
-        dl.pause_js();
-        let r = hosts_json(opts, &self.hosts_cache, Some(dl));
-        dl.resume_js();
-        r
+        // JS 予算の停止・再開はエンジン側の PauseGuard が行う。
+        hosts_json(opts, &self.hosts_cache, Some(dl))
     }
 }
 

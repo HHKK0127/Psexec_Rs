@@ -129,6 +129,13 @@ impl Deadline {
         self.start_js();
     }
 
+    /// ホスト呼び出しの間だけ JS 予算を止めるガード。Drop で必ず再開する。
+    /// 早期 return や panic でも `resume_js` が漏れない。
+    pub fn pause_guard(&self) -> PauseGuard<'_> {
+        self.pause_js();
+        PauseGuard { dl: self }
+    }
+
     /// 全体予算の残り（ミリ秒）。`None` は無制限。
     pub fn remaining_ms(&self) -> Option<u64> {
         let limit = self.total_limit_ms.load(Ordering::Relaxed);
@@ -152,6 +159,17 @@ impl Deadline {
         self.total_limit_ms.store(u64::MAX, Ordering::Relaxed);
         self.js_deadline_at.store(u64::MAX, Ordering::Relaxed);
         self.raw_used.store(false, Ordering::Relaxed);
+    }
+}
+
+/// `Deadline::pause_guard` が返すガード。Drop で `resume_js` を呼ぶ。
+pub struct PauseGuard<'a> {
+    dl: &'a Deadline,
+}
+
+impl Drop for PauseGuard<'_> {
+    fn drop(&mut self) {
+        self.dl.resume_js();
     }
 }
 
@@ -722,7 +740,10 @@ fn install_psexec<'js>(
             if let Some(e) = encoding_type_error(&ctx, &json, "psexec.run")? {
                 return Err(ctx.throw(e));
             }
-            let result = api_run.run(&json, &dl_run);
+            let result = {
+                let _guard = dl_run.pause_guard();
+                api_run.run(&json, &dl_run)
+            };
             json_to_js(&ctx, &result)
         },
     )
@@ -753,7 +774,10 @@ fn install_psexec<'js>(
             if let Some(e) = encoding_type_error(&ctx, &opts_json, "psexec.runAll")? {
                 return Err(ctx.throw(e));
             }
-            let results = api_all.run_all(&host_list, &opts_json, &dl_all);
+            let results = {
+                let _guard = dl_all.pause_guard();
+                api_all.run_all(&host_list, &opts_json, &dl_all)
+            };
             json_to_js(&ctx, &Value::Array(results))
         },
     )
@@ -788,7 +812,11 @@ fn install_psexec<'js>(
                     }
                 }
             };
-            match api_hosts.hosts(&opts_json, &dl_hosts) {
+            let r = {
+                let _guard = dl_hosts.pause_guard();
+                api_hosts.hosts(&opts_json, &dl_hosts)
+            };
+            match r {
                 Ok(v) => json_to_js(&ctx, &v),
                 Err(e) => {
                     let js = error_to_js(&ctx, &e)?;
@@ -1150,6 +1178,29 @@ mod tests {
     impl PsexecApi for NoApi {
         fn run(&self, _opts: &Value, _dl: &Deadline) -> Value {
             serde_json::json!({"ok": false, "error": "no api"})
+        }
+    }
+
+    /// ホスト呼び出しに時間がかかる API（JS 予算の停止・再開の確認用）。
+    struct SleepApi;
+    impl PsexecApi for SleepApi {
+        fn run(&self, _opts: &Value, dl: &Deadline) -> Value {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            serde_json::json!({"ok": true, "expiredDuringCall": dl.expired()})
+        }
+        fn run_all(&self, hosts: &[String], _opts: &Value, dl: &Deadline) -> Vec<Value> {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            hosts
+                .iter()
+                .map(|h| serde_json::json!({"ok": true, "host": h, "expiredDuringCall": dl.expired()}))
+                .collect()
+        }
+        fn hosts(&self, _opts: &Value, dl: &Deadline) -> Result<Value, Value> {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            Ok(serde_json::json!({
+                "hosts": [], "total": 0, "truncated": false,
+                "partial": false, "enumError": null, "expiredDuringCall": dl.expired()
+            }))
         }
     }
 
@@ -1667,6 +1718,46 @@ mod tests {
         // 既定 2 MiB のスタックで fib(20) 程度の再帰が通ること。
         let o = run_js("function fib(n){return n<2?n:fib(n-1)+fib(n-2)} fib(20)").expect("run");
         assert_eq!(o.value, serde_json::json!(6765));
+    }
+
+    #[test]
+    fn pause_guard_resumes_on_drop() {
+        let dl = Deadline::new();
+        dl.configure(40, 10_000);
+        dl.start_js();
+        {
+            let _g = dl.pause_guard();
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            assert!(!dl.expired(), "paused during host call");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert!(dl.expired(), "resumed after guard drop");
+        dl.clear();
+    }
+
+    #[test]
+    fn host_calls_pause_js_budget_and_finite_loop_does_not_timeout() {
+        // 各ホスト呼び出しは JS 予算 (40ms) より長い 80ms かかる。呼び出し中は
+        // 予算が止まり、戻ったら 40ms から張り直されるので、直後の有限ループは
+        // 締切超過で誤発火しない。
+        let limits = Limits {
+            js_time_ms: 40,
+            total_time_ms: 10_000,
+            ..Limits::default()
+        };
+        let src = r#"
+            const r = psexec.run({host:'h'});
+            if (r.expiredDuringCall) throw new Error('expired during run');
+            const a = psexec.runAll(['a','b'], {command:'cmd'});
+            if (a.some(x => x.expiredDuringCall)) throw new Error('expired during runAll');
+            const h = psexec.hosts();
+            if (h.expiredDuringCall) throw new Error('expired during hosts');
+            let s = 0;
+            for (let i = 0; i < 100000; i++) s += i;
+            s
+        "#;
+        let o = run(src, &limits, Arc::new(SleepApi)).expect("finite loop must not time out");
+        assert_eq!(o.value, serde_json::json!(4999950000i64));
     }
 
     #[test]

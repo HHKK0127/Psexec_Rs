@@ -6,6 +6,7 @@
 
 ### 修正
 
+- **`pause_js` / `resume_js` を Drop ガード化する（#086）**: `Deadline::pause_guard()` を追加し、`psexec.run` / `psexec.runAll` / `psexec.hosts` のホスト呼び出しをエンジン側でガードに包むようにした。`McpApi` の手動 pause/resume を削除し、早期 return や panic でも再開が漏れない構造にした。
 - **組み込み関数を事前捕捉して差し替え耐性を持たせる（#085）**: ホストが使う `JSON.stringify` / `JSON.parse` / `String` / `TypeError` / `Error` / `Object.freeze` をユーザースクリプト実行前に捕捉（QuickJS の内部 JSON API と隠しオブジェクト `__psexecIntrinsics` を使用）し、グローバルを差し替えられても `psexec.*`・`console.*`・例外抽出が影響を受けないようにした。
 - **`psexec.*` に渡す opts の上限（1 MiB）を設ける（#084）**: `js_to_json` のシリアライズ結果が 1 MiB を超えたら `too_large` エラーにする（JS 側で catch した場合も `e.code === "too_large"`）。逆方向の `json_to_js` は既存の `max_body` / `max_response` に委ね、追加の上限は設けない。
 - **`throw null` / `throw undefined` が oom に誤分類されるのを直す（#083）**: 例外値の抽出に失敗したときだけ `oom` とみなし、抽出に成功して `isError:false` の null / undefined は通常の `throw`（`message` は `"null"` / `"undefined"`、`value` は `null` / `"undefined"`）として返すようにした。
