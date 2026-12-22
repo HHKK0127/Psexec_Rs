@@ -2009,6 +2009,7 @@ fn run_host(
     let (started, oem_cp) = wait_started(control, 20);
     tr.mark("started");
     if started != 0 {
+        CTRL_HANDLE.store(0, Ordering::Relaxed);
         for h in [control, stdin, stdout, stderr] {
             pipes::disconnect(h);
             pipes::close(h);
@@ -2034,6 +2035,7 @@ fn run_host(
     if detach {
         // 切り離し: 起動確認だけして復帰する。後始末はサービス側が行う。
         guard.detach = true;
+        CTRL_HANDLE.store(0, Ordering::Relaxed);
         for h in [control, stdin, stdout, stderr] {
             pipes::disconnect(h);
             pipes::close(h);
@@ -2082,6 +2084,7 @@ fn run_host(
     }
 
     tr.mark("relay-done");
+    CTRL_HANDLE.store(0, Ordering::Relaxed);
     for h in [control, stdin, stdout, stderr] {
         pipes::disconnect(h);
         pipes::close(h);
