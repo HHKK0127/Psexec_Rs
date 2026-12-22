@@ -147,10 +147,56 @@ fn env_block_has(block: *const c_void, prefix: &str) -> bool {
     }
 }
 
+/// `Session::start` の早期エラーでも解放する所有リソース。
+struct StartResources {
+    prefetched: Option<HANDLE>,
+    user_token: Option<HANDLE>,
+    env: *mut c_void,
+    extra: Vec<HANDLE>,
+}
+
+impl StartResources {
+    fn new() -> Self {
+        Self {
+            prefetched: None,
+            user_token: None,
+            env: std::ptr::null_mut(),
+            extra: Vec::new(),
+        }
+    }
+}
+
+impl Drop for StartResources {
+    fn drop(&mut self) {
+        if let Some(t) = self.prefetched.take() {
+            unsafe {
+                CloseHandle(t);
+            }
+        }
+        if !self.env.is_null() {
+            unsafe {
+                DestroyEnvironmentBlock(self.env);
+            }
+            self.env = std::ptr::null_mut();
+        }
+        if let Some(t) = self.user_token.take() {
+            unsafe {
+                CloseHandle(t);
+            }
+        }
+        for h in self.extra.drain(..) {
+            unsafe {
+                CloseHandle(h);
+            }
+        }
+    }
+}
+
 impl Session {
     /// 子プロセスを起動する。子の std ハンドルはパイプのサーバ側そのもの。
     pub fn start(&mut self) -> Result<()> {
         let job = Job::new()?;
+        let mut res = StartResources::new();
 
         // `-l` 単独は、コンソールセッションがあればそこへ寄せる（セッションユーザーの
         // フィルタ済みトークンを使うため Administrators が deny-only になる）。無ければ
@@ -158,7 +204,6 @@ impl Session {
         let mut interactive = self.settings.interactive;
         let mut session_id = self.settings.session_id;
         // 適応 `-l` で先に取得したセッションユーザーのトークン（昇格種別に応じて選別済み）。
-        let mut prefetched: Option<HANDLE> = None;
         // `-s` は SYSTEM を意味し、制限 SYSTEM はサービス用ウィンドウステーションの
         // DACL で明示許可されているためセッション 0 でも失敗しない。寄せる必要はない。
         if self.settings.run_limited
@@ -192,13 +237,13 @@ impl Session {
                                             self.info(
                                                 "-l: セッションユーザーのフィルタ済みトークンを使用します（昇格済みのためリンクトークンへ切替）",
                                             );
-                                            prefetched = Some(filtered);
+                                            res.prefetched = Some(filtered);
                                         }
                                         _ => {
                                             self.warn(
                                                 "-l: セッションユーザーのトークンが昇格済みで、リンクトークンを取得できませんでした（Administrators は deny-only になりません）",
                                             );
-                                            prefetched = Some(t);
+                                            res.prefetched = Some(t);
                                         }
                                     }
                                 }
@@ -207,27 +252,27 @@ impl Session {
                                     self.info(
                                         "-l: セッションユーザーのフィルタ済みトークンを使用します",
                                     );
-                                    prefetched = Some(t);
+                                    res.prefetched = Some(t);
                                 }
                                 Ok(e) if e == token::ELEVATION_DEFAULT => {
                                     // Default: UAC 無効または組込 Administrator。フィルタされて
                                     // いないトークンなので「フィルタ済み」とは言わない（[info] も出さない）。
                                     // deny-only の検査で警告が出る。
-                                    prefetched = Some(t);
+                                    res.prefetched = Some(t);
                                 }
                                 Ok(other) => {
                                     self.warn(&format!(
                                         "-l: 昇格種別が不明（{}）のためそのまま使用します（Administrators は deny-only にならない可能性があります）",
                                         token::elevation_name(other)
                                     ));
-                                    prefetched = Some(t);
+                                    res.prefetched = Some(t);
                                 }
                                 Err(e) => {
                                     self.warn(&format!(
                                         "-l: 昇格種別を取得できないためそのまま使用します: {}",
                                         e
                                     ));
-                                    prefetched = Some(t);
+                                    res.prefetched = Some(t);
                                 }
                             }
                             interactive = true;
@@ -250,8 +295,6 @@ impl Session {
         }
 
         // -i はアクティブセッションのユーザートークンで起動する
-        let mut user_token: Option<HANDLE> = None;
-        let mut env: *mut c_void = std::ptr::null_mut();
         let mut token = if self.settings.show_on_winlogon {
             // -x: Winlogon デスクトップは SYSTEM でないとアクセスできない。
             // -i 併用時はそのセッションで SYSTEM を動かすため、自トークンを複製して
@@ -263,7 +306,7 @@ impl Session {
                 })?;
                 let t = token::system_token_in_session(sid)
                     .map_err(|e| PsexecRsError::RemoteSpawn(format!("session {}: {}", sid, e)))?;
-                user_token = Some(t);
+                res.user_token = Some(t);
                 Some(t)
             } else {
                 None
@@ -279,9 +322,9 @@ impl Session {
                 // -s -i: 対象セッションの SYSTEM トークン（Default デスクトップ）。
                 let t = token::system_token_in_session(sid)
                     .map_err(|e| PsexecRsError::RemoteSpawn(format!("session {}: {}", sid, e)))?;
-                user_token = Some(t);
+                res.user_token = Some(t);
                 Some(t)
-            } else if let Some(t) = prefetched.take() {
+            } else if let Some(t) = res.prefetched.take() {
                 // 適応 `-l` で取得済みのトークン（昇格種別に応じて選別済み）。
                 let mut block: *mut c_void = std::ptr::null_mut();
                 if unsafe { CreateEnvironmentBlock(&mut block, t, 0) } == 0 {
@@ -293,8 +336,8 @@ impl Session {
                         EXIT_REMOTE_SPAWN,
                     ));
                 }
-                user_token = Some(t);
-                env = block;
+                res.user_token = Some(t);
+                res.env = block;
                 Some(t)
             } else {
                 // -i: セッションユーザーのトークン。
@@ -310,8 +353,8 @@ impl Session {
                         EXIT_REMOTE_SPAWN,
                     ));
                 }
-                user_token = Some(t);
-                env = block;
+                res.user_token = Some(t);
+                res.env = block;
                 Some(t)
             }
         } else if self.settings.run_as_system {
@@ -361,19 +404,18 @@ impl Session {
                     }
                 }
             }
-            env = block;
+            res.env = block;
             Some(t)
         };
 
         // 使われなかった事前取得トークン（-l -x など）を閉じる。
-        if let Some(t) = prefetched.take() {
+        if let Some(t) = res.prefetched.take() {
             unsafe {
                 CloseHandle(t);
             }
         }
 
-        // -h / -l のトークン変換。所有権のあるハンドルは spawn 後に閉じる。
-        let mut extra: Vec<HANDLE> = Vec::new();
+        // -h / -l のトークン変換。所有権のあるハンドルは StartResources が閉じる。
         if self.settings.run_limited {
             if self.settings.run_elevated {
                 self.warn("-h は -l を優先するため無視します");
@@ -384,7 +426,7 @@ impl Session {
                 None => {
                     let t = token::process_token()
                         .map_err(|e| PsexecRsError::RemoteSpawn(format!("-l: {}", e)))?;
-                    extra.push(t);
+                    res.extra.push(t);
                     t
                 }
             };
@@ -408,7 +450,7 @@ impl Session {
                 Ok(None) => {}
                 Err(e) => self.warn(&format!("-l: deny-only を検査できません: {}", e)),
             }
-            extra.push(restricted);
+            res.extra.push(restricted);
             token = Some(restricted);
         } else if self.settings.run_elevated {
             if self.settings.run_as_system {
@@ -418,7 +460,7 @@ impl Session {
                     Ok(true) => {}
                     Ok(false) => match token::linked_token(t) {
                         Ok(Some(linked)) => {
-                            extra.push(linked);
+                            res.extra.push(linked);
                             token = Some(linked);
                         }
                         Ok(None) => self.warn(
@@ -456,26 +498,11 @@ impl Session {
             show_on_winlogon: self.settings.show_on_winlogon,
             limited: self.settings.run_limited,
             token,
-            env,
+            env: res.env,
             job: Some(&job),
         });
 
-        // 環境ブロックとユーザートークンは成否を問わず解放する
-        if !env.is_null() {
-            unsafe {
-                DestroyEnvironmentBlock(env);
-            }
-        }
-        if let Some(t) = user_token {
-            unsafe {
-                CloseHandle(t);
-            }
-        }
-        for h in extra {
-            unsafe {
-                CloseHandle(h);
-            }
-        }
+        // 環境ブロック・トークン・ハンドルは StartResources の Drop で成否を問わず解放する。
         let spawned = spawned?;
 
         // 非致命的な警告（アフィニティ設定失敗など）をクライアントへ中継する。
