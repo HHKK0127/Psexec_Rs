@@ -73,7 +73,9 @@ impl Settings {
         let show_on_winlogon = r.bool().ok_or_else(bad)?;
         let background = r.bool().ok_or_else(bad)?;
         let n = r.u32().ok_or_else(bad)? as usize;
-        let mut copy_files = Vec::with_capacity(n);
+        // `n` は未検証の受信値なので、巨大な with_capacity を避ける。
+        // 実際の要素数は後続の `r.str()` が尽きた時点でエラーになる。
+        let mut copy_files = Vec::new();
         for _ in 0..n {
             copy_files.push(r.str().ok_or_else(bad)?);
         }
@@ -97,5 +99,31 @@ impl Settings {
             background,
             copy_files,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_msg_rejects_huge_copy_files_without_allocating() {
+        let mut m = RemMsg::new(crate::proto::MSGID_SETTINGS, 0);
+        let mut w = m.writer();
+        w.str("app");
+        w.str("");
+        w.str("");
+        w.u32(0);
+        w.u64(0);
+        w.u32(0);
+        w.bool(false);
+        w.bool(false);
+        w.bool(false);
+        w.u32(30);
+        for _ in 0..6 {
+            w.bool(false);
+        }
+        w.u32(u32::MAX);
+        assert!(Settings::from_msg(&m).is_err());
     }
 }
