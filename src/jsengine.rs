@@ -1141,13 +1141,13 @@ fn classify<'js>(
     let custom_code = meta.get("code").and_then(|v| v.as_str());
     let code = if custom_code == Some("too_large") {
         "too_large"
-    } else if lower.contains("out of memory") {
+    } else if name_lower == "internalerror" && lower.contains("out of memory") {
         "oom"
     } else if name_lower == "syntaxerror" {
         "syntax"
     } else if name_lower == "rangeerror" && lower.contains("call stack") {
         "stack"
-    } else if lower.contains("interrupted") {
+    } else if name_lower == "internalerror" && lower.contains("interrupted") {
         "timeout"
     } else {
         "error"
@@ -1377,6 +1377,14 @@ mod tests {
             !st.contains("C:\\") && !st.contains("/build"),
             "stack was {st}"
         );
+    }
+
+    #[test]
+    fn user_error_message_does_not_spoof_oom_or_timeout() {
+        let e = run_js("throw new Error('out of memory')").unwrap_err();
+        assert_eq!(e.code, "error", "message was: {}", e.message);
+        let e = run_js("throw new Error('interrupted')").unwrap_err();
+        assert_eq!(e.code, "error", "message was: {}", e.message);
     }
 
     #[test]
