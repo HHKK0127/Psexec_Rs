@@ -81,7 +81,7 @@ fn fnv8(s: &str) -> String {
 
 /// パスワードを1回だけ解決する（`--profile` > `-p` > `-p@` > 環境変数 > プロンプト）。
 /// 返り値は `Zeroizing` で、drop 時にゼロ化される。
-fn resolve_password(opts: &RunOptions) -> Result<Option<Zeroizing<String>>> {
+fn resolve_password(opts: &RunOptions, allow_prompt: bool) -> Result<Option<Zeroizing<String>>> {
     // --profile が最優先（Credential Manager から読む）
     if let Some(profile) = &opts.profile {
         return match crate::cred::read(profile) {
@@ -120,6 +120,11 @@ fn resolve_password(opts: &RunOptions) -> Result<Option<Zeroizing<String>>> {
         }
     }
     if opts.user.is_some() {
+        if !allow_prompt {
+            return Err(PsexecRsError::Args(
+                "password required: pass `password` or `profile`".into(),
+            ));
+        }
         return Ok(Some(Zeroizing::new(prompt_password()?)));
     }
     Ok(None)
@@ -168,7 +173,7 @@ pub fn run(opts: &RunOptions) -> i32 {
     install_ctrl_handler();
 
     // ホストごとにプロンプトが出ないよう、ここで1回だけ解決する。
-    let password = match resolve_password(opts) {
+    let password = match resolve_password(opts, true) {
         Ok(p) => p,
         Err(e) => {
             crate::log_error!("[!] {}", e);
@@ -320,18 +325,8 @@ pub(crate) fn run_host_captured(
     sweep: bool,
     dl: Option<&crate::jsengine::Deadline>,
 ) -> Result<HostRun> {
-    // プロンプトを出さない。`-u` があるのにパスワード源が無ければエラーにする。
-    if opts.user.is_some()
-        && opts.profile.is_none()
-        && opts.password.is_none()
-        && opts.password_file.is_none()
-        && std::env::var_os(crate::consts::PSEXEC_RS_PASSWORD).is_none()
-    {
-        return Err(PsexecRsError::Args(
-            "password required: pass `password` or `profile`".into(),
-        ));
-    }
-    let password = resolve_password(opts)?;
+    // プロンプトを出さない。`-u` があるのに有効なパスワード源が無ければエラーにする。
+    let password = resolve_password(opts, false)?;
     let local_exe = win::module_path()?;
     // `-c` のローカル SHA-256 は 1 回だけ計算して使い回す（`run()` と同じ）。
     let copy_hash: Option<[u8; 32]> = if opts.settings.copy_files.is_empty() {
