@@ -158,15 +158,36 @@ try {
     if ($rc -eq 0 -and (Test-Path -LiteralPath $plock) -and ($lines -contains $elock)) {
         Ok '8 delete failure keeps exe and known line (no half cleanup)'
     } else { Bad "8 delete failure rc=$rc exists=$(Test-Path -LiteralPath $plock) lines=$($lines -join ',')" }
+
+    # --- 9. unknown orphan service exe (not in known.txt) older than 60s -> swept
+    $eu = 'psexec_rs_orphanunk03'
+    $pu = $adminUnc + '\' + $eu + '.exe'
+    [IO.File]::WriteAllText($pu, 'old')
+    (Get-Item -LiteralPath $pu).CreationTime = (Get-Date).AddSeconds(-120)
+    if (Test-Path $knownFile) { Remove-Item $knownFile -Force }
+    $rc = Run-Tool @('cmd', '/c', 'echo sweep9')
+    if ($rc -eq 0 -and -not (Test-Path -LiteralPath $pu)) {
+        Ok '9 old orphan service exe not in known.txt is swept'
+    } else { Bad "9 unknown old exe rc=$rc exists=$(Test-Path -LiteralPath $pu)" }
+
+    # --- 10. new unknown orphan service exe (<60s) is kept
+    $eun = 'psexec_rs_orphanunk04'
+    $pun = $adminUnc + '\' + $eun + '.exe'
+    [IO.File]::WriteAllText($pun, 'new')
+    (Get-Item -LiteralPath $pun).CreationTime = (Get-Date)
+    $rc = Run-Tool @('cmd', '/c', 'echo sweep10')
+    if ($rc -eq 0 -and (Test-Path -LiteralPath $pun)) {
+        Ok '10 new (<60s) unknown orphan service exe is kept'
+    } else { Bad "10 unknown new exe rc=$rc exists=$(Test-Path -LiteralPath $pun)" }
 }
 finally {
     foreach ($n in $created) { Del-Svc $n }
     foreach ($n in @('psexec_rs_orph_test1', 'sweep_custom_r_0001', 'sweep_foreign_orph_01', 'sweep_stale_24h_01', 'sweep_known_orphan_02')) {
         if (Has-Svc $n) { Del-Svc $n }
     }
-    foreach ($e in @('psexec_rs_orphanexeold.exe', 'psexec_rs_orphanexenew.exe', 'psexec_rs_orphanexelock.exe')) {
+    foreach ($e in @('psexec_rs_orphanexeold.exe', 'psexec_rs_orphanexenew.exe', 'psexec_rs_orphanexelock.exe', 'psexec_rs_orphanunk03.exe', 'psexec_rs_orphanunk04.exe')) {
         $p = '\\127.0.0.1\ADMIN$\' + $e
-        if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $p) { [IO.File]::Delete($p) }
     }
     if ($hadKnown) {
         New-Item -ItemType Directory -Force $knownDir | Out-Null

@@ -2,6 +2,12 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [Unreleased]
+
+### 修正
+
+- **失敗した run の孤児サービス exe を sweep で回収する（#064）**: `known.txt` に載る前に中断して残った `C:\Windows\psexec_rs_*.exe`（作成から 60 秒以上）を sweep で削除するようにした。実行中で削除できないファイルは無視する。
+
 ## [1.1.1] - 2026-12-22
 
 ### ドキュメント

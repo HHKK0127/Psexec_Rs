@@ -802,6 +802,52 @@ fn sweep_old_files(host: &str) {
     }
 }
 
+/// サービス本体の孤児 exe（`psexec_rs_*.exe`）を掃除する。
+///
+/// 失敗した run が copy 直後（`known.txt` 追記前）に中断すると、known に載らない
+/// サービス exe が残る。作成から `ORPHAN_EXE_GRACE_SECS` 以上経ったものを対象にし、
+/// 実行中で削除できないファイル（アクセス拒否）は無視する。
+/// 1 個以上消したら削除件数を返す。
+fn sweep_orphan_service_exes(host: &str, now_ft: u64) -> u32 {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DeleteFileW, FindClose, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW,
+    };
+
+    let host = host.trim_start_matches('\\');
+    let pattern = format!("\\\\{}\\ADMIN$\\{}*.exe", host, SERVICE_PREFIX);
+    let pattern_w = Wide::new(&pattern);
+    let age_ticks = ORPHAN_EXE_GRACE_SECS.saturating_mul(10_000_000);
+    let cutoff = now_ft.saturating_sub(age_ticks);
+    let mut count = 0u32;
+    unsafe {
+        let mut fd: WIN32_FIND_DATAW = std::mem::zeroed();
+        let h = FindFirstFileW(pattern_w.pcwstr(), &mut fd);
+        if h == INVALID_HANDLE_VALUE {
+            return 0;
+        }
+        loop {
+            if filetime_u64(fd.ftCreationTime) <= cutoff {
+                let name = win::from_wide_ptr(fd.cFileName.as_ptr());
+                let path = format!("\\\\{}\\ADMIN$\\{}", host, name);
+                let path_w = Wide::new(&path);
+                if DeleteFileW(path_w.pcwstr()) != 0 {
+                    count += 1;
+                }
+                // 実行中（アクセス拒否）・権限なし等は無視する。
+            }
+            if FindNextFileW(h, &mut fd) == 0 {
+                break;
+            }
+        }
+        FindClose(h);
+    }
+    if count > 0 {
+        crate::log_debug!("[debug] orphan service exes deleted: {}", count);
+    }
+    count
+}
+
 /// 既知サービス名リストの置き場: `\\host\ADMIN$\Temp\psexecrs\known.txt`
 /// （リモートの `C:\Windows\Temp\psexecrs\known.txt`）。
 fn known_dir(host: &str) -> String {
@@ -1698,6 +1744,7 @@ fn run_host(
                     let h2 = h.clone();
                     let helper = std::thread::spawn(move || {
                         sweep_old_files(&h2);
+                        sweep_orphan_service_exes(&h2, now_filetime());
                         read_known(&h2)
                     });
                     let names = scm::list_services_raw(scm_raw);
