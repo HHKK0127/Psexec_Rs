@@ -12,6 +12,11 @@
 //! 暴走（無限ループ・再帰爆発・確保爆発・ログ爆発・巨大戻り値）は、**プロセスを殺さずに**
 //! [`JsError`]（`code` 付き）として返す。Runtime/Context は**リクエストごとに作り直す**。
 
+// `JsError` は MCP/CLI の構造化エラーとして公開するフラットな構造体で、
+// エラー経路は冷たい。Box 化すると公開 API と全呼び出し元の型が変わるため、
+// Result のサイズ警告はここでは許可する。
+#![allow(clippy::result_large_err)]
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
