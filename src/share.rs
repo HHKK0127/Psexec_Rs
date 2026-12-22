@@ -457,8 +457,14 @@ impl Session {
             )));
         }
 
-        // SHA-256 照合（内容の完全性）。不一致ならリモートを消して -8/-4。
-        let got_hash = sha256_file(Path::new(&unc)).map_err(|e| mk(e.to_string()))?;
+        // SHA-256 照合（内容の完全性）。不一致・読み取り失敗ならリモートを消して -8/-4。
+        let got_hash = match sha256_file(Path::new(&unc)) {
+            Ok(h) => h,
+            Err(e) => {
+                delete_remote_path(&unc);
+                return Err(mk(e.to_string()));
+            }
+        };
         if got_hash != expect_hash {
             delete_remote_path(&unc);
             return Err(mk(format!(
