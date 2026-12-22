@@ -16,6 +16,7 @@ fn main() {
 
     // 予約語（PsExec パースの前に処理する）
     if args.first().map(|a| a.as_str()) == Some("cred") {
+        init_early_terminal();
         exit(psexec_rs::cred::main(&args[1..]));
     }
     if let Some(idx) = mcp_subcommand_index(&args) {
@@ -28,6 +29,7 @@ fn main() {
     }
 
     if args.len() == 1 && args[0] == "--version" {
+        init_early_terminal();
         psexec_rs::terminal::out_line(&format!(
             "{} {}",
             env!("CARGO_PKG_NAME"),
@@ -37,11 +39,13 @@ fn main() {
     }
 
     if args.len() == 1 && (args[0] == "/?" || args[0] == "--help" || args[0] == "-?") {
+        init_early_terminal();
         print_help();
         exit(0);
     }
 
     if args.is_empty() {
+        init_early_terminal();
         print_usage();
         exit(EXIT_ARGS);
     }
@@ -49,6 +53,7 @@ fn main() {
     let cli = match parse_command_line_args(&args) {
         Ok(c) => c,
         Err(e) => {
+            init_early_terminal();
             psexec_rs::terminal::err_line(&e);
             print_usage();
             exit(EXIT_ARGS);
@@ -128,6 +133,18 @@ fn mcp_subcommand_index(args: &[String]) -> Option<usize> {
         i += if takes_value { 2 } else { 1 };
     }
     None
+}
+
+/// CLI オプションを解釈する前の出力（help / usage / parse error / cred）向けの端末初期化。
+/// コンソールのコードページに合わせて書き出す（未初期化の UTF-8 既定で CP932 化けするのを防ぐ）。
+fn init_early_terminal() {
+    psexec_rs::terminal::init(psexec_rs::terminal::Terminal::resolve(
+        psexec_rs::terminal::HyperlinkMode::Auto,
+        psexec_rs::terminal::ConsoleEncMode::Auto,
+        false,
+        psexec_rs::diag::stderr_is_tty(),
+        false,
+    ));
 }
 
 /// VT を元に戻してから終了する（`terminal::init` 後の終了経路）。
