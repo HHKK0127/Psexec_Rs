@@ -1,3 +1,11 @@
+//! Win32 トークン操作（トークンの複製・昇格種別・制限トークン作成など）。
+//!
+//! 公開関数はクレート内部の呼び出し元から渡される有効な Win32 HANDLE / PCWSTR を
+//! 受け取る。HANDLE の所有権・有効期間は呼び出し側が管理しており、ここで `unsafe fn`
+//! にすると同じ前提を全呼び出し元の `unsafe` ブロックへ押し広げるだけで、実際の
+//! 安全境界は変わらないため、このモジュールでは lint を許可する。
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use std::ffi::c_void;
 
 use windows_sys::core::BOOL;
@@ -75,7 +83,7 @@ fn sid_of(token: HANDLE) -> Result<[u8; SID_MAX]> {
     }
 
     // 8 バイト境界を保証するため u64 単位で確保する。
-    let mut buf = vec![0u64; (needed as usize + 7) / 8];
+    let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
     if unsafe {
         GetTokenInformation(
             token,
@@ -117,7 +125,7 @@ pub fn account_name(token: HANDLE) -> Result<String> {
             EXIT_REMOTE_SPAWN,
         ));
     }
-    let mut buf = vec![0u64; (needed as usize + 7) / 8];
+    let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
     if unsafe {
         GetTokenInformation(
             token,
@@ -576,7 +584,7 @@ pub fn admin_is_deny_only(token: HANDLE) -> Result<Option<bool>> {
         ));
     }
     // 8 バイト境界を保証するため u64 単位で確保する。
-    let mut buf = vec![0u64; (needed as usize + 7) / 8];
+    let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
     if unsafe {
         GetTokenInformation(
             token,
@@ -637,7 +645,7 @@ pub fn linked_token(token: HANDLE) -> Result<Option<HANDLE>> {
         return Ok(None);
     }
     // 8 バイト境界を保証するため u64 単位で確保する。
-    let mut buf = vec![0u64; (needed as usize + 7) / 8];
+    let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
     if unsafe {
         GetTokenInformation(
             token,
@@ -731,7 +739,7 @@ pub fn restricted_low_token(base: HANDLE) -> Result<HANDLE> {
     // SID を構造体の直後に置く。SID 全体が収まる領域を確保する（`- sizeof(DWORD)` だと
     // SID の書き込みが領域外になる）。
     let alloc = label_size + sid_len as usize;
-    let mut buf = vec![0u64; (alloc + 7) / 8];
+    let mut buf = vec![0u64; alloc.div_ceil(8)];
     unsafe {
         let label = buf.as_mut_ptr() as *mut TOKEN_MANDATORY_LABEL;
         (*label).Label.Attributes = SE_GROUP_INTEGRITY as u32;
