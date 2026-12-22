@@ -1331,7 +1331,7 @@ fn build_argv(
     }
     if let Some(n) = args.get("parallel").and_then(|v| v.as_u64()) {
         argv.push("--parallel".into());
-        argv.push(n.to_string());
+        argv.push(n.clamp(1, 16).to_string());
     }
     if let Some(n) = args.get("service_name").and_then(|v| v.as_str()) {
         argv.push("-r".into());
@@ -1995,6 +1995,22 @@ mod tests {
             EncMode::Auto,
         );
         assert!(!a.iter().any(|x| x == "--encoding"));
+    }
+
+    #[test]
+    fn parallel_is_clamped_to_cli_range() {
+        let a = argv(json!({"host": "h", "command": "cmd", "parallel": 0}));
+        let i = a
+            .iter()
+            .position(|x| x == "--parallel")
+            .expect("--parallel");
+        assert_eq!(a[i + 1], "1");
+        let a = argv(json!({"host": "h", "command": "cmd", "parallel": 99}));
+        let i = a
+            .iter()
+            .position(|x| x == "--parallel")
+            .expect("--parallel");
+        assert_eq!(a[i + 1], "16");
     }
 
     #[test]
