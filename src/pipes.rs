@@ -1,3 +1,10 @@
+//! Win32 名前付きパイプ操作（作成・接続・メッセージ/生バイトの送受信）。
+//!
+//! 公開関数は呼び出し側が管理する有効な HANDLE を受け取る。`unsafe fn` にすると
+//! 同じ前提を全呼び出し元の `unsafe` ブロックへ押し広げるだけで、実際の安全境界は
+//! 変わらないため、このモジュールでは lint を許可する。
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::time::{Duration, Instant};
@@ -152,7 +159,7 @@ pub fn create(name: &str, dir: Direction, sd: &mut PipeSd) -> Result<HANDLE> {
         _ => 0,
     };
 
-    let mut sa = SECURITY_ATTRIBUTES {
+    let sa = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: sd.as_ptr(),
         bInheritHandle: 1,
@@ -172,7 +179,7 @@ pub fn create(name: &str, dir: Direction, sd: &mut PipeSd) -> Result<HANDLE> {
             buf_size,
             buf_size,
             0,
-            &mut sa,
+            &sa,
         )
     };
 
