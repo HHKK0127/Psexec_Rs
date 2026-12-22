@@ -177,7 +177,7 @@ fn takes_value(opt: &str) -> bool {
             | "-user" | "-pass" | "-password" | "-p@" | "-p@d"
             | "-workingdir" | "-workingdirectory" | "-copy" | "-csrc"
             | "-terminate" | "-timeout" | "-affinity" | "-processors"
-            | "-sname" | "-servicename" | "-rpath" | "-sdname" | "-servicedisplayname"
+            | "-sname" | "-servicename" | "-rpath" | "-remotepath" | "-sdname" | "-servicedisplayname"
             | "-env" | "-environment" | "-stdin" | "-stdout" | "-stderr"
             | "-profile" | "--profile" | "-encoding" | "--encoding" | "--hyperlink"
             | "-parallel" | "--parallel"
@@ -310,6 +310,7 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
 
             // File with computer list
             "-c" if i + 1 < args.len() && args[i + 1].starts_with('@') => {
+                cli.copy_files = true;
                 i += 1;
                 let file_path = &args[i][1..];
                 cli.computer_list = read_computer_list(file_path)?;
@@ -1635,6 +1636,32 @@ mod tests {
         assert_eq!(cli.app, "cmd");
         assert!(cli.interactive);
         assert_eq!(cli.session_id, None);
+    }
+
+    #[test]
+    fn test_parse_remotepath_value_is_not_a_host() {
+        let args = args_of(&["-remotepath", "\\\\s\\share\\psexec.exe", "\\\\h", "cmd"]);
+        let cli = parse_command_line_args(&args).unwrap();
+        assert_eq!(cli.computer_list, vec!["h"]);
+        assert_eq!(cli.app, "cmd");
+        assert_eq!(
+            cli.remote_paexec_path.as_deref(),
+            Some("\\\\s\\share\\psexec.exe")
+        );
+    }
+
+    #[test]
+    fn test_parse_c_with_at_file_sets_copy_files() {
+        let path =
+            std::env::temp_dir().join(format!("psexec_rs_cli_hosts_{}.txt", std::process::id()));
+        std::fs::write(&path, "h1\nh2\n").unwrap();
+        let spec = format!("@{}", path.display());
+        let args = vec!["-c".to_string(), spec, "app.exe".to_string()];
+        let cli = parse_command_line_args(&args).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(cli.copy_files);
+        assert_eq!(cli.computer_list, vec!["h1", "h2"]);
+        assert_eq!(cli.app, "app.exe");
     }
 
     #[test]
