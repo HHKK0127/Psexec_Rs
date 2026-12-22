@@ -3,7 +3,7 @@
 //! 設計方針: 自分の CLI を子プロセスとして呼ぶ。ライブラリは直接叩かない。
 //! stdout には JSON-RPC 以外を一切書かない（診断は stderr）。
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -630,9 +630,9 @@ fn print_json(body: &Value) {
 /// スクリプトを読む。`-` は stdin。`max_code` 超のファイルは**読む前に**弾く。
 fn read_script(spec: &str, max_code: usize) -> Result<(String, Value), (&'static str, String)> {
     if spec == "-" {
-        let mut s = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
-            .map_err(|e| ("error", format!("stdin: {}", e)))?;
+        let buf = read_all_limited(std::io::stdin(), max_code)?;
+        let s =
+            String::from_utf8(buf).map_err(|_| ("error", "stdin: invalid UTF-8".to_string()))?;
         return Ok((s, Value::Null));
     }
     let md = std::fs::metadata(spec).map_err(|e| ("error", format!("{}: {}", spec, e)))?;
@@ -648,6 +648,21 @@ fn read_script(spec: &str, max_code: usize) -> Result<(String, Value), (&'static
     }
     let s = std::fs::read_to_string(spec).map_err(|e| ("error", format!("{}: {}", spec, e)))?;
     Ok((s, Value::String(spec.to_string())))
+}
+
+/// 上限 +1 バイトまで読んで、超過を `too_large` で返す。
+fn read_all_limited<R: Read>(r: R, max_code: usize) -> Result<Vec<u8>, (&'static str, String)> {
+    let mut buf = Vec::new();
+    r.take(max_code.saturating_add(1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| ("error", format!("stdin: {}", e)))?;
+    if buf.len() > max_code {
+        return Err((
+            "too_large",
+            format!("script is too large: exceeds {} bytes", max_code),
+        ));
+    }
+    Ok(buf)
 }
 
 /// JS エラーの `code` を終了コードに写す（`execute` の分類に合わせる）。
@@ -2136,6 +2151,14 @@ mod tests {
         );
         assert!(parse_allow_hosts(&["--allow-host".into()]).is_err());
         assert!(parse_allow_hosts(&["--allow-host=".into()]).is_err());
+    }
+
+    #[test]
+    fn stdin_script_read_is_bounded() {
+        let ok = read_all_limited(std::io::Cursor::new(b"abc".to_vec()), 3).unwrap();
+        assert_eq!(ok, b"abc");
+        let err = read_all_limited(std::io::Cursor::new(b"abcd".to_vec()), 3).unwrap_err();
+        assert_eq!(err.0, "too_large");
     }
 
     #[test]
