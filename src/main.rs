@@ -15,8 +15,11 @@ fn main() {
     if args.first().map(|a| a.as_str()) == Some("cred") {
         exit(psexec_rs::cred::main(&args[1..]));
     }
-    if args.first().map(|a| a.as_str()) == Some("mcp") {
-        let code = psexec_rs::mcp::main(&args[1..]);
+    if let Some(idx) = mcp_subcommand_index(&args) {
+        let mut mcp_args = Vec::with_capacity(args.len().saturating_sub(1));
+        mcp_args.extend_from_slice(&args[..idx]);
+        mcp_args.extend_from_slice(&args[idx + 1..]);
+        let code = psexec_rs::mcp::main(&mcp_args);
         psexec_rs::terminal::restore();
         exit(code);
     }
@@ -78,6 +81,46 @@ fn main() {
     }
     let code = if remote { run_remote(cli) } else { run_local(cli) };
     exit_restored(code);
+}
+
+/// 先頭のグローバルオプションを読み飛ばし、最初の非オプションが `mcp` なら
+/// その位置を返す（`psexec_rs --encoding cp932 mcp ...` を許可するため）。
+fn mcp_subcommand_index(args: &[String]) -> Option<usize> {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "mcp" {
+            return Some(i);
+        }
+        if !a.starts_with('-') {
+            return None;
+        }
+        if a.contains('=') {
+            i += 1;
+            continue;
+        }
+        let takes_value = psexec_rs::cli::option_takes_value(a)
+            || matches!(
+                a,
+                "--color"
+                    | "--width"
+                    | "--context-lines"
+                    | "--render-errors"
+                    | "--allow-host"
+                    | "--mcp-js-time-limit"
+                    | "--mcp-time-limit"
+                    | "--mcp-mem-limit"
+                    | "--mcp-stack-size"
+                    | "--mcp-max-logs"
+                    | "--mcp-max-log-bytes"
+                    | "--mcp-max-logs-total"
+                    | "--mcp-max-body"
+                    | "--mcp-max-code"
+                    | "--mcp-max-response"
+            );
+        i += if takes_value { 2 } else { 1 };
+    }
+    None
 }
 
 /// VT を元に戻してから終了する（`terminal::init` 後の終了経路）。

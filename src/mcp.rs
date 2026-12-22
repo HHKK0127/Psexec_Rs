@@ -28,6 +28,8 @@ struct Ctx {
     render: crate::diag::RenderConfig,
     /// `--no-progress`（runAll の進捗バーを出さない）。
     no_progress: bool,
+    /// `--encoding`（MCP の子出力復号の既定）。JS の `opts.encoding` が優先。
+    default_encoding: crate::encoding::EncMode,
 }
 
 /// `psexec_rs mcp [--allow-host <glob>...]`。
@@ -46,6 +48,13 @@ pub fn main(args: &[String]) -> i32 {
         Err(e) => {
             teprintln!("[mcp] {}", e);
             return 2;
+        }
+    };
+    let default_encoding = match parse_encoding(args) {
+        Ok(e) => e,
+        Err(e) => {
+            teprintln!("[mcp] {}", e);
+            return crate::error::EXIT_ARGS;
         }
     };
     let render_opts = match crate::diag::parse_render_options(args) {
@@ -80,6 +89,7 @@ pub fn main(args: &[String]) -> i32 {
                 limits,
                 render,
                 no_progress,
+                default_encoding,
             };
             return run_eval(&spec, &ctx);
         }
@@ -118,6 +128,7 @@ pub fn main(args: &[String]) -> i32 {
         limits,
         render,
         no_progress,
+        default_encoding,
     };
     if !ctx.elevated {
         teprintln!("{}", ELEVATION_MSG);
@@ -162,6 +173,45 @@ fn parse_allow_hosts(args: &[String]) -> Option<Vec<String>> {
     } else {
         Some(out)
     }
+}
+
+/// `--encoding <mode>` / `--encoding=<mode>`（`-encoding` も受理）を読む。
+/// 値は `auto|utf8|cp932|sjis|raw`。後から指定されたものが優先。
+fn parse_encoding(args: &[String]) -> Result<crate::encoding::EncMode, String> {
+    let mut enc = crate::encoding::EncMode::Auto;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let (name, inline) = match a.split_once('=') {
+            Some((n, v)) => (n, Some(v.to_string())),
+            None => (a, None),
+        };
+        if name == "--encoding" || name == "-encoding" {
+            let v = match inline {
+                Some(v) => {
+                    i += 1;
+                    v
+                }
+                None => {
+                    let v = args
+                        .get(i + 1)
+                        .ok_or_else(|| format!("{} requires a value", name))?
+                        .clone();
+                    i += 2;
+                    v
+                }
+            };
+            enc = crate::encoding::EncMode::parse(&v).ok_or_else(|| {
+                format!(
+                    "--encoding: unknown value '{}' (auto|utf8|cp932|sjis|raw)",
+                    v
+                )
+            })?;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(enc)
 }
 
 /// `--mcp-*` を読む。型不正は起動失敗にする（`0` は「無制限」の意味で許可）。
@@ -402,6 +452,7 @@ fn run_script(
         swept: std::sync::Mutex::new(std::collections::HashSet::new()),
         hosts_cache: std::sync::Mutex::new(None),
         no_progress: ctx.no_progress,
+        default_encoding: ctx.default_encoding,
     });
     let start = std::time::Instant::now();
     crate::log_info!("[i] exec start");
@@ -670,6 +721,8 @@ struct McpApi {
     hosts_cache: std::sync::Mutex<Option<crate::client::HostEnum>>,
     /// `--no-progress`（runAll の進捗バーを出さない）。
     no_progress: bool,
+    /// MCP の `--encoding` 既定。
+    default_encoding: crate::encoding::EncMode,
 }
 
 impl McpApi {
@@ -687,7 +740,7 @@ impl crate::jsengine::PsexecApi for McpApi {
         let host = opts.get("host").and_then(|v| v.as_str()).unwrap_or("");
         let sweep = self.need_sweep(host);
         // JS 予算の停止・再開はエンジン側の PauseGuard が行う。
-        let r = run_json(opts, &self.allow, sweep, Some(dl));
+        let r = run_json(opts, &self.allow, sweep, Some(dl), self.default_encoding);
         self.results
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -707,11 +760,25 @@ impl crate::jsengine::PsexecApi for McpApi {
         // JS 予算の停止・再開はエンジン側の PauseGuard が行う。
         let progress = crate::progress::RunProgress::start(jobs.len(), self.no_progress);
         let results = if parallel > 1 && jobs.len() > 1 {
-            run_jobs_parallel(&self.allow, &jobs, opts, parallel, dl, &progress)
+            run_jobs_parallel(
+                &self.allow,
+                &jobs,
+                opts,
+                parallel,
+                dl,
+                &progress,
+                self.default_encoding,
+            )
         } else {
             jobs.iter()
                 .map(|(h, sweep)| {
-                    let r = run_json(&with_host(opts, h), &self.allow, *sweep, Some(dl));
+                    let r = run_json(
+                        &with_host(opts, h),
+                        &self.allow,
+                        *sweep,
+                        Some(dl),
+                        self.default_encoding,
+                    );
                     progress.host_done(h, r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false));
                     r
                 })
@@ -910,6 +977,7 @@ fn run_jobs_parallel(
     n: usize,
     dl: &crate::jsengine::Deadline,
     progress: &crate::progress::RunProgress,
+    default_encoding: crate::encoding::EncMode,
 ) -> Vec<Value> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
@@ -924,7 +992,13 @@ fn run_jobs_parallel(
                     break;
                 }
                 let (host, sweep) = &jobs[i];
-                let r = run_json(&with_host(opts, host), allow, *sweep, Some(dl));
+                let r = run_json(
+                    &with_host(opts, host),
+                    allow,
+                    *sweep,
+                    Some(dl),
+                    default_encoding,
+                );
                 progress.host_done(host, r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false));
                 out.lock().unwrap()[i] = Some(r);
             });
@@ -939,24 +1013,36 @@ fn run_jobs_parallel(
 
 /// `psexec.run` の実体。`{ok, exitCode, stdout, stderr, durationMs, host}` を返す。
 /// 失敗も例外にせず `{ok:false, error}` で返す（`mustRun` だけが throw する）。
+/// `opts.encoding`（JS）> `--encoding`（CLI）> `auto` の優先順位で実効値を返す。
+fn resolve_encoding<'a>(
+    opts: &'a Value,
+    default_encoding: crate::encoding::EncMode,
+) -> Result<&'a str, ()> {
+    match opts.get("encoding") {
+        None => Ok(default_encoding.as_str()),
+        Some(Value::String(s)) if matches!(s.as_str(), "auto" | "utf8" | "cp932" | "raw") => {
+            Ok(s.as_str())
+        }
+        Some(_) => Err(()),
+    }
+}
+
 fn run_json(
     opts: &Value,
     allow: &Option<Vec<String>>,
     sweep: bool,
     dl: Option<&crate::jsengine::Deadline>,
+    default_encoding: crate::encoding::EncMode,
 ) -> Value {
     let host = opts.get("host").and_then(|v| v.as_str()).unwrap_or("");
     if host.is_empty() {
         return json!({"ok": false, "error": "host is required"});
     }
-    // 文字コード（`--encoding` と同じ経路）。既定は `auto`。
+    // 文字コード（`--encoding` と同じ経路）。優先順位は opts.encoding > CLI --encoding > auto。
     // `raw` は生バイトを base64 で返す（`stdout`/`stderr` は null）。
-    let encoding = match opts.get("encoding") {
-        None => "auto",
-        Some(Value::String(s)) if matches!(s.as_str(), "auto" | "utf8" | "cp932" | "raw") => {
-            s.as_str()
-        }
-        Some(_) => {
+    let encoding = match resolve_encoding(opts, default_encoding) {
+        Ok(e) => e,
+        Err(()) => {
             return json!({
                 "ok": false, "host": host,
                 "error": {
@@ -1009,7 +1095,7 @@ fn run_json(
 
     // MCP の引数を CLI の argv に落とし、既存のパーサで RunOptions にする
     // （`build_argv` を再利用するので `-c` の SHA-256 使い回しや sweep がそのまま効く）。
-    let argv = build_argv(opts, timeout, tmp_path.as_deref());
+    let argv = build_argv(opts, timeout, tmp_path.as_deref(), default_encoding);
     let cli = match crate::cli::parse_command_line_args(&argv) {
         Ok(c) => c,
         Err(e) => return json!({"ok": false, "host": host, "error": e}),
@@ -1095,7 +1181,12 @@ fn tool_err_text(text: &str) -> Value {
 /// すべて「1 要素 = 1 argv」で渡す（文字列連結・シェル経由はしない）。
 /// `command` と `args` はアプリ引数として末尾に置くので、`args` に `-s` などの
 /// PsExec オプション名が来てもオプションにはならない。
-fn build_argv(args: &Value, timeout: u64, password_path: Option<&str>) -> Vec<String> {
+fn build_argv(
+    args: &Value,
+    timeout: u64,
+    password_path: Option<&str>,
+    default_encoding: crate::encoding::EncMode,
+) -> Vec<String> {
     let host = args.get("host").and_then(|v| v.as_str()).unwrap_or("");
     let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
     let mut argv: Vec<String> = vec![format!("\\\\{}", host)];
@@ -1153,9 +1244,20 @@ fn build_argv(args: &Value, timeout: u64, password_path: Option<&str>) -> Vec<St
         argv.push("-p@d".into());
         argv.push(path.to_string());
     }
-    if let Some(enc) = args.get("encoding").and_then(|v| v.as_str()) {
+    let enc = args
+        .get("encoding")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            if default_encoding != crate::encoding::EncMode::Auto {
+                Some(default_encoding.as_str().to_string())
+            } else {
+                None
+            }
+        });
+    if let Some(enc) = enc {
         argv.push("--encoding".into());
-        argv.push(enc.into());
+        argv.push(enc);
     }
     if args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false) {
         argv.push("--dry-run".into());
@@ -1239,7 +1341,7 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
         None => None,
     };
     let tmp_path = tmp_password.as_ref().map(|t| t.path_str());
-    let argv = build_argv(args, timeout, tmp_path.as_deref());
+    let argv = build_argv(args, timeout, tmp_path.as_deref(), ctx.default_encoding);
 
     let exe = std::env::current_exe().unwrap_or_else(|_| "psexec_rs".into());
     let start = std::time::Instant::now();
@@ -1594,7 +1696,7 @@ mod tests {
     use super::*;
 
     fn argv(v: Value) -> Vec<String> {
-        build_argv(&v, 300, None)
+        build_argv(&v, 300, None, crate::encoding::EncMode::Auto)
     }
 
     #[test]
@@ -1708,9 +1810,89 @@ mod tests {
 
     #[test]
     fn password_path_is_separate_argv() {
-        let a = build_argv(&json!({ "host": "h", "command": "cmd" }), 300, Some("C:\\t\\p.tmp"));
+        let a = build_argv(
+            &json!({ "host": "h", "command": "cmd" }),
+            300,
+            Some("C:\\t\\p.tmp"),
+            crate::encoding::EncMode::Auto,
+        );
         let i = a.iter().position(|x| x == "-p@d").expect("-p@d");
         assert_eq!(a[i + 1], "C:\\t\\p.tmp");
+    }
+
+    #[test]
+    fn parse_encoding_accepts_both_forms_and_sjis() {
+        use crate::encoding::EncMode;
+        assert_eq!(
+            parse_encoding(&["--encoding".into(), "cp932".into()]).unwrap(),
+            EncMode::Cp932
+        );
+        assert_eq!(
+            parse_encoding(&["--encoding=cp932".into()]).unwrap(),
+            EncMode::Cp932
+        );
+        assert_eq!(
+            parse_encoding(&["--encoding=sjis".into()]).unwrap(),
+            EncMode::Cp932
+        );
+        assert_eq!(
+            parse_encoding(&["-encoding".into(), "raw".into()]).unwrap(),
+            EncMode::Raw
+        );
+        assert_eq!(parse_encoding(&[]).unwrap(), EncMode::Auto);
+        assert!(parse_encoding(&["--encoding=bogus".into()]).is_err());
+        // 後から指定されたものが優先（先頭の --encoding も読む）。
+        assert_eq!(
+            parse_encoding(&[
+                "--encoding".into(),
+                "utf8".into(),
+                "--encoding".into(),
+                "cp932".into()
+            ])
+            .unwrap(),
+            EncMode::Cp932
+        );
+    }
+
+    #[test]
+    fn encoding_priority_is_opts_then_cli_then_auto() {
+        use crate::encoding::EncMode;
+        // 既定: opts なし + CLI なし -> auto
+        assert_eq!(resolve_encoding(&json!({}), EncMode::Auto).unwrap(), "auto");
+        // CLI --encoding が opts より優先される（opts なし）
+        assert_eq!(resolve_encoding(&json!({}), EncMode::Cp932).unwrap(), "cp932");
+        // JS の opts.encoding が CLI --encoding より優先される
+        assert_eq!(
+            resolve_encoding(&json!({"encoding": "utf8"}), EncMode::Cp932).unwrap(),
+            "utf8"
+        );
+        // 不正な opts.encoding はエラー（CLI 既定でフォールバックしない）
+        assert!(resolve_encoding(&json!({"encoding": "sjis"}), EncMode::Cp932).is_err());
+
+        // build_argv は CLI 既定を子プロセスへ渡し、opts.encoding があれば上書きする。
+        let a = build_argv(
+            &json!({"host": "h", "command": "cmd"}),
+            300,
+            None,
+            EncMode::Cp932,
+        );
+        let i = a.iter().position(|x| x == "--encoding").expect("--encoding");
+        assert_eq!(a[i + 1], "cp932");
+        let a = build_argv(
+            &json!({"host": "h", "command": "cmd", "encoding": "utf8"}),
+            300,
+            None,
+            EncMode::Cp932,
+        );
+        let i = a.iter().position(|x| x == "--encoding").expect("--encoding");
+        assert_eq!(a[i + 1], "utf8");
+        let a = build_argv(
+            &json!({"host": "h", "command": "cmd"}),
+            300,
+            None,
+            EncMode::Auto,
+        );
+        assert!(!a.iter().any(|x| x == "--encoding"));
     }
 
     #[test]
@@ -1770,6 +1952,7 @@ mod tests {
                 None,
             ),
             no_progress: false,
+            default_encoding: crate::encoding::EncMode::Auto,
         };
         let line = "\u{feff}{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}";
         let (v, _) = handle(line, &ctx).expect("response");

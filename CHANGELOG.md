@@ -6,6 +6,7 @@
 
 ### 修正
 
+- **`mcp` が `--encoding` を受け付ける（#087）**: `psexec_rs mcp --encoding <mode>` / `psexec_rs --encoding <mode> mcp ...` の両方で子出力復号の既定値を指定できる（`auto|utf8|cp932|sjis|raw`、不正値は `-2`）。優先順位は `opts.encoding`（JS）> `--encoding`（CLI）> `auto`。`psexec.hosts` には適用しない。`--help` に MCP 節を新設し、`docs/MCP.md` に優先順位を明記。
 - **`pause_js` / `resume_js` を Drop ガード化する（#086）**: `Deadline::pause_guard()` を追加し、`psexec.run` / `psexec.runAll` / `psexec.hosts` のホスト呼び出しをエンジン側でガードに包むようにした。`McpApi` の手動 pause/resume を削除し、早期 return や panic でも再開が漏れない構造にした。
 - **組み込み関数を事前捕捉して差し替え耐性を持たせる（#085）**: ホストが使う `JSON.stringify` / `JSON.parse` / `String` / `TypeError` / `Error` / `Object.freeze` をユーザースクリプト実行前に捕捉（QuickJS の内部 JSON API と隠しオブジェクト `__psexecIntrinsics` を使用）し、グローバルを差し替えられても `psexec.*`・`console.*`・例外抽出が影響を受けないようにした。
 - **`psexec.*` に渡す opts の上限（1 MiB）を設ける（#084）**: `js_to_json` のシリアライズ結果が 1 MiB を超えたら `too_large` エラーにする（JS 側で catch した場合も `e.code === "too_large"`）。逆方向の `json_to_js` は既存の `max_body` / `max_response` に委ね、追加の上限は設けない。

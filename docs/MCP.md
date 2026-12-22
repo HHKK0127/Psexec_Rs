@@ -167,7 +167,7 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 
 #### `opts.encoding`（文字コード）
 
-`opts.encoding` は CLI の `--encoding` と同じ経路に渡します。既定は `"auto"` です。
+`opts.encoding` は CLI の `--encoding` と同じ経路に渡します。既定は `"auto"` です。優先順位は **`opts.encoding`（JS）> `--encoding`（CLI）> `auto`** で、`--encoding` は `psexec_rs --encoding cp932 mcp ...` のように `mcp` の前でも、`psexec_rs mcp --encoding cp932 ...` のように後でも指定できます（値は `auto|utf8|cp932|sjis|raw`、不正値は `-2`）。`psexec.hosts` には適用しません（`psexec.hosts` は `encoding` を受け付けません）。
 
 | 値 | 意味 |
 |---|---|

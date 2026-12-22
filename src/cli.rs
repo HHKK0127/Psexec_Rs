@@ -158,6 +158,11 @@ impl CliArgs {
     }
 }
 
+/// 次のトークンを値として消費するオプションか（サブコマンド検出にも使う）。
+pub fn option_takes_value(opt: &str) -> bool {
+    takes_value(opt)
+}
+
 /// Options whose next token is a value consumed during the pre-scan for a
 /// trailing `\\host` (not an app argument or host).
 fn takes_value(opt: &str) -> bool {
@@ -1024,6 +1029,7 @@ enum HelpSection {
     Service,
     IoRedirection,
     Other,
+    Mcp,
 }
 
 const HELP_SECTIONS: &[(HelpSection, &str)] = &[
@@ -1038,6 +1044,7 @@ const HELP_SECTIONS: &[(HelpSection, &str)] = &[
     (HelpSection::Service, "Service:"),
     (HelpSection::IoRedirection, "I/O Redirection:"),
     (HelpSection::Other, "Other:"),
+    (HelpSection::Mcp, "MCP (psexec_rs mcp ...):"),
 ];
 
 struct HelpOption {
@@ -1105,6 +1112,10 @@ const HELP_OPTIONS: &[HelpOption] = &[
 
     HelpOption { section: HelpSection::Other, usage: "-accepteula / -nobanner", description: "Accept EULA / suppress banner (parsed and ignored)", unimplemented: None, probe: &["-nobanner", "cmd"] },
     HelpOption { section: HelpSection::Other, usage: "-background / -bg", description: "Background mode (CPU=Idle, memory=Low, I/O=VeryLow; -low differs only in memory/I/O)", unimplemented: None, probe: &["-background", "cmd"] },
+
+    HelpOption { section: HelpSection::Mcp, usage: "mcp --encoding mode", description: "Default child output decoding for MCP: auto|utf8|cp932|sjis|raw (default auto)\nopts.encoding in JS overrides; not applied to psexec.hosts", unimplemented: None, probe: &["mcp", "--encoding", "cp932"] },
+    HelpOption { section: HelpSection::Mcp, usage: "mcp --allow-host glob", description: "Allow hosts matching glob (repeatable; default allow all)", unimplemented: None, probe: &["mcp", "--allow-host", "*"] },
+    HelpOption { section: HelpSection::Mcp, usage: "mcp --eval file|-", description: "Evaluate a script once and print the JSON result", unimplemented: None, probe: &["mcp", "--eval", "x.js"] },
 ];
 
 fn format_help_option(opt: &HelpOption) -> Vec<String> {
