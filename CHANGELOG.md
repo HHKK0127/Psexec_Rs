@@ -11,6 +11,7 @@
 
 ### 修正
 
+- **バグ監査で見つかった不具合を修正（#091）**: 固定 auto 判定の CP932 誤判定、制御メッセージ上限のヘッダ込み判定、制御パイプの子への継承、`-d` 失敗時のサービス残骸、孤児 exe sweep が `-c` のアプリ転送を削除する問題、`-l` の SeTcbPrivilege と `-l -x` のトークンリーク、MCP の `--allow-host` 迂回と通知応答、`--eval -` の無制限読み込み、`-c @file` / `-remotepath` の解釈、spawn / session / sweep 周りのリークと境界値などを修正した。
 - **リモート SCM 接続で `-u` の資格情報を使う（#062）**: `-u` 指定時（ローカル以外）に `LogonUserW(LOGON32_LOGON_NEW_CREDENTIALS)` + `ImpersonateLoggedOnUser` で SCM 接続を偽装し、SMB と SCM の認証主体を一致させた。DC では `-u` アカウントにサービスログオン権がない場合 `StartServiceW` 1069 になるため `-s`（SYSTEM サービス）を併用する。
 - **失敗した run の孤児サービス exe を sweep で回収する（#064）**: `known.txt` に載る前に中断して残った `C:\Windows\psexec_rs_*.exe`（作成から 60 秒以上）を sweep で削除するようにした。実行中で削除できないファイルは無視する。
 
