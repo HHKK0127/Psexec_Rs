@@ -77,6 +77,10 @@ pub fn main(args: &[String]) -> i32 {
     ));
     let elevated = crate::win::is_admin();
     let allow = parse_allow_hosts(args);
+    if allow.is_none() {
+        // stdout には絶対に出さない（JSON-RPC / --eval の JSON を汚さない）。
+        teprintln!("[mcp] --allow-host が未指定です（全ホストを許可します）");
+    }
     let no_progress = crate::progress::parse_no_progress(args);
 
     // `--eval`: stdin はスクリプト専用。JSON-RPC ループには入らない（docs/MCP.md 参照）。

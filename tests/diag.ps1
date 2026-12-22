@@ -217,6 +217,19 @@ if ($rS.rc -eq 0 -and (Get-Field $jS 'return') -eq 2 -and $null -eq (Get-Field $
 $rM = Run-Eval @('--eval')
 if ($rM.rc -eq -2) { Ok '--eval without value: exit -2' } else { Bad "--eval missing rc=$($rM.rc)" }
 
+# 9b. --allow-host unspecified warning (#080): stderr only, JSON on stdout unchanged.
+$rW = Run-Eval @('--eval', $okFile)
+$jW = $null; try { $jW = $rW.out | ConvertFrom-Json } catch {}
+$wLines = @($rW.err -split "`r?`n" | Where-Object { $_.Trim() -ne '' })
+if ($rW.rc -eq 0 -and (Get-Field $jW 'return') -eq 3 -and $wLines.Count -eq 1 -and $wLines[0] -match '--allow-host') {
+    Ok 'allow-host omitted: one stderr warning, stdout JSON intact'
+} else { Bad "allow-host warning rc=$($rW.rc) lines=$($wLines.Count) err=[$($rW.err)] out=[$($rW.out)]" }
+$rA = Run-Eval @('--allow-host', '*', '--eval', $okFile)
+$jA = $null; try { $jA = $rA.out | ConvertFrom-Json } catch {}
+if ($rA.rc -eq 0 -and (Get-Field $jA 'return') -eq 3 -and $rA.err.Trim() -eq '') {
+    Ok 'allow-host explicit: stderr empty'
+} else { Bad "allow-host explicit rc=$($rA.rc) err=[$($rA.err)] out=[$($rA.out)]" }
+
 # 10. trailing host (#069, PsExec compatible): \\host after options/command.
 function Run-Cli {
     param([string[]]$ArgList)
