@@ -21,6 +21,10 @@ jobs:
             exit 1
           fi
       - uses: dtolnay/rust-toolchain@1.93.1
+        with:
+          components: rustfmt
+      - name: Format check
+        run: cargo fmt --check
       - name: Build
         run: cargo build --release
       - name: Test
@@ -31,3 +35,7 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\diag.ps1
       - name: Log level / file test
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\log.ps1
+      - name: Security audit
+        uses: rustsec/audit-check@v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
