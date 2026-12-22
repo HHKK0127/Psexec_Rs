@@ -540,37 +540,64 @@ impl Session {
 
     /// 制御パイプを読み続ける。STOP かクライアント切断でジョブごと止める。
     pub fn spawn_control_reader(&self, job_raw: isize) {
+        use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
         // HANDLE は Send でないため isize に落として渡す。
-        let control = self.control as isize;
+        // メインスレッドが close() で control を閉じても競合しないよう、専用の複製を使う。
+        let mut dup: HANDLE = std::ptr::null_mut();
+        let dup_ok = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                self.control,
+                GetCurrentProcess(),
+                &mut dup,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        } != 0;
+        let dup_raw = if dup_ok { dup as isize } else { 0 };
+        let control = if dup_ok {
+            dup_raw
+        } else {
+            self.control as isize
+        };
         let child = self.child.map(|c| c as isize);
-        std::thread::spawn(move || loop {
-            // ブロッキング ReadFile を保留すると同一ハンドルの WriteFile が
-            // ERROR_NO_DATA で失敗するため、可用バイトを確認してから読む。
-            match pipes::peek_available(control as HANDLE) {
-                None => {
-                    // クライアントが消えた: 子を止めてサービスも終了させる
-                    job::terminate_raw(job_raw);
-                    crate::agent::STOP.store(true, Ordering::Relaxed);
-                    break;
-                }
-                Some(0) => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                    continue;
-                }
-                Some(_) => {}
-            }
-            match pipes::read_msg(control as HANDLE) {
-                Ok(m) if m.msg_id == MSGID_STOP => {
-                    if let Some(c) = child {
+        std::thread::spawn(move || {
+            loop {
+                // ブロッキング ReadFile を保留すると同一ハンドルの WriteFile が
+                // ERROR_NO_DATA で失敗するため、可用バイトを確認してから読む。
+                match pipes::peek_available(control as HANDLE) {
+                    None => {
+                        // クライアントが消えた: 子を止めてサービスも終了させる
                         job::terminate_raw(job_raw);
-                        spawn::kill(c as HANDLE);
+                        crate::agent::STOP.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    Some(0) => {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        continue;
+                    }
+                    Some(_) => {}
+                }
+                match pipes::read_msg(control as HANDLE) {
+                    Ok(m) if m.msg_id == MSGID_STOP => {
+                        if let Some(c) = child {
+                            job::terminate_raw(job_raw);
+                            spawn::kill(c as HANDLE);
+                        }
+                    }
+                    Ok(_) => continue,
+                    Err(_) => {
+                        job::terminate_raw(job_raw);
+                        crate::agent::STOP.store(true, Ordering::Relaxed);
+                        break;
                     }
                 }
-                Ok(_) => continue,
-                Err(_) => {
-                    job::terminate_raw(job_raw);
-                    crate::agent::STOP.store(true, Ordering::Relaxed);
-                    break;
+            }
+            if dup_raw != 0 {
+                unsafe {
+                    CloseHandle(dup_raw as HANDLE);
                 }
             }
         });
