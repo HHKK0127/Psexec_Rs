@@ -98,7 +98,7 @@ psexec_rs \\computer[,computer2[,...] | @file | *]
 
 ### 出力の符号化と端末描画
 
-- `--encoding auto|utf8|cp932|sjis|raw`（既定 `auto`）: **子プロセスの stdout / stderr** をどう復号するか。`auto` はコンソール出力 CP（`GetConsoleOutputCP`）を見て、65001 以外なら UTF-8 の sniff をせずその CP のまま出す（CP932 コンソールでは CP932 素通し）。65001（またはコンソール無しのパイプ）のときだけ、ストリームごとに UTF-8 を sniff し、CP932 なら UTF-8 に変換する。`raw` は生バイト素通し
+- `--encoding auto|utf8|cp932|sjis|raw`（既定 `auto`）: **子プロセスの stdout / stderr** をどう復号するか。`auto` はストリームごとに UTF-8 の妥当性を検査する。コンソール出力 CP（`GetConsoleOutputCP`）が 65001 以外でも、ASCII は素通しのまま最初の非 ASCII バイトから strict に UTF-8 を検証し、妥当なマルチバイトなら UTF-8 として復号してコンソール CP に再符号化する。不正ならコンソール CP のまま素通しする（CP932 コンソールでは CP932 素通し）。65001（またはコンソール無しのパイプ）では従来どおりストリームを sniff し、CP932 なら UTF-8 に変換する。判定はストリームごとに固定で、64KB 判定できないままならその時点で確定する。`raw` は生バイト素通し
 - `--console-encoding auto|utf8|cp932|raw`（既定 `auto`）: **psexec_rs 自身**が端末へ書くメッセージ・枠の符号化。`auto` は stderr がコンソールなら `GetConsoleOutputCP`（65001→utf8 / 932→cp932 / その他→raw）、リダイレクトなら utf8。`--encoding raw` のときは二重変換を避けるため無視して素通しになる
 - `--hyperlink auto|always|never`（既定 `auto`）: stderr に描くエラー枠の中の http(s) URL を OSC 8 のハイパーリンクにする。優先順位は 明示フラグ > `NO_HYPERLINK`（非空）> `FORCE_HYPERLINK`（非空かつ `0` 以外）> TTY と端末能力（`WT_SESSION` / `KITTY_WINDOW_ID` / `VTE_VERSION>=5000` / 既知の `TERM_PROGRAM`）。conhost は非対応扱い
 
@@ -406,7 +406,7 @@ CLI の構文と終了コードの慣習は、Sysinternals PsExec と PowerAdmin
 
 ### PsExec との主な違い
 
-- **子出力の符号化をストリームごとに解決する。** `--encoding`（既定 `auto`）は子の stdout / stderr を別々に処理する。`auto` はコンソール出力 CP（`GetConsoleOutputCP`）を使い、CP が 65001 以外なら UTF-8 の sniff をせずその CP のまま（CP932 コンソールでは CP932 素通し）、65001（またはコンソール無しのパイプ）のときだけ UTF-8 を sniff して CP932 なら UTF-8 に変換する。`raw` は生バイト素通し。`--console-encoding` は psexec_rs 自身のローカル出力の符号化で、子出力の復号とは別物
+- **子出力の符号化をストリームごとに解決する。** `--encoding`（既定 `auto`）は子の stdout / stderr を別々に処理する。`auto` はコンソール出力 CP（`GetConsoleOutputCP`）が 65001 以外でも ASCII を素通ししつつ最初の非 ASCII から strict UTF-8 検証を行い、妥当な UTF-8 ならコンソール CP に再符号化、不正ならその CP のまま素通しする（CP932 コンソールでは CP932 素通し）。65001（またはコンソール無しのパイプ）のときは UTF-8 を sniff して CP932 なら UTF-8 に変換する。`raw` は生バイト素通し。`--console-encoding` は psexec_rs 自身のローカル出力の符号化で、子出力の復号とは別物
 - **ローカル出力の符号化とハイパーリンクを分けて制御できる。** `--console-encoding` は psexec_rs 自身のメッセージ・枠の符号化、`--hyperlink` は stderr のエラー枠にある http(s) URL の OSC 8 リンク。未知の `-` / `--` オプションはアプリ名に食われず `unknown option: ...` で `-2` になり、`-nobanner` は受理して無視する
 - `-c` はコピー後にサイズと SHA-256 を照合し、不一致なら実行せず `-8` で止める
 - 非昇格を接続前に検出して `-13` で止める（`-4` まで進んで原因が分からない事態を避ける）

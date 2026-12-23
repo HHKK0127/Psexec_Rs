@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 
 use windows_sys::Win32::Globalization::{WideCharToMultiByte, WC_NO_BEST_FIT_CHARS};
 
-use crate::encoding::{Decoder, EncMode};
+use crate::encoding::{utf8_expected_len, utf8_prefix_valid, Decoder, EncMode};
 
 /// `--hyperlink` の値。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -500,31 +500,229 @@ pub fn err_bytes(b: &[u8]) {
     let _ = e.flush();
 }
 
-/// 子出力の解決結果: (素通し, 復号モード, 書き出し CP)。
-fn resolve_child_plan(mode: EncMode, console_cp: u32) -> (bool, EncMode, u32) {
+enum ChildPlan {
+    Passthrough,
+    Decode { dec_mode: EncMode, out_cp: u32 },
+    AutoConsole { out_cp: u32 },
+}
+
+/// 子出力の解決結果。
+fn resolve_child_plan(mode: EncMode, console_cp: u32) -> ChildPlan {
     let out_cp = if console_cp == 0 { 65001 } else { console_cp };
-    let (passthrough, dec_mode) = match mode {
-        EncMode::Raw => (true, EncMode::Raw),
+    match mode {
+        EncMode::Raw => ChildPlan::Passthrough,
         EncMode::Auto => {
             if console_cp != 0 && console_cp != 65001 {
-                // コンソール CP が UTF-8 以外: sniff せず、その CP をそのまま使う
-                // （復号符号化 == 書き出し CP なので素通し）。
-                (true, EncMode::Auto)
+                // コンソール CP が UTF-8 以外: ASCII は素通ししつつ、最初の非 ASCII で
+                // strict UTF-8 検証を行う（UTF-8 ならコンソール CP へ再符号化、不正なら素通し）。
+                ChildPlan::AutoConsole { out_cp }
             } else {
-                // 65001（またはコンソール無し）のときだけ UTF-8 を sniff する。
-                (false, EncMode::Auto)
+                // 65001（またはコンソール無し）のときは現行どおり UTF-8 を sniff する。
+                ChildPlan::Decode {
+                    dec_mode: EncMode::Auto,
+                    out_cp,
+                }
             }
         }
-        EncMode::Utf8 => (out_cp == 65001, EncMode::Utf8),
-        EncMode::Cp932 => (out_cp == 932, EncMode::Cp932),
-    };
-    (passthrough, dec_mode, out_cp)
+        EncMode::Utf8 => {
+            if out_cp == 65001 {
+                ChildPlan::Passthrough
+            } else {
+                ChildPlan::Decode {
+                    dec_mode: EncMode::Utf8,
+                    out_cp,
+                }
+            }
+        }
+        EncMode::Cp932 => {
+            if out_cp == 932 {
+                ChildPlan::Passthrough
+            } else {
+                ChildPlan::Decode {
+                    dec_mode: EncMode::Cp932,
+                    out_cp,
+                }
+            }
+        }
+    }
+}
+
+fn emit_utf8(utf8: &[u8], out_cp: u32, out: &mut Vec<u8>) {
+    if utf8.is_empty() {
+        return;
+    }
+    if out_cp == 65001 {
+        out.extend_from_slice(utf8);
+    } else {
+        out.extend_from_slice(&encode_to_cp(&String::from_utf8_lossy(utf8), out_cp));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AutoConsoleState {
+    Undecided,
+    Utf8,
+    Passthrough,
+}
+
+/// コンソール CP が UTF-8 以外のときの `auto` 判定。
+///
+/// ASCII は判定保留のまま素通しし、最初の非 ASCII で strict UTF-8 検証を始める。
+/// 最初のマルチバイトが妥当なら UTF-8 で確定し、以降は UTF-8 として復号して
+/// コンソール CP に再符号化する。不正ならコンソール CP で確定し、素通しする。
+/// 判定はストリームごとに固定で、途中で切り替えない。
+struct AutoConsole {
+    out_cp: u32,
+    state: AutoConsoleState,
+    /// 先頭の非 ASCII から確定までの保留バイト（未完成の UTF-8 シーケンス）。
+    pending: Vec<u8>,
+    /// 未判定のまま見たバイト数（64KB で素通しに確定する）。
+    seen: usize,
+    at_start: bool,
+    bom_buf: Vec<u8>,
+    decoder: Option<Decoder>,
+}
+
+impl AutoConsole {
+    fn new(out_cp: u32) -> Self {
+        Self {
+            out_cp,
+            state: AutoConsoleState::Undecided,
+            pending: Vec::new(),
+            seen: 0,
+            at_start: true,
+            bom_buf: Vec::new(),
+            decoder: None,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
+        let mut i = 0;
+        while i < bytes.len() {
+            if self.state == AutoConsoleState::Utf8 {
+                let mut conv = Vec::new();
+                if let Some(dec) = self.decoder.as_mut() {
+                    dec.push(&bytes[i..], &mut conv);
+                }
+                emit_utf8(&conv, self.out_cp, out);
+                return;
+            }
+            if self.state == AutoConsoleState::Passthrough {
+                out.extend_from_slice(&bytes[i..]);
+                return;
+            }
+            let b = bytes[i];
+            i += 1;
+            if self.at_start {
+                if self.bom_buf.is_empty() && b != 0xEF {
+                    self.at_start = false;
+                    self.feed_undecided(b, out);
+                    continue;
+                }
+                self.bom_buf.push(b);
+                if self.bom_buf.len() == 3 {
+                    self.at_start = false;
+                    let bom = std::mem::take(&mut self.bom_buf);
+                    if bom != [0xEF, 0xBB, 0xBF] {
+                        for x in bom {
+                            self.feed_byte(x, out);
+                        }
+                    }
+                }
+                continue;
+            }
+            self.feed_undecided(b, out);
+        }
+    }
+
+    fn finish(&mut self, out: &mut Vec<u8>) {
+        if self.at_start && !self.bom_buf.is_empty() {
+            self.at_start = false;
+            let bom = std::mem::take(&mut self.bom_buf);
+            for x in bom {
+                self.feed_byte(x, out);
+            }
+        }
+        match self.state {
+            AutoConsoleState::Utf8 => {
+                if let Some(dec) = self.decoder.as_mut() {
+                    let mut conv = Vec::new();
+                    dec.finish(&mut conv);
+                    emit_utf8(&conv, self.out_cp, out);
+                }
+            }
+            AutoConsoleState::Undecided => {
+                if !self.pending.is_empty() {
+                    let held = std::mem::take(&mut self.pending);
+                    out.extend_from_slice(&held);
+                }
+                self.state = AutoConsoleState::Passthrough;
+            }
+            AutoConsoleState::Passthrough => {}
+        }
+    }
+
+    fn state_name(&self) -> &'static str {
+        match self.state {
+            AutoConsoleState::Undecided => "undecided",
+            AutoConsoleState::Utf8 => "utf8",
+            AutoConsoleState::Passthrough => "raw",
+        }
+    }
+
+    fn feed_byte(&mut self, b: u8, out: &mut Vec<u8>) {
+        match self.state {
+            AutoConsoleState::Passthrough => out.push(b),
+            AutoConsoleState::Utf8 => {
+                let mut conv = Vec::new();
+                if let Some(dec) = self.decoder.as_mut() {
+                    dec.push(&[b], &mut conv);
+                }
+                emit_utf8(&conv, self.out_cp, out);
+            }
+            AutoConsoleState::Undecided => self.feed_undecided(b, out),
+        }
+    }
+
+    fn feed_undecided(&mut self, b: u8, out: &mut Vec<u8>) {
+        self.seen = self.seen.saturating_add(1);
+        if self.pending.is_empty() {
+            if b < 0x80 {
+                out.push(b);
+            } else if utf8_expected_len(b) == 0 {
+                self.state = AutoConsoleState::Passthrough;
+                out.push(b);
+            } else {
+                self.pending.push(b);
+            }
+        } else {
+            self.pending.push(b);
+            if !utf8_prefix_valid(&self.pending) {
+                let held = std::mem::take(&mut self.pending);
+                self.state = AutoConsoleState::Passthrough;
+                out.extend_from_slice(&held);
+            } else if self.pending.len() == utf8_expected_len(self.pending[0]) {
+                let complete = std::mem::take(&mut self.pending);
+                self.state = AutoConsoleState::Utf8;
+                self.decoder = Some(Decoder::new_fixed(EncMode::Utf8, 0));
+                emit_utf8(&complete, self.out_cp, out);
+            }
+        }
+        // 判定できないまま 64KB を超えたら、その時点の結果（ASCII 素通し）で確定する。
+        if self.state == AutoConsoleState::Undecided
+            && self.pending.is_empty()
+            && self.seen >= 64 * 1024
+        {
+            self.state = AutoConsoleState::Passthrough;
+        }
+    }
 }
 
 /// 子出力の変換だけを行う（書き出し先なし）。並列実行のホスト別バッファにも使う。
 pub struct ChildEncoder {
     out_cp: u32,
     decoder: Option<Decoder>,
+    auto_console: Option<AutoConsole>,
 }
 
 impl ChildEncoder {
@@ -536,18 +734,32 @@ impl ChildEncoder {
 
     /// コンソール CP を明示して解決する（テスト用）。
     pub fn with_console_cp(mode: EncMode, console_cp: u32, oem_cp: u32) -> Self {
-        let (passthrough, dec_mode, out_cp) = resolve_child_plan(mode, console_cp);
-        let decoder = if passthrough {
-            None
-        } else {
-            Some(Decoder::new_fixed(dec_mode, oem_cp))
-        };
-        Self { out_cp, decoder }
+        match resolve_child_plan(mode, console_cp) {
+            ChildPlan::Passthrough => Self {
+                out_cp: 0,
+                decoder: None,
+                auto_console: None,
+            },
+            ChildPlan::Decode { dec_mode, out_cp } => Self {
+                out_cp,
+                decoder: Some(Decoder::new_fixed(dec_mode, oem_cp)),
+                auto_console: None,
+            },
+            ChildPlan::AutoConsole { out_cp } => Self {
+                out_cp,
+                decoder: None,
+                auto_console: Some(AutoConsole::new(out_cp)),
+            },
+        }
     }
 
     /// 子の生バイトを受け取り、必要なら復号・再符号化して `out` に足す。
     pub fn push(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
         if bytes.is_empty() {
+            return;
+        }
+        if let Some(auto) = self.auto_console.as_mut() {
+            auto.push(bytes, out);
             return;
         }
         let Some(dec) = self.decoder.as_mut() else {
@@ -556,35 +768,31 @@ impl ChildEncoder {
         };
         let mut conv = Vec::new();
         dec.push(bytes, &mut conv);
-        self.emit(&conv, out);
+        emit_utf8(&conv, self.out_cp, out);
     }
 
     /// ストリーム終端。復号の保留分を吐き出す。
     pub fn finish(&mut self, out: &mut Vec<u8>) {
+        if let Some(auto) = self.auto_console.as_mut() {
+            auto.finish(out);
+            return;
+        }
         let Some(dec) = self.decoder.as_mut() else {
             return;
         };
         let mut conv = Vec::new();
         dec.finish(&mut conv);
-        self.emit(&conv, out);
+        emit_utf8(&conv, self.out_cp, out);
     }
 
     /// 判定状態（デバッグログ用）。
     pub fn state_name(&self) -> &'static str {
+        if let Some(auto) = self.auto_console.as_ref() {
+            return auto.state_name();
+        }
         match self.decoder.as_ref() {
             Some(d) => d.state_name(),
             None => "raw",
-        }
-    }
-
-    fn emit(&self, utf8: &[u8], out: &mut Vec<u8>) {
-        if utf8.is_empty() {
-            return;
-        }
-        if self.out_cp == 65001 {
-            out.extend_from_slice(utf8);
-        } else {
-            out.extend_from_slice(&encode_to_cp(&String::from_utf8_lossy(utf8), self.out_cp));
         }
     }
 }
@@ -804,6 +1012,64 @@ mod tests {
     fn cp932_roundtrip_basic() {
         let b = encode_cp932("テスト");
         assert_eq!(b, vec![0x83, 0x65, 0x83, 0x58, 0x83, 0x67]);
+    }
+
+    #[test]
+    fn child_auto_cp932_utf8_is_converted() {
+        let utf8 = "日本語テスト".as_bytes();
+        let out = convert_child_for_test(EncMode::Auto, 932, utf8);
+        assert_eq!(out, encode_cp932("日本語テスト"));
+    }
+
+    #[test]
+    fn child_auto_cp932_ascii_only_passthrough() {
+        let input = b"hello\r\nworld";
+        let out = convert_child_for_test(EncMode::Auto, 932, input);
+        assert_eq!(out, input);
+    }
+
+    #[test]
+    fn child_auto_cp932_utf8_split_across_chunks() {
+        let utf8 = "あ".as_bytes(); // E3 81 82
+        let mut enc = ChildEncoder::with_console_cp(EncMode::Auto, 932, 932);
+        let mut out = Vec::new();
+        enc.push(&utf8[..2], &mut out);
+        assert!(out.is_empty(), "incomplete sequence must be held");
+        assert_eq!(enc.state_name(), "undecided");
+        enc.push(&utf8[2..], &mut out);
+        assert_eq!(enc.state_name(), "utf8");
+        enc.finish(&mut out);
+        assert_eq!(out, encode_cp932("あ"));
+    }
+
+    #[test]
+    fn child_auto_cp932_ascii_then_invalid_passthrough() {
+        let mut enc = ChildEncoder::with_console_cp(EncMode::Auto, 932, 932);
+        let mut out = Vec::new();
+        enc.push(b"abc", &mut out);
+        enc.push(&[0x93, 0xFA], &mut out); // CP932 日
+        enc.finish(&mut out);
+        assert_eq!(out, b"abc\x93\xFA");
+        assert_eq!(enc.state_name(), "raw");
+    }
+
+    #[test]
+    fn child_auto_cp932_undecided_over_64kb_settles() {
+        let input = vec![b'a'; 64 * 1024 + 1];
+        let mut enc = ChildEncoder::with_console_cp(EncMode::Auto, 932, 932);
+        let mut out = Vec::new();
+        enc.push(&input, &mut out);
+        assert_eq!(enc.state_name(), "raw");
+        enc.finish(&mut out);
+        assert_eq!(out, input);
+    }
+
+    #[test]
+    fn child_auto_cp932_utf8_bom_is_stripped() {
+        let mut input = vec![0xEF, 0xBB, 0xBF];
+        input.extend_from_slice("日本語".as_bytes());
+        let out = convert_child_for_test(EncMode::Auto, 932, &input);
+        assert_eq!(out, encode_cp932("日本語"));
     }
 
     #[test]

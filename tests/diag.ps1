@@ -256,7 +256,7 @@ if ($rT2.rc -eq 0 -and $rT2.out -match '\\127\.0\.0\.1\\C\$') {
     Ok 'trailing UNC stays an argument: \\127.0.0.1 cmd /c dir \\127.0.0.1\C$'
 } else { Bad "trailing UNC rc=$($rT2.rc) out=[$($rT2.out)] err=[$($rT2.err)]" }
 
-# 11. child output encoding (#071): auto -> CP932 bytes, raw -> child bytes.
+# 11. child output encoding (#071/#091): auto -> CP932 bytes, raw -> child bytes.
 function Run-CliRaw {
     param([string[]]$ArgList)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -292,7 +292,7 @@ $encFile = Join-Path $encDir 'cp932.txt'
 $cp932Bytes = $cp932.GetBytes($jpText + "`r`n")
 [IO.File]::WriteAllBytes($encFile, $cp932Bytes)
 $hdr = [System.Text.Encoding]::ASCII.GetBytes("=== 127.0.0.1 ===`n")
-# auto: console CP != 65001 -> passthrough CP932; CP 65001 -> sniff CP932 and emit UTF-8.
+# auto: CP932 file passes through on non-UTF-8 consoles; CP 65001 sniffs CP932 and emits UTF-8.
 $expChild = if ($consoleCp -eq 65001) { $script:Utf8NoBom.GetBytes($jpText + "`r`n") } else { $cp932Bytes }
 $expAll = New-Object byte[] ($hdr.Length + $expChild.Length)
 [Array]::Copy($hdr, 0, $expAll, 0, $hdr.Length)
@@ -304,6 +304,21 @@ if ($okA) {
 }
 if ($okA) { Ok "auto child output matches console CP plan (cp=$consoleCp)" }
 else { Bad "auto child output cp=$consoleCp rc=$($rA.rc) got=[$([BitConverter]::ToString($rA.out))] exp=[$([BitConverter]::ToString($expAll))] err=[$($rA.err)]" }
+# UTF-8 file: auto validates UTF-8 and re-encodes to the console CP (CP65001 stays UTF-8).
+$encUtf8File = Join-Path $encDir 'utf8.txt'
+$utf8Bytes = $script:Utf8NoBom.GetBytes($jpText + "`r`n")
+[IO.File]::WriteAllBytes($encUtf8File, $utf8Bytes)
+$utf8Child = if ($consoleCp -eq 0 -or $consoleCp -eq 65001) { $utf8Bytes } else { [System.Text.Encoding]::GetEncoding([int]$consoleCp).GetBytes($jpText + "`r`n") }
+$expUtf8All = New-Object byte[] ($hdr.Length + $utf8Child.Length)
+[Array]::Copy($hdr, 0, $expUtf8All, 0, $hdr.Length)
+[Array]::Copy($utf8Child, 0, $expUtf8All, $hdr.Length, $utf8Child.Length)
+$rAU = Run-CliRaw @('--encoding', 'auto', '\\127.0.0.1', 'cmd', '/c', 'type', $encUtf8File)
+$okAU = ($rAU.rc -eq 0 -and $rAU.out.Length -eq $expUtf8All.Length)
+if ($okAU) {
+    for ($i = 0; $i -lt $expUtf8All.Length; $i++) { if ($rAU.out[$i] -ne $expUtf8All[$i]) { $okAU = $false; break } }
+}
+if ($okAU) { Ok "auto child UTF-8 output converts to console CP (cp=$consoleCp)" }
+else { Bad "auto child UTF-8 cp=$consoleCp rc=$($rAU.rc) got=[$([BitConverter]::ToString($rAU.out))] exp=[$([BitConverter]::ToString($expUtf8All))] err=[$($rAU.err)]" }
 # raw: always child raw bytes (CP932 file) regardless of console CP.
 $expRaw = New-Object byte[] ($hdr.Length + $cp932Bytes.Length)
 [Array]::Copy($hdr, 0, $expRaw, 0, $hdr.Length)

@@ -134,7 +134,7 @@ fn is_valid_utf8_lead(b: u8) -> bool {
 }
 
 /// UTF-8 の先頭バイトから見た期待バイト数。不正なら 0。
-fn utf8_expected_len(lead: u8) -> usize {
+pub(crate) fn utf8_expected_len(lead: u8) -> usize {
     if lead < 0x80 {
         1
     } else if (0xC2..=0xDF).contains(&lead) {
@@ -149,7 +149,7 @@ fn utf8_expected_len(lead: u8) -> usize {
 }
 
 /// `bytes` が妥当な UTF-8 の接頭辞か（未完でも、そこまでが妥当なら true）。
-fn utf8_prefix_valid(bytes: &[u8]) -> bool {
+pub(crate) fn utf8_prefix_valid(bytes: &[u8]) -> bool {
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
