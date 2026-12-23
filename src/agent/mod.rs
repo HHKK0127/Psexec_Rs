@@ -255,7 +255,16 @@ fn run_body() {
         return;
     }
 
-    session.spawn_control_reader(session.job_raw());
+    if let Err(e) = session.spawn_control_reader(session.job_raw()) {
+        crate::win::debug_line(&format!("psexec_rs: control reader failed: {}", e));
+        let msg = session.exit_code_msg(e.code() as u32);
+        let _ = crate::pipes::write_msg(session.control, &msg);
+        report(SERVICE_STOP_PENDING, 0, 0);
+        session.close();
+        self_cleanup(&session.settings.app);
+        report(SERVICE_STOPPED, 0, 0);
+        return;
+    }
 
     register_reboot_delete(&session.settings.app);
     report(SERVICE_RUNNING, SERVICE_ACCEPT_STOP, 0);

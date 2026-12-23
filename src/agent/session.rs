@@ -539,13 +539,16 @@ impl Session {
     }
 
     /// 制御パイプを読み続ける。STOP かクライアント切断でジョブごと止める。
-    pub fn spawn_control_reader(&self, job_raw: isize) {
+    ///
+    /// メインスレッドが `close()` で control を閉じても競合しないよう、専用に
+    /// 複製したハンドルをスレッドへ渡す。複製に失敗した場合はスレッドを起動せず、
+    /// 非複製ハンドルも渡さない。
+    pub fn spawn_control_reader(&self, job_raw: isize) -> Result<()> {
         use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
         // HANDLE は Send でないため isize に落として渡す。
-        // メインスレッドが close() で control を閉じても競合しないよう、専用の複製を使う。
         let mut dup: HANDLE = std::ptr::null_mut();
-        let dup_ok = unsafe {
+        if unsafe {
             DuplicateHandle(
                 GetCurrentProcess(),
                 self.control,
@@ -555,13 +558,15 @@ impl Session {
                 0,
                 DUPLICATE_SAME_ACCESS,
             )
-        } != 0;
-        let dup_raw = if dup_ok { dup as isize } else { 0 };
-        let control = if dup_ok {
-            dup_raw
-        } else {
-            self.control as isize
-        };
+        } == 0
+        {
+            return Err(PsexecRsError::win32_exit(
+                "DuplicateHandle",
+                crate::error::EXIT_PIPE_COMM,
+            ));
+        }
+        let dup_raw = dup as isize;
+        let control = dup_raw;
         let child = self.child.map(|c| c as isize);
         std::thread::spawn(move || {
             loop {
@@ -595,12 +600,11 @@ impl Session {
                     }
                 }
             }
-            if dup_raw != 0 {
-                unsafe {
-                    CloseHandle(dup_raw as HANDLE);
-                }
+            unsafe {
+                CloseHandle(dup_raw as HANDLE);
             }
         });
+        Ok(())
     }
 
     pub fn wait(&self, timeout_secs: u32) -> Result<u32> {

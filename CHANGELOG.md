@@ -2,6 +2,12 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [Unreleased]
+
+### 修正
+
+- **`DuplicateHandle` 失敗時に読み取りスレッドを起動しない（#098）**: `spawn_control_reader` のハンドル複製失敗時はエラーを返してサービスを終了し、非複製の制御ハンドルをスレッドへ渡さないようにした。
+
 ## [1.1.4] - 2026-12-23
 
 ### 修正
