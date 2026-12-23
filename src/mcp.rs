@@ -480,7 +480,7 @@ fn run_script(
 ) -> (Value, Option<String>, bool) {
     let api = std::sync::Arc::new(McpApi {
         allow: ctx.allow.clone(),
-        results: std::sync::Mutex::new(Vec::new()),
+        results: std::sync::Mutex::new(ResultsAccum::default()),
         swept: std::sync::Mutex::new(std::collections::HashSet::new()),
         hosts_cache: std::sync::Mutex::new(None),
         no_progress: ctx.no_progress,
@@ -492,8 +492,8 @@ fn run_script(
         Ok(o) => {
             // ロックは push/clone の短い区間だけ。JS スレッドが panic してポイズンしても
             // 中身は読めるので `into_inner` で受ける（結果を落とさない）。
-            let mut results =
-                std::mem::take(&mut *api.results.lock().unwrap_or_else(|e| e.into_inner()));
+            let acc = std::mem::take(&mut *api.results.lock().unwrap_or_else(|e| e.into_inner()));
+            let mut results = acc.items;
             // レスポンス総量の上限。`results[]` の累積が超えたら stdout/stderr を
             // 置換して JSON は壊さない（クライアントのパースを守る）。
             cap_response(&mut results, limits.max_response);
@@ -507,6 +507,11 @@ fn run_script(
                 "truncated": false,
                 "resultTruncated": o.result_truncated
             });
+            if acc.omitted > 0 {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert("omitted_count".to_string(), json!(acc.omitted));
+                }
+            }
             if let Some(p) = crate::log::file_path() {
                 if let Some(obj) = body.as_object_mut() {
                     obj.insert("logFile".to_string(), Value::String(p));
@@ -521,11 +526,14 @@ fn run_script(
             // `codeFrame`（`ansi: true` のときだけ `codeFrameAnsi`））。
             // タイムアウト・OOM でも、途中までに集めた results[] を残す（raw の部分出力を含む）。
             let mut body = crate::jsengine::error_json(&e);
-            let mut results =
-                std::mem::take(&mut *api.results.lock().unwrap_or_else(|e| e.into_inner()));
+            let acc = std::mem::take(&mut *api.results.lock().unwrap_or_else(|e| e.into_inner()));
+            let mut results = acc.items;
             cap_response(&mut results, limits.max_response);
             if let Some(obj) = body.as_object_mut() {
                 obj.insert("results".to_string(), Value::Array(results));
+                if acc.omitted > 0 {
+                    obj.insert("omitted_count".to_string(), json!(acc.omitted));
+                }
                 let frame = e
                     .source_line
                     .as_deref()
@@ -763,10 +771,42 @@ fn cap_response(results: &mut [Value], max: usize) {
     }
 }
 
+/// `results[]` の累積上限（シリアライズ後の JSON バイト数）。超えた分は保存せず件数だけ数える。
+const MAX_RESULTS_ACCUM_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Default)]
+struct ResultsAccum {
+    items: Vec<Value>,
+    total: usize,
+    omitted: usize,
+    full: bool,
+}
+
+impl ResultsAccum {
+    fn push(&mut self, value: Value) {
+        self.push_with_limit(value, MAX_RESULTS_ACCUM_BYTES);
+    }
+
+    fn push_with_limit(&mut self, value: Value, limit: usize) {
+        if self.full {
+            self.omitted = self.omitted.saturating_add(1);
+            return;
+        }
+        let size = serde_json::to_string(&value).map(|s| s.len()).unwrap_or(0);
+        if self.total.saturating_add(size) > limit {
+            self.full = true;
+            self.omitted = self.omitted.saturating_add(1);
+            return;
+        }
+        self.total = self.total.saturating_add(size);
+        self.items.push(value);
+    }
+}
+
 /// `execute` の中の `psexec.*` の実体。`psexec.run` の結果を `results` に溜める。
 struct McpApi {
     allow: Option<Vec<String>>,
-    results: std::sync::Mutex<Vec<Value>>,
+    results: std::sync::Mutex<ResultsAccum>,
     /// 残骸の掃除を済ませたホスト（1 スクリプトで 1 ホスト 1 回にまとめる）。
     swept: std::sync::Mutex<std::collections::HashSet<String>>,
     /// ドメイン列挙の結果（生の全件。`limit` は適用後に掛ける）。
@@ -2342,5 +2382,24 @@ mod temp_password_tests {
         // 列挙は走らず即座に拒否される（DC が無くても同じ結果）。
         let e = hosts_json(&json!({"encoding": "auto", "limit": 5}), &cache, None).unwrap_err();
         assert_eq!(e["code"], json!("type"));
+    }
+
+    #[test]
+    fn results_accum_limits_and_counts_omitted() {
+        let value = json!({
+            "host": "127.0.0.1",
+            "ok": true,
+            "stdout": "x".repeat(400),
+            "stderr": "",
+        });
+        let size = serde_json::to_string(&value).unwrap().len();
+        let limit = size * 2 + 8;
+        let mut acc = ResultsAccum::default();
+        for _ in 0..5 {
+            acc.push_with_limit(value.clone(), limit);
+        }
+        assert_eq!(acc.items.len(), 2);
+        assert_eq!(acc.omitted, 3);
+        assert!(acc.total <= limit, "total={} limit={}", acc.total, limit);
     }
 }
