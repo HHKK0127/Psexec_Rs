@@ -2,6 +2,7 @@ use std::ffi::c_void;
 use std::io::Read;
 use std::mem::size_of;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -19,7 +20,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     WIN32_FILE_ATTRIBUTE_DATA,
 };
 
-use crate::error::{PsexecRsError, Result, EXIT_CONNECT_TIMEOUT};
+use crate::error::{PsexecRsError, Result};
 use crate::win::{from_wide_ptr, Wide};
 
 /// ホスト名として許可する文字（英数字・`-`・`.`・`_`・`:`）。`\` `/` `,` 空白・制御文字は拒否。
@@ -217,112 +218,37 @@ fn connect_one(
 /// 接続できたら Ok、名前解決不能・タイムアウト・全滅なら ConnectTimeout。
 /// プローブ用ソケットは閉じるので、直後に WNetAddConnection2W で認証する。
 pub fn probe_smb(host: &str, timeout_secs: u32) -> Result<()> {
-    use std::ffi::CString;
-    use windows_sys::Win32::Networking::WinSock::{
-        closesocket, connect, freeaddrinfo, getaddrinfo, getsockopt, ioctlsocket, select, socket,
-        WSACleanup, WSAGetLastError, WSAStartup, ADDRINFOA, FD_SET, FIONBIO, INVALID_SOCKET,
-        SOL_SOCKET, SO_ERROR, TIMEVAL, WSADATA, WSAEWOULDBLOCK,
+    use std::net::{TcpStream, ToSocketAddrs};
+
+    if host.contains('\0') {
+        return Err(PsexecRsError::Args("invalid host".into()));
+    }
+    let timeout = Duration::from_secs(timeout_secs as u64);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let host_s = host.to_string();
+    // DNS 解決はブロックし得るので別スレッドで行い、呼び出し側は timeout で待つ。
+    // 解決不能・タイムアウトは即 ConnectTimeout 扱い。
+    std::thread::spawn(move || {
+        let r = (host_s.as_str(), 445u16)
+            .to_socket_addrs()
+            .map(|it| it.collect::<Vec<_>>());
+        let _ = tx.send(r);
+    });
+    let addrs = match rx.recv_timeout(timeout) {
+        Ok(Ok(a)) if !a.is_empty() => a,
+        _ => return Err(PsexecRsError::ConnectTimeout(host.to_string())),
     };
-
-    struct WsaGuard;
-    impl Drop for WsaGuard {
-        fn drop(&mut self) {
-            unsafe {
-                WSACleanup();
-            }
+    let deadline = Instant::now() + timeout;
+    for addr in addrs {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        if TcpStream::connect_timeout(&addr, rem).is_ok() {
+            return Ok(());
         }
     }
-
-    unsafe {
-        let mut data: WSADATA = std::mem::zeroed();
-        if WSAStartup(0x0202, &mut data) != 0 {
-            return Err(PsexecRsError::win32_exit(
-                "WSAStartup",
-                EXIT_CONNECT_TIMEOUT,
-            ));
-        }
-        let _wsa = WsaGuard;
-
-        let node = CString::new(host).map_err(|_| PsexecRsError::Args("invalid host".into()))?;
-        let service = CString::new("445").unwrap();
-        let hints = ADDRINFOA {
-            ai_family: windows_sys::Win32::Networking::WinSock::AF_UNSPEC as i32,
-            ai_socktype: windows_sys::Win32::Networking::WinSock::SOCK_STREAM,
-            ..Default::default()
-        };
-        let mut res: *mut ADDRINFOA = std::ptr::null_mut();
-        if getaddrinfo(
-            node.as_ptr() as *const u8,
-            service.as_ptr() as *const u8,
-            &hints,
-            &mut res,
-        ) != 0
-            || res.is_null()
-        {
-            // 名前解決できない → 即タイムアウト扱い
-            return Err(PsexecRsError::ConnectTimeout(host.to_string()));
-        }
-
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs as u64);
-        let mut cur = res;
-        let mut ok = false;
-        while !cur.is_null() {
-            let ai = &*cur;
-            let s = socket(ai.ai_family, ai.ai_socktype, ai.ai_protocol);
-            if s != INVALID_SOCKET {
-                let mut mode: u32 = 1;
-                ioctlsocket(s, FIONBIO, &mut mode);
-                let mut connected = connect(s, ai.ai_addr, ai.ai_addrlen as i32) == 0;
-                if !connected && WSAGetLastError() == WSAEWOULDBLOCK {
-                    let rem = deadline.saturating_duration_since(std::time::Instant::now());
-                    if !rem.is_zero() {
-                        let tv = TIMEVAL {
-                            tv_sec: rem.as_secs() as i32,
-                            tv_usec: rem.subsec_micros() as i32,
-                        };
-                        let mut wset = FD_SET {
-                            fd_count: 1,
-                            fd_array: [0; 64],
-                        };
-                        wset.fd_array[0] = s;
-                        let n = select(
-                            0,
-                            std::ptr::null_mut(),
-                            &mut wset,
-                            std::ptr::null_mut(),
-                            &tv,
-                        );
-                        if n > 0 {
-                            let mut err: i32 = 0;
-                            let mut len = size_of::<i32>() as i32;
-                            getsockopt(
-                                s,
-                                SOL_SOCKET,
-                                SO_ERROR,
-                                &mut err as *mut i32 as *mut u8,
-                                &mut len,
-                            );
-                            connected = err == 0;
-                        }
-                    }
-                }
-                closesocket(s);
-                if connected {
-                    ok = true;
-                    break;
-                }
-            }
-            cur = ai.ai_next;
-        }
-        freeaddrinfo(res);
-
-        if ok {
-            Ok(())
-        } else {
-            Err(PsexecRsError::ConnectTimeout(host.to_string()))
-        }
-    }
+    Err(PsexecRsError::ConnectTimeout(host.to_string()))
 }
 
 /// SCM 用に IPC$、コピー用に ADMIN$ へ接続する。
@@ -564,6 +490,18 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_smb_nonexistent_host_is_bounded() {
+        let start = Instant::now();
+        let r = probe_smb("psexec-rs-does-not-exist.invalid", 1);
+        assert!(r.is_err());
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "probe_smb took {:?}",
+            start.elapsed()
+        );
+    }
 
     #[test]
     fn valid_host_name_allows_only_safe_characters() {

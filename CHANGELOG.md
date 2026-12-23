@@ -7,6 +7,7 @@
 ### 修正
 
 - **`is_local_host` の FQDN / IP 判定を追加（#103）**: ローカル判定を COMPUTERNAME だけでなく、DNS ホスト名・FQDN（`GetComputerNameExW` / `USERDNSDOMAIN`）とループバック・ローカル IP にも対応させた。
+- **`probe_smb` の DNS 解決をタイムアウト付きにする（#104）**: 名前解決を別スレッドで行い、`-n` の timeout を超えたら待たずに `ConnectTimeout` にするようにした。`std::net::TcpStream::connect_timeout` で残時間内に接続を試す。
 
 ## [1.1.5] - 2026-12-23
 
