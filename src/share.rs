@@ -509,24 +509,34 @@ impl Session {
         let unc = format!("\\\\{}\\ADMIN$\\{}", self.host, remote_name);
         let exists = write_time(&unc).is_some();
 
-        let need_copy = force || !exists || (version_check && local_newer(&local_str, &unc));
+        let mut need_copy = force || !exists || (version_check && local_newer(&local_str, &unc));
 
-        if need_copy {
-            self.copy_file(local, remote_name, true, expect_hash)?;
-        } else {
-            // 再利用: 転送しないのでサイズのみ照合する（ハッシュは読まない）。
-            let expect = std::fs::metadata(local)
+        if !need_copy {
+            // 再利用: サイズと SHA-256 を照合する。不一致なら -f と同じく再コピーする。
+            let expect_size = std::fs::metadata(local)
                 .map_err(|e| PsexecRsError::CopyApp(e.to_string()))?
                 .len();
             let got = remote_size(&unc).ok_or_else(|| {
                 PsexecRsError::CopyApp(format!("再利用対象が見つかりません: {}", unc))
             })?;
-            if got != expect {
+            if got != expect_size {
                 return Err(PsexecRsError::CopyApp(format!(
                     "size mismatch (reuse): {} != {}",
-                    got, expect
+                    got, expect_size
                 )));
             }
+            let local_hash = match expect_hash {
+                Some(h) => h,
+                None => sha256_file(local).map_err(|e| PsexecRsError::CopyApp(e.to_string()))?,
+            };
+            let remote_hash = sha256_file(Path::new(&unc)).ok();
+            if remote_hash != Some(local_hash) {
+                crate::log_info!("[i] -c: hash mismatch on reuse; recopying {}", remote_name);
+                self.copy_file(local, remote_name, true, Some(local_hash))?;
+                need_copy = true;
+            }
+        } else {
+            self.copy_file(local, remote_name, true, expect_hash)?;
         }
         let dir = self.admin_dir_app()?;
         Ok((

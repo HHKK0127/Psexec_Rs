@@ -399,6 +399,31 @@ if ($rD.rc -eq 0) {
 Remove-Item $detachMarker -Force -ErrorAction SilentlyContinue
 Remove-Item $detachScript -Force -ErrorAction SilentlyContinue
 
+# 15. -c reuse hash check (#097): same-size corrupted remote file is recopied.
+$reuseDir = Join-Path $env:TEMP 'psexec_rs_diag_reuse'
+New-Item -ItemType Directory -Force -Path $reuseDir | Out-Null
+$reuseLocal = Join-Path $reuseDir 'reuse_hostname.exe'
+Copy-Item -LiteralPath 'C:\Windows\System32\hostname.exe' -Destination $reuseLocal -Force
+$rDry = Run-Cli @('--dry-run', '-c', '-t', '30', '\\127.0.0.1', $reuseLocal)
+$mName = [regex]::Match($rDry.out, 'copy_remote: C:\\WINDOWS\\(psexec_rs_[0-9a-f]+_reuse_hostname\.exe)')
+if ($mName.Success) {
+    $remoteName = $mName.Groups[1].Value
+    $remoteAdmin = '\\127.0.0.1\ADMIN$\' + $remoteName
+    $size = (Get-Item -LiteralPath $reuseLocal).Length
+    [IO.File]::WriteAllBytes($remoteAdmin, (New-Object byte[] $size))
+    $rC = Run-Cli @('--log-level', 'info', '-c', '-t', '30', '\\127.0.0.1', $reuseLocal)
+    $okOut = $rC.out -match ('(?m)^' + [regex]::Escape($env:COMPUTERNAME) + '\s*$')
+    if ($rC.rc -eq 0 -and $okOut -and $rC.err -match 'hash mismatch on reuse') {
+        Ok '-c reuse detects hash mismatch and recopies'
+    } else {
+        Bad "-c reuse rc=$($rC.rc) out=[$($rC.out)] err=[$($rC.err)]"
+    }
+    Remove-Item -LiteralPath $remoteAdmin -Force -ErrorAction SilentlyContinue
+} else {
+    Bad "dry-run copy_remote not found: [$($rDry.out)] err=[$($rDry.err)]"
+}
+Remove-Item -Recurse -Force -Path $reuseDir -ErrorAction SilentlyContinue
+
 Write-Host '----'
 if ($fail -gt 0) {
     Write-Host "FAILURES: $fail (pass $pass)" -ForegroundColor Red
