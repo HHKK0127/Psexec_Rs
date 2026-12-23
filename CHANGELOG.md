@@ -2,6 +2,12 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [Unreleased]
+
+### 修正
+
+- **`admin_is_deny_only` の範囲外読み出しを修正（#095）**: SID 比較で `CreateWellKnownSid` の固定バッファ長を使い、各グループの SID を長さ検証せず読んでいたのを、`GetLengthSid` で長さを確認してから `EqualSid` するようにした。
+
 ## [1.1.3] - 2026-12-23
 
 ### 変更

@@ -12,13 +12,13 @@ use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LUID};
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, CheckTokenMembership, CreateRestrictedToken, CreateWellKnownSid,
-    DuplicateTokenEx, GetTokenInformation, LookupAccountSidW, LookupPrivilegeValueW, RevertToSelf,
-    SecurityImpersonation, SetTokenInformation, TokenElevation, TokenElevationType,
-    TokenElevationTypeDefault, TokenElevationTypeFull, TokenElevationTypeLimited, TokenGroups,
-    TokenIntegrityLevel, TokenLinkedToken, TokenPrimary, TokenSessionId, TokenUser,
-    WinBuiltinAdministratorsSid, WinLowLabelSid, DISABLE_MAX_PRIVILEGE, LUID_AND_ATTRIBUTES,
-    SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS, TOKEN_ELEVATION,
-    TOKEN_ELEVATION_TYPE, TOKEN_GROUPS, TOKEN_LINKED_TOKEN, TOKEN_MANDATORY_LABEL,
+    DuplicateTokenEx, EqualSid, GetLengthSid, GetTokenInformation, LookupAccountSidW,
+    LookupPrivilegeValueW, RevertToSelf, SecurityImpersonation, SetTokenInformation,
+    TokenElevation, TokenElevationType, TokenElevationTypeDefault, TokenElevationTypeFull,
+    TokenElevationTypeLimited, TokenGroups, TokenIntegrityLevel, TokenLinkedToken, TokenPrimary,
+    TokenSessionId, TokenUser, WinBuiltinAdministratorsSid, WinLowLabelSid, DISABLE_MAX_PRIVILEGE,
+    LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS,
+    TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_GROUPS, TOKEN_LINKED_TOKEN, TOKEN_MANDATORY_LABEL,
     TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
@@ -617,16 +617,25 @@ pub fn admin_is_deny_only(token: HANDLE) -> Result<Option<bool>> {
     }
     let entries =
         unsafe { std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize) };
+    let admin_sid_ptr = admin_sid.as_mut_ptr() as *mut c_void;
     for e in entries {
-        if e.Sid.is_null() {
-            continue;
-        }
-        let sid = unsafe { std::slice::from_raw_parts(e.Sid as *const u8, sid_len as usize) };
-        if sid == &admin_sid[..sid_len as usize] {
+        if sid_equal(e.Sid, admin_sid_ptr) {
             return Ok(Some(e.Attributes & SE_GROUP_USE_FOR_DENY_ONLY as u32 != 0));
         }
     }
     Ok(None)
+}
+
+/// 2 つの SID が同一か。長さが違う場合は `EqualSid` を呼ばずに false を返す。
+fn sid_equal(a: *mut c_void, b: *mut c_void) -> bool {
+    if a.is_null() || b.is_null() {
+        return false;
+    }
+    unsafe {
+        let la = GetLengthSid(a);
+        let lb = GetLengthSid(b);
+        la != 0 && la == lb && EqualSid(a, b) != 0
+    }
 }
 
 /// UAC のリンク先（昇格）トークンを複製して返す。リンクが無ければ None。
@@ -786,5 +795,39 @@ mod tests {
         assert_eq!(elevation_name(ELEVATION_LIMITED), "Limited");
         assert_eq!(elevation_name(ELEVATION_DEFAULT), "Default");
         assert_eq!(elevation_name(99), "Unknown");
+    }
+
+    #[test]
+    fn sid_equal_rejects_length_mismatch_and_null() {
+        use windows_sys::Win32::Security::WinWorldSid;
+        unsafe {
+            let mut admin = [0u8; SID_MAX];
+            let mut admin_len = SID_MAX as u32;
+            assert_ne!(
+                CreateWellKnownSid(
+                    WinBuiltinAdministratorsSid,
+                    std::ptr::null_mut(),
+                    admin.as_mut_ptr() as *mut c_void,
+                    &mut admin_len,
+                ),
+                0
+            );
+            let mut world = [0u8; SID_MAX];
+            let mut world_len = SID_MAX as u32;
+            assert_ne!(
+                CreateWellKnownSid(
+                    WinWorldSid,
+                    std::ptr::null_mut(),
+                    world.as_mut_ptr() as *mut c_void,
+                    &mut world_len,
+                ),
+                0
+            );
+            let admin_ptr = admin.as_mut_ptr() as *mut c_void;
+            let world_ptr = world.as_mut_ptr() as *mut c_void;
+            assert!(sid_equal(admin_ptr, admin_ptr));
+            assert!(!sid_equal(admin_ptr, world_ptr));
+            assert!(!sid_equal(std::ptr::null_mut(), admin_ptr));
+        }
     }
 }
