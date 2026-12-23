@@ -12,6 +12,15 @@
 
 ## 検証済み
 
+### v1.1.3（2026-12-23）
+
+| 条件 | 実測 |
+|------|------|
+| `#091` `--encoding auto` UTF-8 検出 | CP932 コンソールで UTF-8 の `日本語テスト` を CP932 に変換、CP932 は素通し、ASCII は素通し、チャンク分割・ASCII 後の不正・64KB 確定・UTF-8 BOM を単体テストで確認。`tests/diag.ps1` に UTF-8 ファイルの `cmd /c type` 検証を追加（pass 41） |
+| clippy ブロッキング化（`#081`） | `cargo clippy --all-targets -- -D warnings -W clippy::all` が rc=0。CI も同コマンドで success |
+| バグ監査の追加修正 | CLI オプション解釈前の出力のコンソール符号化、`Session::start` 早期エラーの解放、`probe_smb` の `WSACleanup`、制御リーダーの複製ハンドル、ユーザー例外の oom/timeout 誤分類、クライアントのパイプ接続失敗時のハンドル解放、MCP 結果の `take`。`cargo test --release` 199 passed、`tests/diag.ps1` 41 pass、`tests/sweep.ps1` 12 pass、`tests/mcp.ps1 -NoExec` 52 pass、`tests/log.ps1` 26 pass、clippy 0、fmt OK |
+| TTY 7 項目（2026-12-23、v1.1.3 ソース、`C:\Temp\p063\ttyharness.exe`） | 全 7 項目合格: 既定バー / `encoding:"cp932"` / `--color=never` / `NO_PROGRESS=1` / `--no-progress` / Ctrl-C rc=-11・VT_AFTER=0 / 非 TTY / `--log-file` + `--log-level info`。追加で auto + CP932 コンソールの UTF-8 子出力も `日本語テスト` 表示を確認（`C:\Temp\p063\v113\summary.txt`） |
+
 ### v1.1.2（2026-12-23）
 
 | 条件 | 実測 |
