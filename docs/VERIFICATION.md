@@ -12,6 +12,15 @@
 
 ## 検証済み
 
+### v1.1.4（2026-12-23）
+
+| 条件 | 実測 |
+|------|------|
+| `#095` `admin_is_deny_only` SID 比較 | `GetLengthSid` で長さを確認してから `EqualSid` する `sid_equal` に変更。長さ不一致・NULL で false を返す単体テストを追加。`token.rs` の `from_raw_parts` は 2 箇所（groups 配列と旧 SID スライス）で、SID の長さ固定読みは当該 1 箇所のみ |
+| `#096` MCP `results` 累積上限 | 8 MiB 超で以降の結果を保存せず `omitted_count` を返す `ResultsAccum` を追加。上限超過・省略件数の単体テストを追加。終了時の `cap_response` は維持 |
+| `#097` `-c` 再利用ハッシュ照合 | 再利用分岐でサイズ一致でも SHA-256 を比較し、不一致なら `-f` と同様に再コピー＋info ログ。同サイズ破損ファイルを置く `tests/diag.ps1` 検証が合格（pass 42） |
+| 共通検証 | `cargo build --release` 0 エラー 0 警告、`cargo clippy --all-targets -- -D warnings -W clippy::all` rc=0、`cargo test --release` 201 passed、`tests/diag.ps1` 42 pass |
+
 ### v1.1.3（2026-12-23）
 
 | 条件 | 実測 |
