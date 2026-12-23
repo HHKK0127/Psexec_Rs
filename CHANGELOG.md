@@ -2,6 +2,12 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
+## [Unreleased]
+
+### 修正
+
+- **`is_local_host` の FQDN / IP 判定を追加（#103）**: ローカル判定を COMPUTERNAME だけでなく、DNS ホスト名・FQDN（`GetComputerNameExW` / `USERDNSDOMAIN`）とループバック・ローカル IP にも対応させた。
+
 ## [1.1.5] - 2026-12-23
 
 ### 修正

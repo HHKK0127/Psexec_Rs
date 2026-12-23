@@ -29,6 +29,7 @@ use crate::consts::SERVICE_PREFIX;
 use crate::error::{PsexecRsError, Result, EXIT_SERVICE_START};
 use crate::win::{from_wide_ptr, Wide};
 use std::collections::HashSet;
+use std::net::{IpAddr, ToSocketAddrs};
 
 fn bad(h: SC_HANDLE) -> bool {
     h.is_null()
@@ -95,15 +96,74 @@ impl Drop for Impersonation {
     }
 }
 
+/// このコンピューターの名前（NetBIOS / DNS ホスト / FQDN、重複排除・小文字）。
+fn local_computer_names() -> Vec<String> {
+    use windows_sys::Win32::System::SystemInformation::{
+        ComputerNameDnsFullyQualified, ComputerNameDnsHostname, GetComputerNameExW,
+    };
+    let mut out = Vec::new();
+    for fmt in [ComputerNameDnsHostname, ComputerNameDnsFullyQualified] {
+        let mut needed = 0u32;
+        unsafe {
+            GetComputerNameExW(fmt, std::ptr::null_mut(), &mut needed);
+        }
+        if needed == 0 {
+            continue;
+        }
+        let mut buf = vec![0u16; needed as usize];
+        let ok = unsafe { GetComputerNameExW(fmt, buf.as_mut_ptr(), &mut needed) };
+        if ok != 0 && needed > 0 {
+            let s = String::from_utf16_lossy(&buf[..needed as usize]);
+            out.push(s.trim_end_matches('\0').to_ascii_lowercase());
+        }
+    }
+    if let Ok(n) = std::env::var("COMPUTERNAME") {
+        out.push(n.to_ascii_lowercase());
+        if let Ok(d) = std::env::var("USERDNSDOMAIN") {
+            if !d.is_empty() {
+                out.push(format!("{}.{}", n, d).to_ascii_lowercase());
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// 接続先が自分自身（ローカル SCM）か。ローカルでは -u の偽装を使わない。
 fn is_local_host(host: &str) -> bool {
-    let h = host.trim().trim_start_matches('\\').to_ascii_lowercase();
+    let h = host
+        .trim()
+        .trim_start_matches('\\')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
     if matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]") {
         return true;
     }
-    std::env::var("COMPUTERNAME")
-        .map(|n| h == n.to_ascii_lowercase())
-        .unwrap_or(false)
+    let names = local_computer_names();
+    if names.contains(&h) {
+        return true;
+    }
+    let ip_text = h
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&h);
+    if let Ok(ip) = ip_text.parse::<IpAddr>() {
+        if ip.is_loopback() {
+            return true;
+        }
+        for n in &names {
+            if let Ok(addrs) = (n.as_str(), 0u16).to_socket_addrs() {
+                if addrs.into_iter().any(|a| a.ip() == ip) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 impl Scm {
@@ -140,8 +200,20 @@ mod tests {
     #[test]
     fn local_host_detection() {
         assert!(is_local_host("127.0.0.1"));
+        assert!(is_local_host("127.0.0.2"));
         assert!(is_local_host("\\\\localhost"));
+        assert!(is_local_host("localhost."));
         assert!(is_local_host("::1"));
+        let names = local_computer_names();
+        assert!(!names.is_empty(), "local computer names must not be empty");
+        for n in &names {
+            assert!(is_local_host(n), "local name {n} must be detected");
+            assert!(
+                is_local_host(&format!("\\\\{}", n.to_uppercase())),
+                "UNC local name {} must be detected",
+                n
+            );
+        }
         assert!(!is_local_host("KAI-BALDUR"));
     }
 }
