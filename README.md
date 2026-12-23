@@ -10,12 +10,12 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 
 ![Rust](https://img.shields.io/badge/Rust-1.93.1-red)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-blue)
-![Status](https://img.shields.io/badge/Status-1.1.4-blue)
+![Status](https://img.shields.io/badge/Status-1.1.5-blue)
 ![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-green)
 
 ## 実装状況
 
-**v1.1.4 を公開済みです。README の記載と実装が一致するよう、この表を随時更新します。**
+**v1.1.5 を公開済みです。README の記載と実装が一致するよう、この表を随時更新します。**
 
 | 機能 | 状態 |
 |---|---|
@@ -359,6 +359,7 @@ Win32 呼び出しは `win.rs` / `share.rs` / `scm.rs` / `pipes.rs` / `client.rs
 - [x] 1.1.2 リリース（2026-12-23）
 - [x] 1.1.3 リリース（2026-12-23）
 - [x] 1.1.4 リリース（2026-12-23）
+- [x] 1.1.5 リリース（2026-12-23）
 
 ## テスト
 

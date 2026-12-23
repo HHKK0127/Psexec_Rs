@@ -2,7 +2,7 @@
 
 このプロジェクトの主な変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に倣う。
 
-## [Unreleased]
+## [1.1.5] - 2026-12-23
 
 ### 修正
 

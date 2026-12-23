@@ -10,12 +10,12 @@ The scope verified on real machines and the remaining untested items are summari
 
 ![Rust](https://img.shields.io/badge/Rust-1.93.1-red)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-blue)
-![Status](https://img.shields.io/badge/Status-1.1.4-blue)
+![Status](https://img.shields.io/badge/Status-1.1.5-blue)
 ![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-green)
 
 ## Implementation status
 
-**v1.1.4 has been released. This table is updated so that the README stays in sync with the implementation.**
+**v1.1.5 has been released. This table is updated so that the README stays in sync with the implementation.**
 
 | Feature | Status |
 |---|---|
@@ -361,6 +361,7 @@ Common symptoms and solutions are collected in [docs/TROUBLESHOOTING.md](docs/TR
 - [x] 1.1.2 release (2026-12-23)
 - [x] 1.1.3 release (2026-12-23)
 - [x] 1.1.4 release (2026-12-23)
+- [x] 1.1.5 release (2026-12-23)
 
 ## Tests
 

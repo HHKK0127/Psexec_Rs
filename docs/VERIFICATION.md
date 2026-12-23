@@ -12,6 +12,18 @@
 
 ## 検証済み
 
+### v1.1.5（2026-12-23）
+
+| 条件 | 実測 |
+|------|------|
+| `#098` DuplicateHandle 失敗時 | `spawn_control_reader` が複製失敗で `DuplicateHandle` エラー（-7）を返し、スレッドを起動せず、非複製ハンドルを渡さない。サービスは終了コードを通知して self_cleanup 後に停止 |
+| `#099` 接続待ち上限 | `connect_server_timeout`（60 秒）を `session::open` の制御/stdio 全接続に適用。`CancelSynchronousIo` で中断し、未接続パイプが 100ms でタイムアウトする単体テスト追加。`-d` 回帰テストも合格 |
+| `#100` known.txt の置き場 | `\\host\C$\ProgramData\psexec_rs\known.txt` へ移動し、ディレクトリは `SYSTEM/Administrators` の OICI フルアクセス、ファイルは両者フルアクセスの保護 DACL を設定。旧 ADMIN$ 配下は無視 |
+| `#101` 自己削除 `%` | `escape_cmd_percent` で `%` を `%%` に置換。`%TEMP%` を含むファイル名の `-c` 実行で正常動作と自己削除を確認（`tests/diag.ps1`） |
+| `#102` host 文字種検証 | ASCII 英数字・`-`・`.`・`_`・`:` のみ許可。`\\host\share`・`host name`・`@file` 内の `host,other` を CLI で `-2`、MCP `run_json`/`tool_run` は不正ホストを実行前に拒否。`--allow-host` 照合は前後空白・先頭 `\\` 除去・小文字化の正規化後 |
+| `#094` detached サービス後始末 | detach 経路の `wait_child` 後 `self_cleanup` と起動時 `mark_delete` により既に自己削除されることを実機確認（子生存中はサービス/exe あり、子終了後 10 秒で 0）。`tests/diag.ps1` に回帰テスト追加 |
+| 共通検証 | `cargo build --release` 0 エラー 0 警告、`cargo clippy --all-targets -- -D warnings -W clippy::all` rc=0、`cargo test --release` 208 passed、`tests/diag.ps1` 44 pass |
+
 ### v1.1.4（2026-12-23）
 
 | 条件 | 実測 |
