@@ -22,6 +22,14 @@ use windows_sys::Win32::Storage::FileSystem::{
 use crate::error::{PsexecRsError, Result, EXIT_CONNECT_TIMEOUT};
 use crate::win::{from_wide_ptr, Wide};
 
+/// ホスト名として許可する文字（英数字・`-`・`.`・`_`・`:`）。`\` `/` `,` 空白・制御文字は拒否。
+pub(crate) fn valid_host_name(host: &str) -> bool {
+    !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b':'))
+}
+
 /// 最終更新時刻（ftLastWriteTime）。無ければ None。
 fn write_time(path: &str) -> Option<u64> {
     let w = Wide::new(path);
@@ -556,6 +564,24 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn valid_host_name_allows_only_safe_characters() {
+        assert!(valid_host_name("srv01"));
+        assert!(valid_host_name("srv-01.example_2:fe80::1"));
+        assert!(valid_host_name("127.0.0.1"));
+        for bad in [
+            "",
+            "host,other",
+            "host\\share",
+            "host/share",
+            "host name",
+            "host\t",
+            "host\n",
+        ] {
+            assert!(!valid_host_name(bad), "must reject {bad:?}");
+        }
+    }
 
     #[test]
     fn classify_1219_with_explicit_cred_is_auth_failure() {

@@ -1131,6 +1131,13 @@ fn run_json(
     if host.is_empty() {
         return json!({"ok": false, "error": "host is required"});
     }
+    if !crate::share::valid_host_name(host) {
+        return json!({
+            "ok": false,
+            "host": host,
+            "error": format!("invalid host '{}': allowed characters are ASCII alphanumerics, '-', '.', '_', ':'", host)
+        });
+    }
     // 文字コード（`--encoding` と同じ経路）。優先順位は opts.encoding > CLI --encoding > auto。
     // `raw` は生バイトを base64 で返す（`stdout`/`stderr` は null）。
     let encoding = match resolve_encoding(opts, default_encoding) {
@@ -1435,6 +1442,15 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
     let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
     if host.is_empty() || command.is_empty() {
         return ok(id, tool_err_text("host と command は必須です"));
+    }
+    if !crate::share::valid_host_name(host) {
+        return ok(
+            id,
+            tool_err_text(&format!(
+                "invalid host '{}': allowed characters are ASCII alphanumerics, '-', '.', '_', ':'",
+                host
+            )),
+        );
     }
     // 非昇格なら子を起動しない（ADMIN$ 書き込みと SCM 接続ができない）
     if !ctx.elevated {
@@ -1790,12 +1806,17 @@ fn restrict_to_current_user(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// 許可リスト照合のためのホスト正規化（前後空白除去・先頭 `\\` 除去・小文字化）。
+fn normalize_host_for_allow(host: &str) -> String {
+    host.trim().trim_start_matches('\\').to_ascii_lowercase()
+}
+
 /// `--allow-host` の検査。未指定なら全許可。`*` も許可パターンに一致するときだけ許可する。
 fn host_allowed(host: &str, allow: &Option<Vec<String>>) -> bool {
     let Some(pats) = allow else { return true };
     for h in host.split(',') {
-        let h = h.trim().trim_start_matches('\\');
-        if !pats.iter().any(|p| glob_match(p, h)) {
+        let h = normalize_host_for_allow(h);
+        if !pats.iter().any(|p| glob_match(p, &h)) {
             return false;
         }
     }
@@ -2170,6 +2191,27 @@ mod tests {
         let all = Some(vec!["*".to_string()]);
         assert!(host_allowed("*", &all));
         assert!(host_allowed("srv01", &all));
+    }
+
+    #[test]
+    fn allow_host_matching_is_normalized() {
+        let allow = Some(vec!["srv*".to_string()]);
+        assert!(host_allowed("\\\\SRV01", &allow));
+        assert!(host_allowed(" SRV01 ", &allow));
+        assert!(!host_allowed("other", &allow));
+    }
+
+    #[test]
+    fn run_json_rejects_invalid_host_characters() {
+        let r = run_json(
+            &json!({"host": "host,other", "command": "cmd"}),
+            &None,
+            false,
+            None,
+            crate::encoding::EncMode::Auto,
+        );
+        assert_eq!(r["ok"], json!(false));
+        assert!(r["error"].as_str().unwrap_or("").contains("invalid host"));
     }
 
     #[test]

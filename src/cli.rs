@@ -730,6 +730,16 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
         cli.computer_list = vec!["*".to_string()];
     }
 
+    // Validate host name characters (after comma splitting / leading \\ removal).
+    for h in &cli.computer_list {
+        if h != "*" && !crate::share::valid_host_name(h) {
+            return Err(format!(
+                "invalid host '{}': allowed characters are ASCII alphanumerics, '-', '.', '_', ':'",
+                h
+            ));
+        }
+    }
+
     // Validate required arguments
     if cli.app.is_empty() && !cli.show_help {
         return Err("No command specified".to_string());
@@ -1914,5 +1924,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn invalid_host_characters_are_rejected() {
+        for args in [
+            args_of(&["\\\\host\\share", "cmd"]),
+            args_of(&["\\\\host name", "cmd"]),
+        ] {
+            assert!(
+                parse_command_line_args(&args).is_err(),
+                "expected invalid host for {:?}",
+                args
+            );
+        }
+        let path = std::env::temp_dir().join(format!(
+            "psexec_host_list_{}_{}.txt",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::write(&path, "okhost\nhost,other\n").unwrap();
+        let args = args_of(&[&format!("@{}", path.display()), "cmd"]);
+        assert!(parse_command_line_args(&args).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 }
