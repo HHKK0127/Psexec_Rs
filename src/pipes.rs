@@ -213,8 +213,8 @@ pub fn connect_server(h: HANDLE) -> Result<()> {
 /// 上限超過時に `CancelSynchronousIo` で取り消す。
 pub fn connect_server_timeout(h: HANDLE, timeout: Duration) -> Result<()> {
     use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
-    use windows_sys::Win32::System::IO::CancelSynchronousIo;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread};
+    use windows_sys::Win32::System::IO::CancelSynchronousIo;
 
     let mut thread_handle: HANDLE = std::ptr::null_mut();
     let dup_ok = unsafe {
