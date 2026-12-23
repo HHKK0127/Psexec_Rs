@@ -207,6 +207,59 @@ pub fn connect_server(h: HANDLE) -> Result<()> {
     }
 }
 
+/// `connect_server` に時間上限を付ける。時間内にクライアントが接続しなければ
+/// エラーを返し、サービス側は待ち続けず終了できる。
+/// ブロッキング `ConnectNamedPipe` は呼び出しスレッドで実行し、監視スレッドが
+/// 上限超過時に `CancelSynchronousIo` で取り消す。
+pub fn connect_server_timeout(h: HANDLE, timeout: Duration) -> Result<()> {
+    use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
+    use windows_sys::Win32::System::IO::CancelSynchronousIo;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread};
+
+    let mut thread_handle: HANDLE = std::ptr::null_mut();
+    let dup_ok = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            GetCurrentThread(),
+            GetCurrentProcess(),
+            &mut thread_handle,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    } != 0;
+    if !dup_ok {
+        return connect_server(h);
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let raw = thread_handle as isize;
+    let watchdog = std::thread::spawn(move || {
+        let canceled = matches!(
+            rx.recv_timeout(timeout),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        if canceled {
+            unsafe {
+                CancelSynchronousIo(raw as HANDLE);
+            }
+        }
+        unsafe {
+            CloseHandle(raw as HANDLE);
+        }
+        canceled
+    });
+    let res = connect_server(h);
+    let _ = tx.send(());
+    let canceled = watchdog.join().unwrap_or(false);
+    if res.is_ok() {
+        Ok(())
+    } else if canceled {
+        Err(PsexecRsError::PipeComm("ConnectNamedPipe timed out".into()))
+    } else {
+        res
+    }
+}
+
 pub fn connect_client(name: &str, dir: Direction, timeout: Duration) -> Result<HANDLE> {
     let w = Wide::new(name);
     let access = match dir {
@@ -424,6 +477,15 @@ mod tests {
         };
         assert!(h != INVALID_HANDLE_VALUE, "CreateNamedPipeW failed");
         h
+    }
+
+    #[test]
+    fn connect_server_timeout_without_client() {
+        let name = unique_pipe("srv_timeout");
+        let server = create_test_pipe(&name);
+        let r = connect_server_timeout(server, Duration::from_millis(100));
+        assert!(r.is_err(), "unconnected server pipe must time out");
+        close(server);
     }
 
     #[test]

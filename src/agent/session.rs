@@ -1,5 +1,6 @@
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::Security::{SECURITY_ATTRIBUTES, SE_TCB_NAME};
@@ -17,6 +18,11 @@ use crate::proto::{
 };
 use crate::settings::Settings;
 use crate::win::Wide;
+
+/// サービス側がクライアントのパイプ接続を待つ上限。`-d` は親監視も効かないため、
+/// 接続しないクライアントでサービスが永久に残らないようにする。
+/// 通常の接続は数十 ms で完了するので影響しない。
+const PIPE_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// `-i` のセッション ID を決める。明示指定が無ければコンソールセッション。
 /// 明示指定が存在しなければ -2、コンソールセッションが無ければ -9。
@@ -80,7 +86,7 @@ pub fn open(base: &str) -> Result<Session> {
         &mut sd,
     )?;
 
-    pipes::connect_server(control)?;
+    pipes::connect_server_timeout(control, PIPE_CONNECT_TIMEOUT)?;
     let caller = token::verify_admin(control)?;
 
     let msg = pipes::read_msg(control)?;
@@ -90,7 +96,7 @@ pub fn open(base: &str) -> Result<Session> {
     let settings = Settings::from_msg(&msg)?;
 
     for h in [stdin, stdout, stderr] {
-        pipes::connect_server(h)?;
+        pipes::connect_server_timeout(h, PIPE_CONNECT_TIMEOUT)?;
         if !token::same_caller(&caller, h)? {
             return Err(PsexecRsError::Internal("stream caller mismatch".into()));
         }
