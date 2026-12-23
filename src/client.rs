@@ -858,17 +858,73 @@ fn sweep_orphan_service_exes(host: &str, now_ft: u64) -> u32 {
     count
 }
 
-/// 既知サービス名リストの置き場: `\\host\ADMIN$\Temp\psexecrs\known.txt`
-/// （リモートの `C:\Windows\Temp\psexecrs\known.txt`）。
+/// 既知サービス名リストの置き場: `\\host\C$\ProgramData\psexec_rs\known.txt`
+/// （リモートの `%ProgramData%\psexec_rs\known.txt`、ACL は SYSTEM と Administrators のみ）。
 fn known_dir(host: &str) -> String {
     format!(
-        "\\\\{}\\ADMIN$\\Temp\\psexecrs",
+        "\\\\{}\\C$\\ProgramData\\psexec_rs",
         host.trim_start_matches('\\')
     )
 }
 
 fn known_path(host: &str) -> String {
     format!("{}\\known.txt", known_dir(host))
+}
+
+/// パスに SYSTEM / Builtin Administrators のみの保護 DACL を設定する（失敗は無視）。
+fn restrict_known_dacl(path: &str, sddl: &str) -> bool {
+    use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
+        SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION,
+    };
+
+    let sddl_w: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut sd: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl_w.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return false;
+        }
+        let mut present = 0;
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut defaulted = 0;
+        if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) == 0
+            || present == 0
+        {
+            LocalFree(sd);
+            return false;
+        }
+        let wide = Wide::new(path);
+        let rc = SetNamedSecurityInfoW(
+            wide.pcwstr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            dacl,
+            std::ptr::null(),
+        );
+        LocalFree(sd);
+        rc == ERROR_SUCCESS
+    }
+}
+
+fn restrict_known_dir_acl(dir: &str) {
+    let _ = restrict_known_dacl(dir, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+}
+
+fn restrict_known_file_acl(path: &str) {
+    let _ = restrict_known_dacl(path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)");
 }
 
 /// 既知リストの有効期限（ファイル更新時刻から 24 時間、UTC の絶対時刻で比較）。
@@ -915,6 +971,7 @@ fn write_known(host: &str, names: &[String]) {
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
+    restrict_known_dir_acl(&dir);
     let mut body = String::new();
     for n in names {
         let t = n.trim();
@@ -924,7 +981,9 @@ fn write_known(host: &str, names: &[String]) {
         body.push_str(t);
         body.push('\n');
     }
-    let _ = std::fs::write(&path, body);
+    if std::fs::write(&path, body).is_ok() {
+        restrict_known_file_acl(&path);
+    }
 }
 
 /// サービス作成成功後に名前を 1 行追記する。書けなくても実行は続ける。
@@ -938,6 +997,7 @@ fn append_known_service(host: &str, name: &str) {
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
+    restrict_known_dir_acl(&dir);
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let mut lines: Vec<String> = existing
         .lines()
@@ -952,7 +1012,9 @@ fn append_known_service(host: &str, name: &str) {
         body.push_str(&l);
         body.push('\n');
     }
-    let _ = std::fs::write(&path, body);
+    if std::fs::write(&path, body).is_ok() {
+        restrict_known_file_acl(&path);
+    }
 }
 
 /// 孤児 exe 掃除の猶予（リモート作成時刻から 60 秒）。並列実行中の転送を巻き込まない。
@@ -2170,5 +2232,13 @@ mod tests {
             .collect();
         // 空文字とドメイン名自身（大文字小文字を問わず）を除き、昇順・重複排除
         assert_eq!(normalize_hosts(raw, "DOMAIN"), vec!["A", "B", "a"]);
+    }
+
+    #[test]
+    fn known_path_is_under_programdata() {
+        assert_eq!(
+            known_path("\\\\srv01"),
+            "\\\\srv01\\C$\\ProgramData\\psexec_rs\\known.txt"
+        );
     }
 }

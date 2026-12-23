@@ -8,6 +8,7 @@
 
 - **`DuplicateHandle` 失敗時に読み取りスレッドを起動しない（#098）**: `spawn_control_reader` のハンドル複製失敗時はエラーを返してサービスを終了し、非複製の制御ハンドルをスレッドへ渡さないようにした。
 - **`-d` の `ConnectNamedPipe` に接続待ち上限を設ける（#099）**: サービス側の制御・入出力パイプ接続待ちに 60 秒の上限を設け、接続しないクライアントでサービスが残り続けないようにした（`-d` は `-parent` 監視が効かないため）。
+- **`known.txt` の置き場を ProgramData へ移す（#100）**: 既知サービスリストを `%ProgramData%\psexec_rs\known.txt`（`\\host\C$\ProgramData\psexec_rs\known.txt`）へ移し、ディレクトリとファイルの DACL を SYSTEM と Builtin Administrators のみに制限するようにした。旧 `ADMIN$\Temp\psexecrs\known.txt` は無視する。
 
 ## [1.1.4] - 2026-12-23
 
