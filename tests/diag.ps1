@@ -381,8 +381,16 @@ $detachScript = Join-Path $env:TEMP 'psexec_rs_diag_detach_077.cmd'
 Remove-Item $detachMarker -Force -ErrorAction SilentlyContinue
 $detachBody = "@ping -n 11 127.0.0.1 >nul`r`n@echo alive > `"$detachMarker`"`r`n"
 [IO.File]::WriteAllText($detachScript, $detachBody, [System.Text.Encoding]::ASCII)
+$beforeDetachSvc = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'psexec_rs_d_*' } | ForEach-Object { $_.Name })
 $rD = Run-Cli @('-d', '-t', '30', '\\127.0.0.1', 'cmd', '/c', $detachScript)
+$detachSvc = @()
+$detachExe = @()
 if ($rD.rc -eq 0) {
+    $detachSvc = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'psexec_rs_d_*' -and $beforeDetachSvc -notcontains $_.Name })
+    foreach ($svc in $detachSvc) {
+        $pm = [regex]::Match([string]$svc.PathName, '^"([^"]+)"')
+        if ($pm.Success) { $detachExe += $pm.Groups[1].Value }
+    }
     $deadline = (Get-Date).AddSeconds(20)
     while ((Get-Date) -lt $deadline -and -not (Test-Path $detachMarker)) {
         Start-Sleep -Milliseconds 500
@@ -391,6 +399,20 @@ if ($rD.rc -eq 0) {
         Ok '-d child survives client exit >10s'
     } else {
         Bad '-d child was killed after client exit'
+    }
+    $clean = $false
+    $seen = $detachSvc.Count
+    $cleanDeadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $cleanDeadline) {
+        $leftSvc = @($detachSvc | Where-Object { Get-Service -Name $_.Name -ErrorAction SilentlyContinue })
+        $leftExe = @($detachExe | Where-Object { Test-Path -LiteralPath $_ })
+        if ($leftSvc.Count -eq 0 -and $leftExe.Count -eq 0) { $clean = $true; break }
+        Start-Sleep -Milliseconds 500
+    }
+    if ($seen -gt 0 -and $clean) {
+        Ok '-d detached service and exe are cleaned up after child exit'
+    } else {
+        Bad "-d detached cleanup seen=$seen clean=$clean svc=[$((@($detachSvc | ForEach-Object { $_.Name }) -join ','))]"
     }
     Start-Sleep -Seconds 2
 } else {
