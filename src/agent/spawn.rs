@@ -300,6 +300,12 @@ fn system_cmd_exe() -> String {
     format!("{}\\cmd.exe", dir.trim_end_matches('\\'))
 }
 
+/// cmd.exe のコマンドラインに埋め込むパスの `%` を `%%` にエスケープする。
+/// これをしないと `%TEMP%` のような名前が環境変数展開される。
+fn escape_cmd_percent(path: &str) -> String {
+    path.replace('%', "%%")
+}
+
 /// デタッチしたヘルパーでファイル群を後から削除する。起動できたら true。
 ///
 /// サービス自身の exe は実行中に消せないため、サービス終了後に削除する
@@ -310,7 +316,7 @@ pub fn spawn_self_delete(paths: &[PathBuf]) -> bool {
     }
     let quoted: Vec<String> = paths
         .iter()
-        .map(|p| format!("\"{}\"", p.display()))
+        .map(|p| format!("\"{}\"", escape_cmd_percent(&p.display().to_string())))
         .collect();
     // 実行中の exe が先頭でも後続が消えるよう、del は1パスずつ独立に実行する。
     let dels: String = quoted
@@ -406,6 +412,14 @@ mod tests {
         let p = system_cmd_exe().to_ascii_lowercase();
         assert!(p.ends_with("\\cmd.exe"), "unexpected cmd path: {}", p);
         assert!(p.contains("\\system32\\"), "unexpected cmd path: {}", p);
+    }
+
+    #[test]
+    fn cmd_percent_is_escaped_for_self_delete() {
+        assert_eq!(
+            escape_cmd_percent("C:\\Windows\\psexec_rs_1_pct_%TEMP%_hostname.exe"),
+            "C:\\Windows\\psexec_rs_1_pct_%%TEMP%%_hostname.exe"
+        );
     }
 
     #[test]

@@ -424,6 +424,30 @@ if ($mName.Success) {
 }
 Remove-Item -Recurse -Force -Path $reuseDir -ErrorAction SilentlyContinue
 
+# 16. self-delete escaping % (#101): -c app filename containing % is cleaned up.
+$pctDir = Join-Path $env:TEMP 'psexec_rs_diag_pct'
+New-Item -ItemType Directory -Force -Path $pctDir | Out-Null
+$pctLocal = Join-Path $pctDir 'pct_%TEMP%_hostname.exe'
+Copy-Item -LiteralPath 'C:\Windows\System32\hostname.exe' -Destination $pctLocal -Force
+$rDryP = Run-Cli @('--dry-run', '-c', '-t', '30', '\\127.0.0.1', $pctLocal)
+$mP = [regex]::Match($rDryP.out, 'copy_remote: C:\\WINDOWS\\(psexec_rs_[0-9a-f]+_pct_%TEMP%_hostname\.exe)')
+if ($mP.Success) {
+    $remoteP = '\\127.0.0.1\ADMIN$\' + $mP.Groups[1].Value
+    $rP = Run-Cli @('-c', '-t', '30', '\\127.0.0.1', $pctLocal)
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline -and (Test-Path -LiteralPath $remoteP)) { Start-Sleep -Milliseconds 500 }
+    $okPOut = $rP.out -match ('(?m)^' + [regex]::Escape($env:COMPUTERNAME) + '\s*$')
+    if ($rP.rc -eq 0 -and $okPOut -and -not (Test-Path -LiteralPath $remoteP)) {
+        Ok 'self-delete helper escapes % in app filename'
+    } else {
+        Bad "self-delete percent rc=$($rP.rc) exists=$(Test-Path -LiteralPath $remoteP) out=[$($rP.out)] err=[$($rP.err)]"
+    }
+    Remove-Item -LiteralPath $remoteP -Force -ErrorAction SilentlyContinue
+} else {
+    Bad "dry-run percent copy_remote not found: [$($rDryP.out)] err=[$($rDryP.err)]"
+}
+Remove-Item -Recurse -Force -Path $pctDir -ErrorAction SilentlyContinue
+
 Write-Host '----'
 if ($fail -gt 0) {
     Write-Host "FAILURES: $fail (pass $pass)" -ForegroundColor Red
