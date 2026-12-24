@@ -300,6 +300,7 @@ pub fn run(opts: &RunOptions) -> i32 {
 ///
 /// `run()` と違い子プロセスを起動せず `run_host` を直接呼ぶ（二重プロセスを作らない）。
 /// 出力は `Capture`（MCP の stdout を汚さない）。パスワードは**プロンプトしない**。
+#[cfg_attr(not(feature = "mcp"), allow(dead_code))]
 pub(crate) struct HostRun {
     pub exit_code: i32,
     /// デコード後の出力（`--encoding raw` のときは元のバイト列）。
@@ -319,11 +320,12 @@ pub(crate) struct HostRun {
     pub stderr_truncated: bool,
 }
 
+#[cfg_attr(not(feature = "mcp"), allow(dead_code))]
 pub(crate) fn run_host_captured(
     opts: &RunOptions,
     host: &str,
     sweep: bool,
-    dl: Option<&crate::jsengine::Deadline>,
+    dl: Option<&crate::codemode::Deadline>,
 ) -> Result<HostRun> {
     // プロンプトを出さない。`-u` があるのに有効なパスワード源が無ければエラーにする。
     let password = resolve_password(opts, false)?;
@@ -588,6 +590,7 @@ pub fn dry_run(opts: &RunOptions) -> i32 {
 
 /// ドメイン列挙の失敗。CLI の文言は `enumerate_hosts` が組み立てる（CLI の出力を変えない）。
 #[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "mcp"), allow(dead_code))]
 pub(crate) enum HostEnumError {
     /// 参加状態を取得できない、またはドメイン非参加。
     NotJoined(&'static str),
@@ -602,6 +605,7 @@ pub(crate) enum HostEnumError {
 /// ドメイン列挙の結果。`partial` は**列挙が途中で失敗した**ときだけ Some（部分結果）。
 /// `limit` による切り捨てとは別物（こちらは `truncated`）。
 #[derive(Clone)]
+#[cfg_attr(not(feature = "mcp"), allow(dead_code))]
 pub(crate) struct HostEnum {
     pub hosts: Vec<String>,
     pub partial: Option<HostEnumError>,
@@ -1269,6 +1273,7 @@ pub(crate) fn install_ctrl_handler() {
 }
 
 /// Ctrl-C を受けたか（`mcp --eval` の終了コード判定に使う）。
+#[cfg_attr(not(feature = "mcp"), allow(dead_code))]
 pub(crate) fn was_interrupted() -> bool {
     INTERRUPTED.load(Ordering::Relaxed)
 }
@@ -1722,6 +1727,7 @@ impl Drop for SweepJoin {
     }
 }
 
+#[cfg_attr(not(feature = "mcp"), allow(dead_code))]
 struct RunOutcome {
     code: i32,
     cap: Capture,
@@ -1746,7 +1752,7 @@ fn run_host(
     // 残骸の掃除（古い転送ファイルと孤児サービス）をこのホストで行うか。
     // `execute` から同じホストを複数回叩くときは 1 回にまとめる。
     sweep: bool,
-    dl: Option<&crate::jsengine::Deadline>,
+    dl: Option<&crate::codemode::Deadline>,
 ) -> Result<RunOutcome> {
     // capture 中は run_host 自身のメッセージも溜める（ホスト間で混ぜない）。
     let mut log: Vec<u8> = Vec::new();

@@ -248,7 +248,8 @@ cargo build --release
 :: Output: target\release\psexec_rs.exe
 ```
 
-- Visual Studio Build Tools with the "Desktop development with C++" workload (`cl.exe`) are required (Code Mode's QuickJS is built from C)
+- The default build includes MCP / Code Mode. For a CLI-only binary without MCP, run `cargo build --release --no-default-features` (this drops `rquickjs` and the QuickJS C build, so `cl.exe` is not needed; running `mcp` exits with `-2` and a notice)
+- Visual Studio Build Tools with the "Desktop development with C++" workload (`cl.exe`) are required for the default build (Code Mode's QuickJS is built from C)
 - The first build only needs access to crates.io
 
 The binary is unsigned, so SmartScreen warns on first run. GitHub Releases provides `psexec_rs.exe` and `SHA256SUMS.txt`; verify the hash before running (or build it yourself with `cargo build --release`).
@@ -287,6 +288,7 @@ src/
 ├── pipes.rs       Named pipes
 ├── client.rs      Client-side execution flow
 ├── cred.rs        Credential Manager set / del / list
+├── codemode.rs    Shared Code Mode types (Deadline / JsError)
 ├── mcp.rs         MCP server (JSON-RPC over stdio) and --eval
 ├── jsengine.rs    Code Mode JS engine (QuickJS)
 └── agent/         Service side
@@ -343,7 +345,7 @@ Common symptoms and solutions are collected in [docs/TROUBLESHOOTING.md](docs/TR
 - `-i` requires a logged-on session
 - Store app versions of `notepad` / `calc` etc. do not start even with `-i` (AppModel activation is not supported). See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for the `explorer.exe "shell:AppsFolder\<AUMID>"` workaround
 - `-n` applies to TCP connections and pipe connections; name resolution (DNS) is not covered. SMB authentication/negotiation (`WNetAddConnection2W`) cannot be interrupted, so a host that does not respond on TCP 445 fails with `-4` after the OS default wait (about 50 seconds for an unreachable host)
-- Real-machine automated integration tests live in `scripts/test_e2e.ps1` but are not run in CI. GitHub Actions runs `cargo fmt --check` / `cargo build --release` / `cargo test --release` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / `cargo audit`
+- Real-machine automated integration tests live in `scripts/test_e2e.ps1` but are not run in CI. GitHub Actions runs `cargo fmt --check` / `cargo build --release` / `cargo test --release` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / clippy, build, and test with `--no-default-features` / `cargo audit`
 
 ## Roadmap
 
@@ -390,7 +392,7 @@ powershell -File tests\diag.ps1
 powershell -File tests\log.ps1
 ```
 
-`test_e2e.ps1` checks `-s` running as `NT AUTHORITY\SYSTEM`, forced termination with `-t`, continuation with `-d`, cleanup after `-c`, starting with `-i`, launch failure for a non-exe, and zero residue. CI runs `build` / `test` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1`.
+`test_e2e.ps1` checks `-s` running as `NT AUTHORITY\SYSTEM`, forced termination with `-t`, continuation with `-d`, cleanup after `-c`, starting with `-i`, launch failure for a non-exe, and zero residue. CI runs `build` / `test` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / the `--no-default-features` check.
 
 One step = one commit. If `cargo build --release` produces a warning, do not proceed.
 

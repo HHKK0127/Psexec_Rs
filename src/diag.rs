@@ -14,7 +14,7 @@ use annotate_snippets::{AnnotationKind, Group, Level, Renderer, Snippet};
 use anstream::ColorChoice;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::jsengine::JsError;
+use crate::codemode::JsError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorMode {

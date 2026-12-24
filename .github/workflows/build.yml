@@ -38,6 +38,12 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\diag.ps1
       - name: Log level / file test
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\log.ps1
+      # MCP / Code Mode を外した CLI 専用ビルドも壊れていないか（rquickjs なし）。
+      - name: Check without MCP feature
+        run: |
+          cargo clippy --all-targets --no-default-features -- -D warnings -W clippy::all
+          cargo build --release --no-default-features
+          cargo test --release --no-default-features
       - name: Security audit
         uses: rustsec/audit-check@v2.0.0
         with:

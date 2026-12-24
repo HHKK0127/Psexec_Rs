@@ -4,13 +4,16 @@ pub mod terminal;
 pub mod agent;
 pub mod cli;
 pub mod client;
+pub mod codemode;
 pub mod consts;
 pub mod cred;
 pub mod diag;
 pub mod encoding;
 pub mod error;
+#[cfg(feature = "mcp")]
 pub mod jsengine;
 pub mod log;
+#[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod pipes;
 pub mod progress;

@@ -8,6 +8,12 @@ repository = "https://github.com/HHKK0127/Psexec_Rs"
 keywords = ["psexec", "windows", "remote-execution", "smb", "sysinternals"]
 categories = ["command-line-utilities", "development-tools"]
 
+[features]
+default = ["mcp"]
+# MCP サーバと Code Mode（execute / mcp --eval）。rquickjs（QuickJS の C ビルド）を伴う。
+# 無効にすると CLI 本体だけをビルドでき、cl.exe も rquickjs も不要になる。
+mcp = ["dep:rquickjs"]
+
 [dependencies]
 rand = "0.8"
 zeroize = "1"
@@ -20,7 +26,7 @@ annotate-snippets = "0.12"
 unicode-width = "0.2"
 terminal_size = "0.4"
 # Code Mode（`execute` ツール）の JS エンジン。同期のみで async は使わない。
-rquickjs = "0.15"
+rquickjs = { version = "0.15", optional = true }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

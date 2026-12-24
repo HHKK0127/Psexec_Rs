@@ -20,12 +20,24 @@ fn main() {
         exit(psexec_rs::cred::main(&args[1..]));
     }
     if let Some(idx) = mcp_subcommand_index(&args) {
-        let mut mcp_args = Vec::with_capacity(args.len().saturating_sub(1));
-        mcp_args.extend_from_slice(&args[..idx]);
-        mcp_args.extend_from_slice(&args[idx + 1..]);
-        let code = psexec_rs::mcp::main(&mcp_args);
-        psexec_rs::terminal::restore();
-        exit(code);
+        #[cfg(feature = "mcp")]
+        {
+            let mut mcp_args = Vec::with_capacity(args.len().saturating_sub(1));
+            mcp_args.extend_from_slice(&args[..idx]);
+            mcp_args.extend_from_slice(&args[idx + 1..]);
+            let code = psexec_rs::mcp::main(&mcp_args);
+            psexec_rs::terminal::restore();
+            exit(code);
+        }
+        #[cfg(not(feature = "mcp"))]
+        {
+            let _ = idx;
+            init_early_terminal();
+            psexec_rs::terminal::err_line(
+                "MCP / Code Mode はこのビルドで無効です（feature `mcp` を有効にしてビルドしてください）",
+            );
+            exit(EXIT_ARGS);
+        }
     }
 
     if args.len() == 1 && args[0] == "--version" {

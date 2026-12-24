@@ -39,7 +39,7 @@
 - ビルド先: `C:\Temp\psexec_rs-build`（`scripts/sync_build.sh` 経由）
 - ミラーを直接編集しない
 - ツールチェーンは同梱の `rust-toolchain.toml`（**1.93.1 / msvc**）で固定する。`rustup` が cwd のファイルを解決し、cargo と rustc を一致させる。更新は意図的に上げる
-- **前提: Visual Studio Build Tools の「C++ によるデスクトップ開発」（`cl.exe`）。** `rquickjs` が QuickJS の C ソースを `cc` 経由でビルドするため。無いと `sync_build.sh` が先頭で停止する
+- **前提: Visual Studio Build Tools の「C++ によるデスクトップ開発」（`cl.exe`）。** 既定ビルドでは `rquickjs` が QuickJS の C ソースを `cc` 経由でビルドするため。無いと `sync_build.sh` が先頭で停止する。MCP を外す `--no-default-features` ビルド（`cargo build --release --no-default-features`）では `rquickjs` をコンパイルしないため不要（`sync_build.sh` 自体は既定の `cl.exe` 確認を行う）
 - 注意: PATH 上の `rustc` が別ツールチェーン（例: scoop の rustc）だと、cargo が渡す `TARGET` と実際のリンカが食い違い、C 依存のリンクが `LNK2019`（`__mingw_*`）で落ちる。根本は `rustup default` を msvc にするか、PATH から外すこと
 - 成果物にビルド環境の実パスを残さないため、`sync_build.sh` は `--remap-path-prefix=<Windows home>=/build` を付ける。panic メッセージのソースパスは `strip` では消えない（`RUSTFLAGS` は WSL から Windows へ渡らないので `WSLENV` に登録する）
 

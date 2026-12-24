@@ -246,7 +246,8 @@ cargo build --release
 :: 出力: target\release\psexec_rs.exe
 ```
 
-- Visual Studio Build Tools の「C++ によるデスクトップ開発」（`cl.exe`）が必要です（Code Mode の QuickJS を C からビルドするため）
+- 既定ビルドは MCP / Code Mode を含みます。MCP を含めない CLI 専用バイナリは `cargo build --release --no-default-features` で作れます（`rquickjs` と QuickJS の C ビルドを外すため `cl.exe` も不要。`mcp` 実行時は `-2` と案内を表示）
+- Visual Studio Build Tools の「C++ によるデスクトップ開発」（`cl.exe`）が必要です（既定ビルド。Code Mode の QuickJS を C からビルドするため）
 - 初回ビルドのみ crates.io への接続が必要です
 
 バイナリは未署名のため、初回実行時に SmartScreen の警告が出ます。GitHub Releases で `psexec_rs.exe` と `SHA256SUMS.txt` を公開しています。ハッシュを確認してから実行してください（自分でビルドする場合は `cargo build --release`）。
@@ -285,6 +286,7 @@ src/
 ├── pipes.rs       名前付きパイプ
 ├── client.rs      クライアント側の実行手順
 ├── cred.rs        Credential Manager の set / del / list
+├── codemode.rs    Code Mode の共有型（Deadline / JsError）
 ├── mcp.rs         MCP サーバ（JSON-RPC over stdio）と --eval
 ├── jsengine.rs    Code Mode の JS エンジン（QuickJS）
 └── agent/         サービス側
@@ -341,7 +343,7 @@ Win32 呼び出しは `win.rs` / `share.rs` / `scm.rs` / `pipes.rs` / `client.rs
 - `-i` はログオン中のセッションが必要です
 - Store アプリ版の `notepad` / `calc` などは `-i` でも起動しません（AppModel 経由の起動は未対応）。`explorer.exe "shell:AppsFolder\<AUMID>"` での回避策は [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) を参照
 - `-n` は TCP 接続とパイプ接続に効きます。名前解決（DNS）は対象外です。SMB の認証・交渉（`WNetAddConnection2W`）は中断できないため、TCP 445 が応答しないホストでは OS 既定の待ち（到達不能ホストで約 50 秒）で `-4` になります
-- 実機での自動統合テストは `scripts/test_e2e.ps1` にありますが、CI では実行していません。GitHub Actions は `cargo fmt --check` / `cargo build --release` / `cargo test --release` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / `cargo audit` を実行します
+- 実機での自動統合テストは `scripts/test_e2e.ps1` にありますが、CI では実行していません。GitHub Actions は `cargo fmt --check` / `cargo build --release` / `cargo test --release` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / `--no-default-features` の clippy・build・test / `cargo audit` を実行します
 
 ## ロードマップ
 
@@ -388,7 +390,7 @@ powershell -File tests\diag.ps1
 powershell -File tests\log.ps1
 ```
 
-`test_e2e.ps1` は `-s` で `NT AUTHORITY\SYSTEM`、`-t` の強制終了、`-d` の継続、`-c` の後始末、`-i` の起動、非 exe の起動失敗、残留ゼロを確認します。CI は `build` / `test` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` を実行します。
+`test_e2e.ps1` は `-s` で `NT AUTHORITY\SYSTEM`、`-t` の強制終了、`-d` の継続、`-c` の後始末、`-i` の起動、非 exe の起動失敗、残留ゼロを確認します。CI は `build` / `test` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / `--no-default-features` の検証を実行します。
 
 1 ステップ = 1 コミット。`cargo build --release` が警告を出したら次に進みません。
 
