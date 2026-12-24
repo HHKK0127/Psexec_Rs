@@ -12,6 +12,14 @@
 
 ## 検証済み
 
+### v1.1.6（2026-12-24、未リリース）
+
+| 条件 | 実測 |
+|------|------|
+| `#111` `-env VAR=VALUE` | ローカル: `-env FOO=bar cmd /c echo %FOO%` → `bar`、rc=0。リモート（昇格ワーカー経由、`\\127.0.0.1`）: `-env RS_ENV_TEST=ok123 -stdout ... cmd /c "echo %RS_ENV_TEST%"` → 出力ファイルに `ok123`、rc=0。空の変数名 `-env =bad` は `-2`。環境ブロックの上書き・大文字小文字無視・ソートと `Settings` の往復・不正データを単体テストで確認 |
+| `#112` 入出力リダイレクト | ローカル: `-stdin in.txt -stdout out.txt cmd /c sort` → `out.txt` に `hello-in`、rc=0。`-stderr err.txt cmd /c "echo OOPS 1>&2"` → `err.txt` に `OOPS`、rc=0。存在しない stdin ファイルは `-2`。リモート（`\\127.0.0.1`）でも `-stdin`/`-stdout`/`-stderr` の同一経路が rc=0 でファイルへ反映されることを確認 |
+| 共通検証 | `cargo build --release` 0 エラー 0 警告、`cargo clippy --all-targets -- -D warnings -W clippy::all` rc=0、`--no-default-features` clippy/test rc=0、`cargo test --release` 230 passed（no-default 155 passed）、`tests/diag.ps1` 44 pass、`tests/sweep.ps1` 12 pass、`tests/mcp.ps1 -NoExec` 52 pass、`tests/log.ps1` 26 pass |
+
 ### v1.1.5（2026-12-23）
 
 | 条件 | 実測 |

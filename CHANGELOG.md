@@ -7,6 +7,8 @@
 ### 追加
 
 - **MCP / Code Mode を Cargo feature `mcp` に分離（#109）**: `rquickjs` を optional 依存にし、既定は `default = ["mcp"]` で従来どおり MCP を同梱する。`cargo build --release --no-default-features` では MCP と QuickJS の C ビルド（`cl.exe`）を外した CLI 専用バイナリを作れる。MCP 無効ビルドで `mcp` を実行した場合は `-2` と案内を表示する。`Deadline` / `JsError` は `codemode.rs` に移し、feature 無効でもクライアントと診断描画が使えるようにした。
+- **`-env VAR=VALUE` を実装（#111）**: 子プロセスの環境変数を上書きできるようにした。`Settings` のプロトコル末尾に環境変数の組を追加し、サービス側でユーザー／SYSTEM のベース環境ブロックへ大文字小文字を区別せずマージして `CreateProcessW` に渡す。ローカル実行と MCP の `env` 引数も同じ経路を使う。
+- **`-stdin` / `-stdout` / `-stderr` のファイルリダイレクトを実装（#112）**: クライアント側のローカルファイルと子の標準入出力を接続する。リモート実行は中継スレッドで処理し、`-stdin` はファイル EOF でパイプを閉じて子へ EOF を伝える。`-stdout` / `-stderr` は生バイトを書く。リモートの `-d` では警告して無視し、複数ホストでは `-2` で拒否する。
 
 ### 変更
 
@@ -20,6 +22,7 @@
 - **`probe_smb` の DNS 解決をタイムアウト付きにする（#104）**: 名前解決を別スレッドで行い、`-n` の timeout を超えたら待たずに `ConnectTimeout` にするようにした。`std::net::TcpStream::connect_timeout` で残時間内に接続を試す。
 - **MCP の `psexec_list_hosts` にタイムアウトを設ける（#106）**: `psexec.hosts` と同様に列挙を 60 秒で打ち切り、DC 不達などで MCP が固まらないようにした。パスワード一時ファイルの書き込み失敗時もファイルを削除するようにした。
 - **制御メッセージのデコードで末尾の余剰バイトを拒否する（#107）**: `RemMsg::decode` が宣言長を超える末尾バイトを無視していたのを `Malformed` として拒否するようにした。プロトコル層の単体テスト（往復・`SETTINGS` の XOR・最大長境界・異常系）を追加した。
+- **README の `-n` と未実装フラグの記述を実装に合わせる（#113）**: DNS 解決タイムアウト（#104）を反映し、`-env` / `-stdin` / `-stdout` / `-stderr` を未実装リストから外して実装済みの挙動を記載した。
 
 ## [1.1.5] - 2026-12-23
 

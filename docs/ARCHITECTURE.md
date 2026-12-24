@@ -29,7 +29,7 @@
 - `scm.rs` — サービスの登録・起動・停止・削除・孤児掃除、親 PID 記録
 - `share.rs` — ADMIN$ への配置と UNC 変換、バージョン比較、TCP 445 プローブ
 - `pipes.rs` — 名前付きパイプの作成・接続・読み書き、DACL
-- `settings.rs` — 設定のシリアライズ（アフィニティ・優先度・`-i` などを伝える）
+- `settings.rs` — 設定のシリアライズ（アフィニティ・優先度・`-i`・`-env` などを伝える）
 - `proto.rs` — メッセージ定義と XOR 難読化
 - `codemode.rs` — Code Mode の共有型（`Deadline` / `JsError`。`mcp` feature 無効でもコンパイル）
 - `agent/mod.rs` — サービス本体、後始末、再起動時削除の登録

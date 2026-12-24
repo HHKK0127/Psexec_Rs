@@ -92,7 +92,7 @@ Claude Desktop の `claude_desktop_config.json` の例:
 | `affinity` | string | `-a` | |
 | `priority` | string | `-low` 等 | `low`/`belownormal`/`abovenormal`/`high`/`realtime` |
 | `no_profile` | bool | `-e` | |
-| `env` | object | `-env` | 文字列値のみ |
+| `env` | object | `-env` | 文字列値のみ。子プロセスの環境変数を上書き |
 | `connect_timeout_sec` | number | `-n` | |
 | `profile` | string | `--profile` | `user` が必要 |
 | `user` | string | `-u` | |

@@ -31,6 +31,8 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 | `-p` 省略時のプロンプト入力（エコー抑止） | 実装済み |
 | `-w`（作業ディレクトリ） | 実装済み |
 | `-e`（プロファイル非ロード） | 実装済み |
+| `-env VAR=VALUE`（子プロセスの環境変数を上書き。複数指定可） | 実装済み |
+| `-stdin` / `-stdout` / `-stderr file`（ローカルファイルとの入出力リダイレクト） | 実装済み |
 | `-d`（待たずに起動し、サービスは子の終了まで継続） | 実装済み |
 | `-t`（タイムアウト） | 実装済み |
 | `-n`（TCP 445 事前プローブ + パイプ接続のタイムアウト） | 実装済み |
@@ -79,7 +81,8 @@ PsExec の CLI 互換を目指す、Rust による Windows リモート実行ツ
 psexec_rs \\computer[,computer2[,...] | @file | *]
           [-u user [-p psswd | -p@ file[-d] | --profile name]]
           [-n s] [-s|-e] [-x] [-i [session]] [-h | -l | -background]
-          [-c [-f|-v]] [-w directory] [-d] [-t secs] [-r name]
+          [-c [-f|-v]] [-w directory] [-env VAR=VALUE] [-stdin file]
+          [-stdout file] [-stderr file] [-d] [-t secs] [-r name]
           [-<priority>] [-a n,n,...]
           [--encoding auto|utf8|cp932|sjis|raw]
           [--console-encoding auto|utf8|cp932|raw]
@@ -101,6 +104,11 @@ psexec_rs \\computer[,computer2[,...] | @file | *]
 - `--encoding auto|utf8|cp932|sjis|raw`（既定 `auto`）: **子プロセスの stdout / stderr** をどう復号するか。`auto` はストリームごとに UTF-8 の妥当性を検査する。コンソール出力 CP（`GetConsoleOutputCP`）が 65001 以外でも、ASCII は素通しのまま最初の非 ASCII バイトから strict に UTF-8 を検証し、妥当なマルチバイトなら UTF-8 として復号してコンソール CP に再符号化する。不正ならコンソール CP のまま素通しする（CP932 コンソールでは CP932 素通し）。65001（またはコンソール無しのパイプ）では従来どおりストリームを sniff し、CP932 なら UTF-8 に変換する。判定はストリームごとに固定で、64KB 判定できないままならその時点で確定する。`raw` は生バイト素通し
 - `--console-encoding auto|utf8|cp932|raw`（既定 `auto`）: **psexec_rs 自身**が端末へ書くメッセージ・枠の符号化。`auto` は stderr がコンソールなら `GetConsoleOutputCP`（65001→utf8 / 932→cp932 / その他→raw）、リダイレクトなら utf8。`--encoding raw` のときは二重変換を避けるため無視して素通しになる
 - `--hyperlink auto|always|never`（既定 `auto`）: stderr に描くエラー枠の中の http(s) URL を OSC 8 のハイパーリンクにする。優先順位は 明示フラグ > `NO_HYPERLINK`（非空）> `FORCE_HYPERLINK`（非空かつ `0` 以外）> TTY と端末能力（`WT_SESSION` / `KITTY_WINDOW_ID` / `VTE_VERSION>=5000` / 既知の `TERM_PROGRAM`）。conhost は非対応扱い
+
+### 環境変数と入出力リダイレクト
+
+- `-env VAR=VALUE`（複数指定可）: 子プロセスの環境変数を上書きする。キーは大文字小文字を区別せず既存の値を置換し、無ければ追加する。ローカル実行・リモート実行のどちらでも効き、MCP の `env` 引数もこの経路を使う
+- `-stdin file` / `-stdout file` / `-stderr file`: クライアント側のローカルファイルと子の標準入出力を接続する。`-stdout` / `-stderr` は子の生バイトをそのまま書く（`--encoding` によるコンソール向け変換の対象外）。リモートの `-d` と併用した場合は無視され、stderr に警告を出す。複数ホスト実行では使用できず `-2` になる
 
 ### 例
 
@@ -332,19 +340,19 @@ Win32 呼び出しは `win.rs` / `share.rs` / `scm.rs` / `pipes.rs` / `client.rs
 - WMI / Task Scheduler / DCOM の実行方式は未対応
 - Pass-the-Hash は未対応
 - x86 の対象機は未対応
-- 次のオプションは解析のみで未実装です（`--help` では `(未実装)` と表示）: `-ntlm` / `-k` / `-kerberos` / `-env` / `-killhung` / `-rpath` / `-sdname` / `-stdin` / `-stdout` / `-stderr`。実行時は stderr に `[!] <flag>: 未実装（無視されます）` を出して続行します
+- 次のオプションは解析のみで未実装です（`--help` では `(未実装)` と表示）: `-ntlm` / `-k` / `-kerberos` / `-killhung` / `-rpath` / `-sdname`。実行時は stderr に `[!] <flag>: 未実装（無視されます）` を出して続行します
 - `\\*`（全ホスト列挙）はドメイン参加環境でのみ使えます（ワークグループでは `-2`）。列挙は Computer Browser ではなく DC の SAM（`NetQueryDisplayInformation`）を引きます。無効アカウントは除外しますが、削除済みで残ったコンピュータアカウントは含まれ得るため `-n` の指定を推奨します（台数表示時に警告を出します）
 - `-x` は `-s` が必須です（無ければ `-2`）。`-i` を併用しない場合はセッション 0 の Winlogon デスクトップに出るため画面には表示されません（警告を出します）
 - `-x` + `-i` は対象セッションの SYSTEM トークンで動きます（コンソールユーザーではありません）
 - `-s` + `-i` は対象セッションの SYSTEM トークンで、Default デスクトップに出ます。`-i` 単体はコンソールユーザーのトークンです
 - `-a` は 1始まりで、範囲（`1-3`）とカンマ併用（`1,3-4`）が使えます。0 は無効（`-2`）。このマシンの CPU 数を超える指定は警告して続行します
-- `-d` の子の出力は破棄されます（受け取る先がありません）
+- `-d` の子の出力は破棄されます（受け取る先がありません）。`-stdin` / `-stdout` / `-stderr` は `-d` と併用すると警告のうえ無視されます
 - 次回実行時の sweep は、`known.txt` に載る孤児 exe（同名サービスなし・リモート作成時刻が 60 秒以上前＝転送から 60 秒超）も削除します。並列実行中の転送を巻き込まないよう 60 秒以内のファイルは残します
 - `-d` の子が終了しない限り、サービスと exe は残ります
 - 既定（`-i` なし）は子を `CREATE_NO_WINDOW`（非表示のコンソール）で起動します。窓は出ませんが `title` / `mode` / `chcp` などコンソール API は動きます。窓を出すのは `-i` を付けたときだけ（`CREATE_NEW_CONSOLE` + `SW_SHOWNORMAL`）で、`-x` は `-i` 併用時のみ表示します
 - `-i` はログオン中のセッションが必要です
 - Store アプリ版の `notepad` / `calc` などは `-i` でも起動しません（AppModel 経由の起動は未対応）。`explorer.exe "shell:AppsFolder\<AUMID>"` での回避策は [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) を参照
-- `-n` は TCP 接続とパイプ接続に効きます。名前解決（DNS）は対象外です。SMB の認証・交渉（`WNetAddConnection2W`）は中断できないため、TCP 445 が応答しないホストでは OS 既定の待ち（到達不能ホストで約 50 秒）で `-4` になります
+- `-n` は TCP 接続・パイプ接続・名前解決（DNS）に効きます。SMB の認証・交渉（`WNetAddConnection2W`）は中断できないため、TCP 445 が応答しないホストでは OS 既定の待ち（到達不能ホストで約 50 秒）で `-4` になります
 - 実機での自動統合テストは `scripts/test_e2e.ps1` にありますが、CI では実行していません。GitHub Actions は `cargo fmt --check` / `cargo build --release` / `cargo test --release` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / `--no-default-features` の clippy・build・test / `cargo audit` を実行します
 
 ## ロードマップ

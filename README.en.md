@@ -31,6 +31,8 @@ The scope verified on real machines and the remaining untested items are summari
 | Prompt input when `-p` is omitted (echo suppressed) | Implemented |
 | `-w` (working directory) | Implemented |
 | `-e` (do not load profile) | Implemented |
+| `-env VAR=VALUE` (override child environment variables; repeatable) | Implemented |
+| `-stdin` / `-stdout` / `-stderr file` (redirect stdio to/from local files) | Implemented |
 | `-d` (start without waiting; service stays until the child exits) | Implemented |
 | `-t` (timeout) | Implemented |
 | `-n` (TCP 445 pre-probe + pipe connection timeout) | Implemented |
@@ -79,7 +81,8 @@ The old MCP prototype (based on `rmcp` / `schemars`) and the Win32 implementatio
 psexec_rs \\computer[,computer2[,...] | @file | *]
           [-u user [-p psswd | -p@ file[-d] | --profile name]]
           [-n s] [-s|-e] [-x] [-i [session]] [-h | -l | -background]
-          [-c [-f|-v]] [-w directory] [-d] [-t secs] [-r name]
+          [-c [-f|-v]] [-w directory] [-env VAR=VALUE] [-stdin file]
+          [-stdout file] [-stderr file] [-d] [-t secs] [-r name]
           [-<priority>] [-a n,n,...]
           [--encoding auto|utf8|cp932|sjis|raw]
           [--console-encoding auto|utf8|cp932|raw]
@@ -103,6 +106,11 @@ or use `-w`.
 - `--encoding auto|utf8|cp932|sjis|raw` (default `auto`): how to decode the **child's stdout / stderr**. `auto` checks UTF-8 validity per stream. Even when the console output code page (`GetConsoleOutputCP`) is not 65001, ASCII passes through and the first non-ASCII byte starts strict UTF-8 validation; valid multibyte text is decoded as UTF-8 and re-encoded to the console code page, while invalid bytes pass through as the console code page (on a CP932 console, CP932 passes straight through). For 65001 (or when there is no console, e.g. a pipe), it still sniffs the stream and converts CP932 to UTF-8. The decision is fixed per stream and settles after 64KB if still undecided. `raw` passes bytes through untouched
 - `--console-encoding auto|utf8|cp932|raw` (default `auto`): the encoding for **psexec_rs's own** terminal messages and frames. `auto` uses `GetConsoleOutputCP` when stderr is a console (65001→utf8 / 932→cp932 / other→raw), and utf8 when redirected. When `--encoding raw` is set it is ignored and output passes through, to avoid double conversion
 - `--hyperlink auto|always|never` (default `auto`): turns http(s) URLs in stderr error frames into OSC 8 hyperlinks. Precedence: explicit flag > `NO_HYPERLINK` (non-empty) > `FORCE_HYPERLINK` (non-empty and not `0`) > TTY and terminal capability (`WT_SESSION` / `KITTY_WINDOW_ID` / `VTE_VERSION>=5000` / known `TERM_PROGRAM`). conhost is treated as unsupported
+
+### Environment variables and I/O redirection
+
+- `-env VAR=VALUE` (repeatable): overrides environment variables for the child process. Keys are matched case-insensitively and replace existing values, or are appended if missing. Works for both local and remote execution; the MCP `env` argument uses the same path
+- `-stdin file` / `-stdout file` / `-stderr file`: connects child stdio to local files on the client. `-stdout` / `-stderr` write the child's raw bytes as-is (not transformed by `--encoding` for the console). With a remote `-d` they are ignored with a warning; with multiple hosts they are rejected with `-2`
 
 ### Examples
 
@@ -334,19 +342,19 @@ Common symptoms and solutions are collected in [docs/TROUBLESHOOTING.md](docs/TR
 - WMI / Task Scheduler / DCOM execution methods are not supported
 - Pass-the-Hash is not supported
 - x86 targets are not supported
-- The following options are parsed only and not implemented (shown as `(未実装)` in `--help`): `-ntlm` / `-k` / `-kerberos` / `-env` / `-killhung` / `-rpath` / `-sdname` / `-stdin` / `-stdout` / `-stderr`. Each prints `[!] <flag>: 未実装（無視されます）` to stderr and continues
+- The following options are parsed only and not implemented (shown as `(未実装)` in `--help`): `-ntlm` / `-k` / `-kerberos` / `-killhung` / `-rpath` / `-sdname`. Each prints `[!] <flag>: 未実装（無視されます）` to stderr and continues
 - `\\*` (enumerate all hosts) works only in a domain-joined environment (`-2` in a workgroup). Enumeration queries the DC's SAM (`NetQueryDisplayInformation`), not the Computer Browser. Disabled accounts are excluded, but deleted computer accounts may remain, so specifying `-n` is recommended (a warning is printed with the host count)
 - `-x` requires `-s` (`-2` if missing). Without `-i`, output goes to the session 0 Winlogon desktop and is not visible on screen (a warning is printed)
 - `-x` + `-i` runs with the target session's SYSTEM token (not the console user)
 - `-s` + `-i` uses the target session's SYSTEM token on the Default desktop. `-i` alone uses the console user's token
 - `-a` is 1-based and supports ranges (`1-3`) and comma lists (`1,3-4`). `0` is invalid (`-2`). Specifying more CPUs than this machine has warns and continues
-- Child output is discarded with `-d` (there is no receiver)
+- Child output is discarded with `-d` (there is no receiver). `-stdin` / `-stdout` / `-stderr` are ignored with a warning when combined with `-d`
 - On the next run, sweep also deletes orphan exes listed in `known.txt` (no same-named service, remote creation time at least 60 seconds old = more than 60 seconds since transfer). Files younger than 60 seconds are kept to avoid disrupting transfers in parallel runs
 - With `-d`, the service and exe remain until the child exits
 - By default (without `-i`), the child is started with `CREATE_NO_WINDOW` (hidden console). No window appears, but console APIs such as `title` / `mode` / `chcp` work. A window is shown only with `-i` (`CREATE_NEW_CONSOLE` + `SW_SHOWNORMAL`), and `-x` shows only when `-i` is also given
 - `-i` requires a logged-on session
 - Store app versions of `notepad` / `calc` etc. do not start even with `-i` (AppModel activation is not supported). See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for the `explorer.exe "shell:AppsFolder\<AUMID>"` workaround
-- `-n` applies to TCP connections and pipe connections; name resolution (DNS) is not covered. SMB authentication/negotiation (`WNetAddConnection2W`) cannot be interrupted, so a host that does not respond on TCP 445 fails with `-4` after the OS default wait (about 50 seconds for an unreachable host)
+- `-n` applies to TCP connections, pipe connections, and name resolution (DNS). SMB authentication/negotiation (`WNetAddConnection2W`) cannot be interrupted, so a host that does not respond on TCP 445 fails with `-4` after the OS default wait (about 50 seconds for an unreachable host)
 - Real-machine automated integration tests live in `scripts/test_e2e.ps1` but are not run in CI. GitHub Actions runs `cargo fmt --check` / `cargo build --release` / `cargo test --release` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / clippy, build, and test with `--no-default-features` / `cargo audit`
 
 ## Roadmap
