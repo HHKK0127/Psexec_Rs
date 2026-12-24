@@ -371,4 +371,18 @@ mod tests {
             "\\\\srv01\\C$\\ProgramData\\psexec_rs\\known.txt"
         );
     }
+
+    #[test]
+    fn known_name_rejects_path_and_control_characters() {
+        assert!(safe_known_name("psexec_rs_deadbeef"));
+        assert!(safe_known_name("  psexec_rs_deadbeef  "));
+        assert!(!safe_known_name(""));
+        assert!(!safe_known_name(".."));
+        assert!(!safe_known_name("a\\b"));
+        assert!(!safe_known_name("a/b"));
+        assert!(!safe_known_name("a:b"));
+        assert!(!safe_known_name("a*b"));
+        assert!(!safe_known_name("a\nb"));
+        assert!(!safe_known_name(&"a".repeat(257)));
+    }
 }

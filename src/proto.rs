@@ -1,3 +1,12 @@
+//! 制御パイプのメッセージフレーミング（REM 形式）。
+//!
+//! 1 メッセージ = `msg_id(2)` + 本文。本文は `process_id(4)` + `payload_len(4)` + `payload`。
+//! `MSGID_SETTINGS` のみ 4 バイトの鍵と本文全体の XOR を持つ。XOR は平文文字列の
+//! 一致を避けるための難読化で、暗号化ではない（秘匿性はパイプの DACL と接続元 SID
+//! 検証で担保する）。client と agent は同一バイナリで外部との互換を約束しないため、
+//! magic やプロトコル版数は持たない。本文長は宣言長との厳密一致を要求し、余剰バイトは
+//! `DecodeError::Malformed` として拒否する。
+
 pub const MSGID_SETTINGS: u16 = 1;
 pub const MSGID_RESP_SEND_FILES: u16 = 2;
 pub const MSGID_SENT_FILES: u16 = 3;
@@ -326,6 +335,33 @@ mod tests {
 
         let d = RemMsg::decode(&wire).unwrap();
         assert_eq!(d.reader().str().as_deref(), Some("\u{fffd}\u{fffd}"));
+    }
+
+    #[test]
+    fn decode_handles_arbitrary_bytes_without_panicking() {
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..2000 {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let len = (seed as usize) % 64;
+            let mut buf = Vec::with_capacity(len);
+            let mut x = seed;
+            for _ in 0..len {
+                x = x
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                buf.push((x >> 32) as u8);
+            }
+            if let Ok(m) = RemMsg::decode(&buf) {
+                // デコードできた入力は、再エンコードして同じ内容に戻る。
+                let wire = m.encode();
+                let d = RemMsg::decode(&wire).unwrap();
+                assert_eq!(d.msg_id, m.msg_id);
+                assert_eq!(d.process_id, m.process_id);
+                assert_eq!(d.payload, m.payload);
+            }
+        }
     }
 
     #[test]

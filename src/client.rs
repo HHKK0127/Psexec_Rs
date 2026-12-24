@@ -78,3 +78,40 @@ pub(super) fn fnv8(s: &str) -> String {
     }
     format!("{:08x}", h)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_append_truncates_and_notes_dropped_bytes() {
+        let mut buf = vec![b'a'; CAPTURE_LIMIT - 2];
+        let mut dropped = 0;
+        let mut full = false;
+        capture_append(&mut buf, &mut dropped, &mut full, &[b'b'; 10]);
+        assert!(full);
+        assert_eq!(buf.len(), CAPTURE_LIMIT);
+        assert_eq!(&buf[CAPTURE_LIMIT - 2..], b"bb");
+        assert_eq!(dropped, 8);
+        // 既に打ち切り済みならバッファは伸びず、捨てた量だけ増える。
+        capture_append(&mut buf, &mut dropped, &mut full, &[b'c'; 5]);
+        assert_eq!(buf.len(), CAPTURE_LIMIT);
+        assert_eq!(dropped, 13);
+        capture_finish(&mut buf, dropped);
+        assert!(buf.ends_with(b"\n[... truncated 13 bytes]"));
+    }
+
+    #[test]
+    fn capture_finish_without_drop_leaves_buffer_unchanged() {
+        let mut buf = b"hello".to_vec();
+        capture_finish(&mut buf, 0);
+        assert_eq!(buf, b"hello");
+    }
+
+    #[test]
+    fn fnv8_is_stable_and_distinguishes_inputs() {
+        assert_eq!(fnv8("C:\\Windows\\cmd.exe"), fnv8("C:\\Windows\\cmd.exe"));
+        assert_ne!(fnv8("C:\\a"), fnv8("C:\\b"));
+        assert_eq!(fnv8("x").len(), 8);
+    }
+}
