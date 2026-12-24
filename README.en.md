@@ -272,7 +272,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (Japanese) for the detailed des
 src/
 ├── main.rs        Entry point and mode dispatch
 ├── lib.rs         Library exports and module declarations
-├── cli.rs         Argument parser
+├── cli.rs         Argument parser (module declarations and types)
+├── cli/           Parser split (parse.rs / options.rs / help.rs / tests.rs)
 ├── settings.rs    Execution settings
 ├── error.rs       Error types and exit codes
 ├── consts.rs      Constants

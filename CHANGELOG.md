@@ -8,6 +8,10 @@
 
 - **MCP / Code Mode を Cargo feature `mcp` に分離（#109）**: `rquickjs` を optional 依存にし、既定は `default = ["mcp"]` で従来どおり MCP を同梱する。`cargo build --release --no-default-features` では MCP と QuickJS の C ビルド（`cl.exe`）を外した CLI 専用バイナリを作れる。MCP 無効ビルドで `mcp` を実行した場合は `-2` と案内を表示する。`Deadline` / `JsError` は `codemode.rs` に移し、feature 無効でもクライアントと診断描画が使えるようにした。
 
+### 変更
+
+- **`cli.rs` をモジュールに分割（#108）**: 引数パーサを `src/cli/parse.rs`、オプション変換・クォートを `options.rs`、ヘルプを `help.rs`、テストを `tests.rs` に分けた（挙動は変えない）。
+
 ### 修正
 
 - **`is_local_host` の FQDN / IP 判定を追加（#103）**: ローカル判定を COMPUTERNAME だけでなく、DNS ホスト名・FQDN（`GetComputerNameExW` / `USERDNSDOMAIN`）とループバック・ローカル IP にも対応させた。

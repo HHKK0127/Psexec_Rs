@@ -270,7 +270,8 @@ cargo build --release
 src/
 ├── main.rs        エントリポイントとモード判定
 ├── lib.rs         ライブラリ公開とモジュール宣言
-├── cli.rs         引数パーサ
+├── cli.rs         引数パーサ（モジュール宣言・型）
+├── cli/           引数パーサの分割（parse.rs / options.rs / help.rs / tests.rs）
 ├── settings.rs    実行設定
 ├── error.rs       エラー型と終了コード
 ├── consts.rs      定数
