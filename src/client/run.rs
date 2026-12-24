@@ -154,6 +154,17 @@ pub fn run(opts: &RunOptions) -> i32 {
         opts.hosts.clone()
     };
 
+    let has_redirect = opts.redirect_stdin.is_some()
+        || opts.redirect_stdout.is_some()
+        || opts.redirect_stderr.is_some();
+    if has_redirect && hosts.len() > 1 {
+        crate::log_error!(
+            "[!] -stdin/-stdout/-stderr は単一ホストでのみ使用できます（対象 {} 台）",
+            hosts.len()
+        );
+        return crate::error::EXIT_ARGS;
+    }
+
     // `-c` のローカル SHA-256 は全ホストで同じなので1回だけ計算して使い回す。
     let copy_hash: Option<[u8; 32]> = if opts.settings.copy_files.is_empty() {
         None
@@ -469,6 +480,23 @@ pub fn dry_run(opts: &RunOptions) -> i32 {
     tprintln!("connect_timeout_secs: {}", opts.connect_timeout_secs);
     if !s.working_dir.is_empty() {
         tprintln!("working_dir: {}", s.working_dir);
+    }
+    if !s.environment.is_empty() {
+        let env: Vec<String> = s
+            .environment
+            .iter()
+            .map(|(k, v)| format!("{}={}", k, v))
+            .collect();
+        tprintln!("environment: {}", env.join(" "));
+    }
+    if let Some(p) = &opts.redirect_stdin {
+        tprintln!("redirect_stdin: {}", p);
+    }
+    if let Some(p) = &opts.redirect_stdout {
+        tprintln!("redirect_stdout: {}", p);
+    }
+    if let Some(p) = &opts.redirect_stderr {
+        tprintln!("redirect_stderr: {}", p);
     }
     if s.affinity_mask != 0 {
         tprintln!("affinity_mask: 0x{:x}", s.affinity_mask);

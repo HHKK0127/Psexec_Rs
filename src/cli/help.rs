@@ -102,9 +102,9 @@ pub(super) const HELP_OPTIONS: &[HelpOption] = &[
     HelpOption { section: HelpSection::Service, usage: "-sdname name", description: "Use this service display name", unimplemented: Some("-sdname"), probe: &["-sdname", "My Svc", "cmd"] },
     HelpOption { section: HelpSection::Service, usage: "-rpath path", description: "Path to Psexec_rs on remote", unimplemented: Some("-rpath"), probe: &["-rpath", "C:\\x.exe", "cmd"] },
 
-    HelpOption { section: HelpSection::IoRedirection, usage: "-stdin file", description: "Redirect stdin from file", unimplemented: Some("-stdin"), probe: &["-stdin", "C:\\in.txt", "cmd"] },
-    HelpOption { section: HelpSection::IoRedirection, usage: "-stdout file", description: "Redirect stdout to file", unimplemented: Some("-stdout"), probe: &["-stdout", "C:\\out.txt", "cmd"] },
-    HelpOption { section: HelpSection::IoRedirection, usage: "-stderr file", description: "Redirect stderr to file", unimplemented: Some("-stderr"), probe: &["-stderr", "C:\\err.txt", "cmd"] },
+    HelpOption { section: HelpSection::IoRedirection, usage: "-stdin file", description: "Redirect stdin from file", unimplemented: None, probe: &["-stdin", "C:\\in.txt", "cmd"] },
+    HelpOption { section: HelpSection::IoRedirection, usage: "-stdout file", description: "Redirect stdout to file", unimplemented: None, probe: &["-stdout", "C:\\out.txt", "cmd"] },
+    HelpOption { section: HelpSection::IoRedirection, usage: "-stderr file", description: "Redirect stderr to file", unimplemented: None, probe: &["-stderr", "C:\\err.txt", "cmd"] },
 
     HelpOption { section: HelpSection::Other, usage: "-accepteula / -nobanner", description: "Accept EULA / suppress banner (parsed and ignored)", unimplemented: None, probe: &["-nobanner", "cmd"] },
     HelpOption { section: HelpSection::Other, usage: "-background / -bg", description: "Background mode (CPU=Idle, memory=Low, I/O=VeryLow; -low differs only in memory/I/O)", unimplemented: None, probe: &["-background", "cmd"] },

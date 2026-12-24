@@ -7,7 +7,8 @@ use windows_sys::Win32::Storage::FileSystem::DeleteFileW;
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::Services::SC_HANDLE;
 
-use crate::error::{PsexecRsError, EXIT_PIPE_COMM};
+use crate::cli::RunOptions;
+use crate::error::{PsexecRsError, Result, EXIT_PIPE_COMM};
 use crate::pipes;
 use crate::proto::{
     RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_INFO, MSGID_STARTED, MSGID_STOP, MSGID_WARNING,
@@ -193,6 +194,47 @@ unsafe extern "system" fn on_ctrl(_t: u32) -> windows_sys::core::BOOL {
     1
 }
 
+/// `-stdin` / `-stdout` / `-stderr` で開いたローカルファイル。
+struct RedirectTarget {
+    file: std::fs::File,
+    path: String,
+}
+
+/// リダイレクト先。`-d`（切り離し）や `capture` 実行では空のまま使う。
+#[derive(Default)]
+pub(super) struct RedirectIo {
+    stdin: Option<RedirectTarget>,
+    stdout: Option<RedirectTarget>,
+    stderr: Option<RedirectTarget>,
+}
+
+/// 実行前にリダイレクト先を開く。stdin は読み取り専用、stdout/stderr は作成（切り詰め）。
+pub(super) fn open_redirects(opts: &RunOptions) -> Result<RedirectIo> {
+    Ok(RedirectIo {
+        stdin: open_redirect(opts.redirect_stdin.as_deref(), "-stdin", false)?,
+        stdout: open_redirect(opts.redirect_stdout.as_deref(), "-stdout", true)?,
+        stderr: open_redirect(opts.redirect_stderr.as_deref(), "-stderr", true)?,
+    })
+}
+
+fn open_redirect(path: Option<&str>, flag: &str, create: bool) -> Result<Option<RedirectTarget>> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let file = if create {
+        std::fs::File::create(path)
+    } else {
+        std::fs::File::open(path)
+    };
+    file.map(|file| {
+        Some(RedirectTarget {
+            file,
+            path: path.to_string(),
+        })
+    })
+    .map_err(|e| PsexecRsError::Args(format!("{} {}: {}", flag, path, e)))
+}
+
 /// 子の stdio をコンソールと中継し、終了コードを受け取る。
 /// stdout / stderr は別々の `Decoder` で符号化を判定する。
 // 引数は Win32 ハンドルと中継フラグを直接受け取る。構造体にまとめると
@@ -209,7 +251,14 @@ pub(super) fn relay(
     capture: bool,
     capture_console: bool,
     forward_stdin: bool,
+    redirects: RedirectIo,
 ) -> (i32, Capture) {
+    let RedirectIo {
+        stdin: redirect_in,
+        stdout: redirect_out,
+        stderr: redirect_err,
+    } = redirects;
+    let stdin_closed_by_thread = redirect_in.is_some();
     // HANDLE は Send でないため isize に落としてスレッドへ渡す。
     let in_h = win::std_handle(STD_INPUT_HANDLE) as isize;
     let out_h = win::std_handle(STD_OUTPUT_HANDLE) as isize;
@@ -220,7 +269,29 @@ pub(super) fn relay(
 
     // MCP の in-process 実行では STDIN が JSON-RPC チャネルなので中継しない
     // （読むとプロトコルを奪う）。CLI 実行のときだけ中継する。
-    let t_in = if forward_stdin {
+    let t_in = if let Some(RedirectTarget { mut file, path }) = redirect_in {
+        Some(std::thread::spawn(move || {
+            use std::io::Read;
+            let stdin = stdin_v as HANDLE;
+            let mut buf = [0u8; 8192];
+            loop {
+                match file.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if pipes::write_raw(stdin, &buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        crate::log_warn!("[!] -stdin {}: {}", path, e);
+                        break;
+                    }
+                }
+            }
+            // EOF を子へ伝えるため、クライアント側の stdin パイプを閉じる。
+            pipes::close(stdin);
+        }))
+    } else if forward_stdin {
         Some(std::thread::spawn(move || {
             let in_h = in_h as HANDLE;
             let stdin = stdin_v as HANDLE;
@@ -247,6 +318,25 @@ pub(super) fn relay(
         let out_h = out_h as HANDLE;
         let mut buf = [0u8; 8192];
         if !capture {
+            if let Some(RedirectTarget { mut file, path }) = redirect_out {
+                use std::io::Write;
+                let mut warned = false;
+                loop {
+                    match pipes::read_raw(stdout, &mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if let Err(e) = file.write_all(&buf[..n]) {
+                                if !warned {
+                                    crate::log_warn!("[!] -stdout {}: {}", path, e);
+                                    warned = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                let _ = file.flush();
+                return (Vec::new(), false);
+            }
             let mut writer = crate::terminal::ChildWriter::new(out_h as isize, mode, oem_cp);
             loop {
                 match pipes::read_raw(stdout, &mut buf) {
@@ -338,6 +428,25 @@ pub(super) fn relay(
         let err_h = err_h as HANDLE;
         let mut buf = [0u8; 8192];
         if !capture {
+            if let Some(RedirectTarget { mut file, path }) = redirect_err {
+                use std::io::Write;
+                let mut warned = false;
+                loop {
+                    match pipes::read_raw(stderr, &mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if let Err(e) = file.write_all(&buf[..n]) {
+                                if !warned {
+                                    crate::log_warn!("[!] -stderr {}: {}", path, e);
+                                    warned = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                let _ = file.flush();
+                return (Vec::new(), false);
+            }
             let mut writer = crate::terminal::ChildWriter::new(err_h as isize, mode, oem_cp);
             loop {
                 match pipes::read_raw(stderr, &mut buf) {
@@ -481,8 +590,11 @@ pub(super) fn relay(
             Err(_) => break EXIT_PIPE_COMM,
         }
     };
-    for h in [stdin, stdout, stderr] {
+    for h in [stdout, stderr] {
         pipes::disconnect(h);
+    }
+    if !stdin_closed_by_thread {
+        pipes::disconnect(stdin);
     }
     // stdin 中継はコンソール入力待ちでブロックし得るため join しない（プロセス終了で消える）。
     drop(t_in);

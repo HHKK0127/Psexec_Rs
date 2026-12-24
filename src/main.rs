@@ -1,5 +1,5 @@
 use std::env;
-use std::process::{exit, Command};
+use std::process::{exit, Command, Stdio};
 
 use psexec_rs::cli::{parse_command_line_args, print_help, print_usage, to_run_options, CliArgs};
 use psexec_rs::error::EXIT_ARGS;
@@ -184,6 +184,39 @@ fn run_local(cli: CliArgs) -> i32 {
     }
     for (k, v) in &opts.settings.environment {
         cmd.env(k, v);
+    }
+    if let Some(path) = &opts.redirect_stdin {
+        match std::fs::File::open(path) {
+            Ok(f) => {
+                cmd.stdin(Stdio::from(f));
+            }
+            Err(e) => {
+                psexec_rs::log_error!("failed to open -stdin file '{}': {}", path, e);
+                return EXIT_ARGS;
+            }
+        }
+    }
+    if let Some(path) = &opts.redirect_stdout {
+        match std::fs::File::create(path) {
+            Ok(f) => {
+                cmd.stdout(Stdio::from(f));
+            }
+            Err(e) => {
+                psexec_rs::log_error!("failed to create -stdout file '{}': {}", path, e);
+                return EXIT_ARGS;
+            }
+        }
+    }
+    if let Some(path) = &opts.redirect_stderr {
+        match std::fs::File::create(path) {
+            Ok(f) => {
+                cmd.stderr(Stdio::from(f));
+            }
+            Err(e) => {
+                psexec_rs::log_error!("failed to create -stderr file '{}': {}", path, e);
+                return EXIT_ARGS;
+            }
+        }
     }
 
     match cmd.status() {

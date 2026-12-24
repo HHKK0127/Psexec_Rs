@@ -22,6 +22,12 @@ pub struct RunOptions {
     pub use_system_account: bool,
     /// 出力の文字コード変換モード（`--encoding`）。既定 `auto`。
     pub encoding: EncMode,
+    /// `-stdin <file>`: 子の標準入力へ送るローカルファイル。
+    pub redirect_stdin: Option<String>,
+    /// `-stdout <file>`: 子の標準出力を書くローカルファイル。
+    pub redirect_stdout: Option<String>,
+    /// `-stderr <file>`: 子の標準エラーを書くローカルファイル。
+    pub redirect_stderr: Option<String>,
     /// `--dry-run`: 接続せず解決結果だけ出す。
     pub dry_run: bool,
     /// `--parallel N`: 同時実行するホスト数（1〜16）。
@@ -104,14 +110,12 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
     if cli.use_ntlm {
         warn_unimplemented(&mut w, "-ntlm");
     }
-    if cli.redirect_stdin.is_some() {
-        warn_unimplemented(&mut w, "-stdin");
-    }
-    if cli.redirect_stdout.is_some() {
-        warn_unimplemented(&mut w, "-stdout");
-    }
-    if cli.redirect_stderr.is_some() {
-        warn_unimplemented(&mut w, "-stderr");
+    if cli.dont_wait
+        && (cli.redirect_stdin.is_some()
+            || cli.redirect_stdout.is_some()
+            || cli.redirect_stderr.is_some())
+    {
+        w.push("-d: -stdin/-stdout/-stderr は切り離し実行では無視されます".to_string());
     }
     if cli.kill_if_hung {
         warn_unimplemented(&mut w, "-killhung");
@@ -218,6 +222,9 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
         service_name_override: cli.service_name,
         use_system_account: cli.use_system_account,
         encoding: cli.encoding,
+        redirect_stdin: cli.redirect_stdin,
+        redirect_stdout: cli.redirect_stdout,
+        redirect_stderr: cli.redirect_stderr,
         dry_run: cli.dry_run,
         parallel,
         warnings: w,

@@ -195,6 +195,37 @@ fn test_run_options_include_sorted_env() {
 }
 
 #[test]
+fn test_redirect_options_are_passed_without_warning() {
+    let args = args_of(&[
+        "\\\\server",
+        "-stdin",
+        "C:\\in.txt",
+        "-stdout",
+        "C:\\out.txt",
+        "-stderr",
+        "C:\\err.txt",
+        "cmd",
+    ]);
+    let cli = parse_command_line_args(&args).unwrap();
+    let opts = to_run_options(cli);
+    assert_eq!(opts.redirect_stdin.as_deref(), Some("C:\\in.txt"));
+    assert_eq!(opts.redirect_stdout.as_deref(), Some("C:\\out.txt"));
+    assert_eq!(opts.redirect_stderr.as_deref(), Some("C:\\err.txt"));
+    assert!(!opts.warnings.iter().any(|w| w.contains("未実装")));
+}
+
+#[test]
+fn test_redirect_with_detached_warns() {
+    let args = args_of(&["\\\\server", "-d", "-stdout", "C:\\out.txt", "cmd"]);
+    let cli = parse_command_line_args(&args).unwrap();
+    let opts = to_run_options(cli);
+    assert!(opts
+        .warnings
+        .iter()
+        .any(|w| w.contains("-d") && w.contains("-stdout")));
+}
+
+#[test]
 fn test_parse_password_file() {
     let args = vec![
         "\\\\server".to_string(),

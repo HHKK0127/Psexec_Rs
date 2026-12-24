@@ -11,7 +11,9 @@ use crate::proto::MSGID_OK;
 use crate::scm::{self, Scm};
 use crate::share;
 
-use super::relay::{attach_start_service_context, relay, wait_started, Guard, Trace};
+use super::relay::{
+    attach_start_service_context, open_redirects, relay, wait_started, Guard, RedirectIo, Trace,
+};
 use super::sweep::{
     append_known_service, now_filetime, read_known, safe_known_name, sweep_known_exe,
     sweep_old_files, sweep_orphan_service_exes, write_known, KnownExeOutcome,
@@ -101,6 +103,13 @@ pub(super) fn run_host(
     );
     let suffix = rand_suffix();
     let detach = settings.detach;
+    // リダイレクトはクライアント側のローカルファイル。切り離しや捕捉実行では使わない。
+    let redirects = if detach || capture {
+        RedirectIo::default()
+    } else {
+        open_redirects(opts)?
+    };
+    let stdin_redirected = opts.redirect_stdin.is_some() && !detach && !capture;
     // リモート exe 名は常に `psexec_rs_<hex>.exe` にする。`-r` でサービス名を固定しても
     // sweep_orphans が binPath の `psexec_rs` で自ツールと判定できるようにするため。
     let exe_base = if detach {
@@ -485,6 +494,7 @@ pub(super) fn run_host(
         capture,
         capture_console,
         forward_stdin,
+        redirects,
     );
     tr.total("relay");
 
@@ -496,7 +506,11 @@ pub(super) fn run_host(
 
     tr.mark("relay-done");
     CTRL_HANDLE.store(0, Ordering::Relaxed);
-    for h in [control, stdin, stdout, stderr] {
+    if !stdin_redirected {
+        pipes::disconnect(stdin);
+        pipes::close(stdin);
+    }
+    for h in [control, stdout, stderr] {
         pipes::disconnect(h);
         pipes::close(h);
     }
