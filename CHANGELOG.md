@@ -11,6 +11,7 @@
 ### 変更
 
 - **`cli.rs` をモジュールに分割（#108）**: 引数パーサを `src/cli/parse.rs`、オプション変換・クォートを `options.rs`、ヘルプを `help.rs`、テストを `tests.rs` に分けた（挙動は変えない）。
+- **`client.rs` をモジュールに分割（#108）**: 実行フローを `src/client/run.rs`、1 ホスト実行の本体を `run_host.rs`、中継・Ctrl-C・後始末ガードを `relay.rs`、残骸掃除を `sweep.rs`、ドメイン列挙を `enumerate.rs` に分け、捕捉バッファとハッシュなどの共有ユーティリティを `client.rs` に残した（挙動は変えない）。
 
 ### 修正
 

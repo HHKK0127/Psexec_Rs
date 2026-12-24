@@ -285,7 +285,8 @@ src/
 ├── share.rs       ADMIN$ への配置と UNC 変換
 ├── scm.rs         サービスの登録・起動・削除・孤児掃除
 ├── pipes.rs       名前付きパイプ
-├── client.rs      クライアント側の実行手順
+├── client.rs      クライアント側の実行手順（モジュール宣言・共有ユーティリティ）
+├── client/        実行手順の分割（run.rs / run_host.rs / relay.rs / sweep.rs / enumerate.rs）
 ├── cred.rs        Credential Manager の set / del / list
 ├── codemode.rs    Code Mode の共有型（Deadline / JsError）
 ├── mcp.rs         MCP サーバ（JSON-RPC over stdio）と --eval

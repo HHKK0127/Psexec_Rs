@@ -287,7 +287,8 @@ src/
 ├── share.rs       ADMIN$ placement and UNC conversion
 ├── scm.rs         Service registration, start, delete, orphan sweep
 ├── pipes.rs       Named pipes
-├── client.rs      Client-side execution flow
+├── client.rs      Client-side execution flow (module declarations and shared utilities)
+├── client/        Flow split (run.rs / run_host.rs / relay.rs / sweep.rs / enumerate.rs)
 ├── cred.rs        Credential Manager set / del / list
 ├── codemode.rs    Shared Code Mode types (Deadline / JsError)
 ├── mcp.rs         MCP server (JSON-RPC over stdio) and --eval
