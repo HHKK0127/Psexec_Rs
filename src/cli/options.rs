@@ -104,9 +104,6 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
     if cli.use_ntlm {
         warn_unimplemented(&mut w, "-ntlm");
     }
-    if !cli.environment.is_empty() {
-        warn_unimplemented(&mut w, "-env");
-    }
     if cli.redirect_stdin.is_some() {
         warn_unimplemented(&mut w, "-stdin");
     }
@@ -175,6 +172,13 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
     } else {
         Vec::new()
     };
+    // `Settings` 側へ渡す。順序を安定させて再現しやすくする。
+    let mut environment: Vec<(String, String)> = cli.environment.into_iter().collect();
+    environment.sort_by(|a, b| {
+        a.0.to_uppercase()
+            .cmp(&b.0.to_uppercase())
+            .then_with(|| a.0.cmp(&b.0))
+    });
 
     let settings = Settings {
         app: cli.app.clone(),
@@ -194,6 +198,7 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
         show_on_winlogon: cli.console,
         background: cli.background,
         copy_files,
+        environment,
     };
 
     RunOptions {

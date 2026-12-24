@@ -174,6 +174,27 @@ fn test_parse_env_flag() {
 }
 
 #[test]
+fn test_parse_env_rejects_empty_name() {
+    let args = args_of(&["\\\\server", "-env", "=B", "cmd"]);
+    assert!(parse_command_line_args(&args).is_err());
+}
+
+#[test]
+fn test_run_options_include_sorted_env() {
+    let args = args_of(&["\\\\server", "-env", "B=2", "-env", "a=1", "cmd"]);
+    let cli = parse_command_line_args(&args).unwrap();
+    let opts = to_run_options(cli);
+    assert_eq!(
+        opts.settings.environment,
+        vec![
+            ("a".to_string(), "1".to_string()),
+            ("B".to_string(), "2".to_string())
+        ]
+    );
+    assert!(!opts.warnings.iter().any(|w| w.contains("-env")));
+}
+
+#[test]
 fn test_parse_password_file() {
     let args = vec![
         "\\\\server".to_string(),

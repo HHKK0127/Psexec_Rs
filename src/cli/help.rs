@@ -80,7 +80,7 @@ pub(super) const HELP_OPTIONS: &[HelpOption] = &[
     HelpOption { section: HelpSection::FileCopy, usage: "-csrc path", description: "Copy from this local path", unimplemented: None, probe: &["-csrc", "C:\\app.exe", "cmd"] },
 
     HelpOption { section: HelpSection::WorkingEnvironment, usage: "-w directory", description: "Set working directory", unimplemented: None, probe: &["-w", "C:\\Temp", "cmd"] },
-    HelpOption { section: HelpSection::WorkingEnvironment, usage: "-env VAR=VALUE", description: "Set environment variable", unimplemented: Some("-env"), probe: &["-env", "A=B", "cmd"] },
+    HelpOption { section: HelpSection::WorkingEnvironment, usage: "-env VAR=VALUE", description: "Set environment variable", unimplemented: None, probe: &["-env", "A=B", "cmd"] },
 
     HelpOption { section: HelpSection::ProcessControl, usage: "-d", description: "Don't wait for process to terminate", unimplemented: None, probe: &["-d", "cmd"] },
     HelpOption { section: HelpSection::ProcessControl, usage: "-n seconds", description: "Timeout for connection (default: 30)", unimplemented: None, probe: &["-n", "5", "cmd"] },

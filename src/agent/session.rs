@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::Security::{SECURITY_ATTRIBUTES, SE_TCB_NAME};
-use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+use windows_sys::Win32::System::Environment::{
+    CreateEnvironmentBlock, DestroyEnvironmentBlock, FreeEnvironmentStringsW,
+    GetEnvironmentStringsW,
+};
 use windows_sys::Win32::UI::Shell::{LoadUserProfileW, UnloadUserProfile, PROFILEINFOW};
 
 use crate::agent::job::{self, Job};
@@ -151,6 +154,87 @@ fn env_block_has(block: *const c_void, prefix: &str) -> bool {
             p = p.add(len + 1);
         }
     }
+}
+
+/// 環境ブロック（UTF-16 の `KEY=VALUE\0...\0\0`）をキーと値へ分解する。
+/// `=C:=C:\dir` のような隠し変数もキー `=C:` として保持する。
+///
+/// # Safety
+/// `block` はヌル終端が二重になった有効な UTF-16 環境ブロックを指すこと。
+unsafe fn parse_env_block(block: *const c_void) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if block.is_null() {
+        return out;
+    }
+    let mut p = block as *const u16;
+    loop {
+        if *p == 0 {
+            return out;
+        }
+        let mut len = 0usize;
+        while *p.add(len) != 0 {
+            len += 1;
+        }
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
+        let sep = if let Some(rest) = s.strip_prefix('=') {
+            rest.find('=').map(|i| i + 1)
+        } else {
+            s.find('=')
+        };
+        if let Some(eq) = sep {
+            if eq > 0 {
+                out.push((s[..eq].to_string(), s[eq + 1..].to_string()));
+            }
+        }
+        p = p.add(len + 1);
+    }
+}
+
+/// 現在のプロセス環境を `KEY=VALUE` の組として取得する（`-s` 用のベース）。
+fn process_env_pairs() -> Result<Vec<(String, String)>> {
+    let ptr = unsafe { GetEnvironmentStringsW() };
+    if ptr.is_null() {
+        return Err(PsexecRsError::win32_exit(
+            "GetEnvironmentStringsW",
+            EXIT_REMOTE_SPAWN,
+        ));
+    }
+    let pairs = unsafe { parse_env_block(ptr as *const c_void) };
+    unsafe {
+        FreeEnvironmentStringsW(ptr);
+    }
+    Ok(pairs)
+}
+
+/// ベース環境へ上書きを適用し、CreateProcessW へ渡す UTF-16 ブロックを作る。
+/// キーは大文字小文字を区別せず置換し、名前順（大文字小文字を無視）に並べる。
+fn encode_env_block(base: &[(String, String)], overrides: &[(String, String)]) -> Vec<u16> {
+    let mut pairs = base.to_vec();
+    for (k, v) in overrides {
+        if let Some(existing) = pairs.iter_mut().find(|(ek, _)| ek.eq_ignore_ascii_case(k)) {
+            existing.1 = v.clone();
+        } else {
+            pairs.push((k.clone(), v.clone()));
+        }
+    }
+    pairs.sort_by(|a, b| {
+        a.0.to_uppercase()
+            .cmp(&b.0.to_uppercase())
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let mut out = Vec::new();
+    for (k, v) in &pairs {
+        if k.is_empty() || k.contains('\0') || v.contains('\0') {
+            continue;
+        }
+        out.extend(format!("{}={}", k, v).encode_utf16());
+        out.push(0);
+    }
+    if out.is_empty() {
+        out.push(0);
+    }
+    out.push(0);
+    out
 }
 
 /// `Session::start` の早期エラーでも解放する所有リソース。
@@ -486,6 +570,22 @@ impl Session {
             (self.stdin, self.stdout, self.stderr, None)
         };
 
+        // `-env` の上書き。ベースは経路ごとの環境ブロック、無ければプロセス環境（-s）。
+        let custom_env = if self.settings.environment.is_empty() {
+            None
+        } else {
+            let base = if res.env.is_null() {
+                process_env_pairs()?
+            } else {
+                unsafe { parse_env_block(res.env) }
+            };
+            Some(encode_env_block(&base, &self.settings.environment))
+        };
+        let env_ptr = match &custom_env {
+            Some(block) => block.as_ptr() as *mut c_void,
+            None => res.env,
+        };
+
         let spawned = spawn::spawn(&SpawnArgs {
             app: &self.settings.app,
             args: &self.settings.args,
@@ -504,7 +604,7 @@ impl Session {
             show_on_winlogon: self.settings.show_on_winlogon,
             limited: self.settings.run_limited,
             token,
-            env: res.env,
+            env: env_ptr,
             job: Some(&job),
         });
 
@@ -717,6 +817,28 @@ fn open_nul() -> Result<HANDLE> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn env_overrides_replace_case_insensitively_and_sort() {
+        let base = vec![
+            ("Path".to_string(), "C:\\a".to_string()),
+            ("USERPROFILE".to_string(), "C:\\u".to_string()),
+        ];
+        let overlays = vec![
+            ("PATH".to_string(), "C:\\b".to_string()),
+            ("NEW".to_string(), "1".to_string()),
+        ];
+        let block = encode_env_block(&base, &overlays);
+        let parsed = unsafe { parse_env_block(block.as_ptr() as *const c_void) };
+        assert_eq!(
+            parsed,
+            vec![
+                ("NEW".to_string(), "1".to_string()),
+                ("Path".to_string(), "C:\\b".to_string()),
+                ("USERPROFILE".to_string(), "C:\\u".to_string()),
+            ]
+        );
+    }
 
     #[test]
     fn env_block_detects_localappdata() {

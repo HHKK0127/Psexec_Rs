@@ -375,6 +375,9 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                 let env_str = &args[i];
                 if let Some(eq_pos) = env_str.find('=') {
                     let key = env_str[..eq_pos].to_string();
+                    if key.is_empty() {
+                        return Err(format!("Environment variable name is empty: {}", env_str));
+                    }
                     let value = env_str[eq_pos + 1..].to_string();
                     cli.environment.insert(key, value);
                 } else {

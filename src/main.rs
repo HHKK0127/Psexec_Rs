@@ -182,6 +182,9 @@ fn run_local(cli: CliArgs) -> i32 {
     if !opts.settings.working_dir.is_empty() {
         cmd.current_dir(&opts.settings.working_dir);
     }
+    for (k, v) in &opts.settings.environment {
+        cmd.env(k, v);
+    }
 
     match cmd.status() {
         Ok(s) => s.code().unwrap_or(psexec_rs::error::EXIT_INTERNAL),

@@ -23,6 +23,8 @@ pub struct Settings {
     /// `-background`: `PROCESS_MODE_BACKGROUND_BEGIN` を設定する。
     pub background: bool,
     pub copy_files: Vec<String>,
+    /// `-env VAR=VALUE` の上書き（キーは大文字小文字を区別しない）。
+    pub environment: Vec<(String, String)>,
 }
 
 impl Settings {
@@ -48,6 +50,11 @@ impl Settings {
         w.u32(self.copy_files.len() as u32);
         for f in &self.copy_files {
             w.str(f);
+        }
+        w.u32(self.environment.len() as u32);
+        for (k, v) in &self.environment {
+            w.str(k);
+            w.str(v);
         }
         m
     }
@@ -79,6 +86,13 @@ impl Settings {
         for _ in 0..n {
             copy_files.push(r.str().ok_or_else(bad)?);
         }
+        let n = r.u32().ok_or_else(bad)? as usize;
+        let mut environment = Vec::new();
+        for _ in 0..n {
+            let k = r.str().ok_or_else(bad)?;
+            let v = r.str().ok_or_else(bad)?;
+            environment.push((k, v));
+        }
 
         Ok(Self {
             app,
@@ -98,6 +112,7 @@ impl Settings {
             show_on_winlogon,
             background,
             copy_files,
+            environment,
         })
     }
 }
@@ -124,6 +139,44 @@ mod tests {
             w.bool(false);
         }
         w.u32(u32::MAX);
+        assert!(Settings::from_msg(&m).is_err());
+    }
+
+    #[test]
+    fn environment_round_trips() {
+        let s = Settings {
+            app: "cmd".into(),
+            environment: vec![("A".into(), "1=2".into()), ("B".into(), String::new())],
+            ..Default::default()
+        };
+        let m = s.to_msg(7);
+        let got = Settings::from_msg(&m).unwrap();
+        assert_eq!(got.environment, s.environment);
+    }
+
+    #[test]
+    fn malformed_environment_is_rejected() {
+        let mut m = RemMsg::new(crate::proto::MSGID_SETTINGS, 0);
+        let mut w = m.writer();
+        w.str("app");
+        w.str("");
+        w.str("");
+        w.u32(0);
+        w.u64(0);
+        w.u32(0);
+        for _ in 0..3 {
+            w.bool(false);
+        }
+        w.u32(30);
+        for _ in 0..6 {
+            w.bool(false);
+        }
+        w.u32(0); // copy_files
+        w.u32(2); // environment 件数
+        w.str("A");
+        w.str("1");
+        // 2 件目の値が無い
+        w.str("B");
         assert!(Settings::from_msg(&m).is_err());
     }
 }
