@@ -105,7 +105,8 @@ impl RemMsg {
         if len > MAX_PAYLOAD {
             return Err(DecodeError::TooLarge);
         }
-        if body.len() < 8 + len {
+        // encode は常に宣言長ちょうどの本文を出力する。末尾の余剰バイトは受け付けない。
+        if body.len() != 8 + len {
             return Err(DecodeError::Malformed);
         }
 
@@ -183,5 +184,157 @@ impl Reader<'_> {
         let n = self.u32()? as usize;
         let b = self.take(n)?;
         Some(String::from_utf8_lossy(b).into_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_malformed(buf: &[u8]) {
+        assert!(matches!(RemMsg::decode(buf), Err(DecodeError::Malformed)));
+    }
+
+    #[test]
+    fn round_trip_plain_message_preserves_fields_and_payload() {
+        let mut m = RemMsg::new(MSGID_STARTED, 0x1234_5678);
+        {
+            let mut w = m.writer();
+            w.u32(42);
+            w.u64(0x0102_0304_0506_0708);
+            w.bool(true);
+            w.str("hello");
+        }
+        let wire = m.encode();
+        assert_eq!(wire.len(), 2 + 4 + 4 + 4 + 8 + 1 + 4 + 5);
+        assert_eq!(&wire[..2], &MSGID_STARTED.to_le_bytes());
+
+        let d = RemMsg::decode(&wire).unwrap();
+        assert_eq!(d.msg_id, MSGID_STARTED);
+        assert_eq!(d.process_id, 0x1234_5678);
+        let mut r = d.reader();
+        assert_eq!(r.u32(), Some(42));
+        assert_eq!(r.u64(), Some(0x0102_0304_0506_0708));
+        assert_eq!(r.bool(), Some(true));
+        assert_eq!(r.str().as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn round_trip_settings_message_uses_xor() {
+        let mut m = RemMsg::new(MSGID_SETTINGS, 7);
+        m.writer().str("payload");
+        let wire = m.encode();
+        assert_eq!(wire.len(), 2 + 4 + 4 + 4 + 4 + 7);
+        assert_eq!(&wire[..2], &MSGID_SETTINGS.to_le_bytes());
+
+        let d = RemMsg::decode(&wire).unwrap();
+        assert_eq!(d.msg_id, MSGID_SETTINGS);
+        assert_eq!(d.process_id, 7);
+        assert_eq!(d.reader().str().as_deref(), Some("payload"));
+
+        // 鍵 4 バイトの後ろの本文は平文と一致しない（XOR がかかっている）。
+        let mut plain = Vec::new();
+        plain.extend_from_slice(&7u32.to_le_bytes());
+        plain.extend_from_slice(&11u32.to_le_bytes());
+        plain.extend_from_slice(&4u32.to_le_bytes());
+        plain.extend_from_slice(b"payload");
+        assert_ne!(&wire[6..], plain.as_slice());
+    }
+
+    #[test]
+    fn max_payload_boundary_is_accepted() {
+        for msg_id in [MSGID_STARTED, MSGID_SETTINGS] {
+            let mut m = RemMsg::new(msg_id, 1);
+            m.writer().str(&"x".repeat(MAX_PAYLOAD - 4));
+            let wire = m.encode();
+            if msg_id == MSGID_SETTINGS {
+                assert_eq!(wire.len(), MAX_MESSAGE_LEN);
+            }
+            let d = RemMsg::decode(&wire).unwrap();
+            assert_eq!(d.msg_id, msg_id);
+            assert_eq!(d.reader().str().unwrap().len(), MAX_PAYLOAD - 4);
+        }
+    }
+
+    #[test]
+    fn payload_over_max_payload_is_too_large() {
+        for msg_id in [MSGID_STARTED, MSGID_SETTINGS] {
+            let mut m = RemMsg::new(msg_id, 1);
+            m.writer().str(&"x".repeat(MAX_PAYLOAD - 3));
+            let wire = m.encode();
+            assert!(matches!(RemMsg::decode(&wire), Err(DecodeError::TooLarge)));
+        }
+    }
+
+    #[test]
+    fn truncated_headers_are_malformed() {
+        assert_malformed(&[]);
+        assert_malformed(&[MSGID_STARTED as u8]);
+
+        // SETTINGS は msg_id(2) + key(4) が必要。
+        for n in 2..6 {
+            let mut buf = MSGID_SETTINGS.to_le_bytes().to_vec();
+            buf.resize(n, 0);
+            assert_malformed(&buf);
+        }
+
+        // 本文は process_id(4) + payload_len(4) が必要。
+        let empty_plain = RemMsg::new(MSGID_STARTED, 0).encode();
+        let empty_settings = RemMsg::new(MSGID_SETTINGS, 0).encode();
+        for n in 2..empty_plain.len() {
+            assert_malformed(&empty_plain[..n]);
+        }
+        for n in 6..empty_settings.len() {
+            assert_malformed(&empty_settings[..n]);
+        }
+    }
+
+    #[test]
+    fn declared_length_beyond_body_is_malformed() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&MSGID_STARTED.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&5u32.to_le_bytes());
+        buf.extend_from_slice(&[0u8; 4]);
+        assert_malformed(&buf);
+    }
+
+    #[test]
+    fn trailing_bytes_after_payload_are_malformed() {
+        for msg_id in [MSGID_STARTED, MSGID_SETTINGS] {
+            let mut m = RemMsg::new(msg_id, 9);
+            m.writer().str("abc");
+            let mut wire = m.encode();
+            wire.push(0);
+            assert!(
+                matches!(RemMsg::decode(&wire), Err(DecodeError::Malformed)),
+                "msg_id={msg_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_in_str_payload_is_decoded_lossily() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&2u32.to_le_bytes());
+        payload.extend_from_slice(&[0xff, 0xfe]);
+        let mut wire = Vec::new();
+        wire.extend_from_slice(&MSGID_STARTED.to_le_bytes());
+        wire.extend_from_slice(&5u32.to_le_bytes());
+        wire.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        wire.extend_from_slice(&payload);
+
+        let d = RemMsg::decode(&wire).unwrap();
+        assert_eq!(d.reader().str().as_deref(), Some("\u{fffd}\u{fffd}"));
+    }
+
+    #[test]
+    fn reader_returns_none_past_end() {
+        let m = RemMsg::new(MSGID_STARTED, 0);
+        let mut r = m.reader();
+        assert_eq!(r.u32(), None);
+        assert_eq!(r.u64(), None);
+        assert_eq!(r.bool(), None);
+        assert_eq!(r.str(), None);
     }
 }
