@@ -31,7 +31,7 @@ function Bad($m) { Write-Host "FAIL - $m" -ForegroundColor Red; $script:fail++ }
 if (-not (Test-Path $Exe)) { Write-Host "psexec_rs not found: $Exe" -ForegroundColor Red; exit 2 }
 $Exe = (Resolve-Path $Exe).Path
 
-$knownDir = Join-Path $env:WINDIR 'Temp\psexecrs'
+$knownDir = Join-Path $env:ProgramData 'psexec_rs'
 $knownFile = Join-Path $knownDir 'known.txt'
 $fakeBin = '"C:\Windows\psexec_rs_fake.exe" -parent 999999'
 $created = @()
