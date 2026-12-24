@@ -425,12 +425,20 @@ fn tools_call(id: Value, v: &Value, ctx: &Ctx) -> (Value, Option<String>) {
 
 /// `psexec_list_hosts`: `\\*` の列挙だけを行い、改行区切りで返す。実行はしない。
 fn tool_list_hosts(id: Value) -> Value {
-    match crate::client::enumerate_hosts() {
-        Ok(list) => ok(
+    // psexec.hosts と同じく 60 秒の上限を設け、DC 不達などで MCP が固まらないようにする。
+    match enumerate_with_timeout(&json!({}), None) {
+        Ok(e) => ok(
             id,
-            json!({"content": [{"type": "text", "text": list.join("\n")}]}),
+            json!({"content": [{"type": "text", "text": e.hosts.join("\n")}]}),
         ),
-        Err(e) => ok(id, tool_err_text(&format!("列挙できませんでした: {}", e))),
+        Err(e) => {
+            let msg = e
+                .get("message")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| e.to_string());
+            ok(id, tool_err_text(&format!("列挙できませんでした: {}", msg)))
+        }
     }
 }
 
@@ -1705,7 +1713,10 @@ fn write_temp_password(pw: &str) -> std::io::Result<TempPassword> {
         let _ = std::fs::remove_file(&path);
         return Err(e);
     }
-    std::fs::write(&path, pw.as_bytes())?;
+    if let Err(e) = std::fs::write(&path, pw.as_bytes()) {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
     Ok(TempPassword { path })
 }
 

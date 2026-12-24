@@ -8,6 +8,7 @@
 
 - **`is_local_host` の FQDN / IP 判定を追加（#103）**: ローカル判定を COMPUTERNAME だけでなく、DNS ホスト名・FQDN（`GetComputerNameExW` / `USERDNSDOMAIN`）とループバック・ローカル IP にも対応させた。
 - **`probe_smb` の DNS 解決をタイムアウト付きにする（#104）**: 名前解決を別スレッドで行い、`-n` の timeout を超えたら待たずに `ConnectTimeout` にするようにした。`std::net::TcpStream::connect_timeout` で残時間内に接続を試す。
+- **MCP の `psexec_list_hosts` にタイムアウトを設ける（#106）**: `psexec.hosts` と同様に列挙を 60 秒で打ち切り、DC 不達などで MCP が固まらないようにした。パスワード一時ファイルの書き込み失敗時もファイルを削除するようにした。
 
 ## [1.1.5] - 2026-12-23
 
