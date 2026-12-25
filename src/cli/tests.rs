@@ -793,3 +793,14 @@ fn invalid_host_characters_are_rejected() {
     assert!(parse_command_line_args(&args).is_err());
     let _ = std::fs::remove_file(&path);
 }
+
+#[cfg(not(feature = "mcp"))]
+#[test]
+#[ignore = "TODO #118: no-default-features のヘルプに MCP 項目が残る"]
+fn no_default_help_hides_mcp_options() {
+    let help = format_help_options().join("\n");
+    assert!(
+        !help.contains("mcp --") && !help.contains("MCP (psexec_rs mcp"),
+        "MCP 無効ビルドのヘルプに MCP 項目が含まれている"
+    );
+}

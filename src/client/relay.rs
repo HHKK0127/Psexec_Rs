@@ -721,3 +721,58 @@ impl Trace {
         self.prev = now;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::RunOptions;
+    use crate::encoding::EncMode;
+    use crate::settings::Settings;
+
+    fn test_opts(stdout: Option<&str>, stderr: Option<&str>) -> RunOptions {
+        RunOptions {
+            hosts: vec!["127.0.0.1".to_string()],
+            app_args: Vec::new(),
+            settings: Settings::default(),
+            user: None,
+            password: None,
+            profile: None,
+            password_file: None,
+            password_file_delete: false,
+            connect_timeout_secs: 30,
+            probe_timeout: None,
+            copy_source: None,
+            copy_force: false,
+            copy_version: false,
+            service_name_override: None,
+            use_system_account: false,
+            encoding: EncMode::Auto,
+            redirect_stdin: None,
+            redirect_stdout: stdout.map(String::from),
+            redirect_stderr: stderr.map(String::from),
+            dry_run: false,
+            parallel: 1,
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    #[ignore = "TODO #117: stderr の open 失敗前に stdout を切り詰めている"]
+    fn open_redirects_does_not_truncate_existing_file_if_other_path_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "psexec_redirect_test_{}_{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("out.txt");
+        std::fs::write(&out, b"keep").unwrap();
+        let bad = dir.join("missing_subdir").join("err.txt");
+        let opts = test_opts(Some(&out.to_string_lossy()), Some(&bad.to_string_lossy()));
+        let r = open_redirects(&opts);
+        assert!(r.is_err());
+        let content = std::fs::read(&out).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(content, b"keep", "既存の stdout ファイルが切り詰められた");
+    }
+}

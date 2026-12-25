@@ -550,3 +550,40 @@ pub fn dry_run(opts: &RunOptions) -> i32 {
     tprintln!("(ADMIN$ の実パスとサービス名は接続時に確定します)");
     0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::encoding::EncMode;
+    use crate::settings::Settings;
+
+    #[test]
+    #[ignore = "TODO #116: dry_run が複数ホスト + リダイレクトを拒否していない"]
+    fn dry_run_rejects_multi_host_with_redirect() {
+        let opts = RunOptions {
+            hosts: vec!["127.0.0.1".to_string(), "127.0.0.2".to_string()],
+            app_args: Vec::new(),
+            settings: Settings::default(),
+            user: None,
+            password: None,
+            profile: None,
+            password_file: None,
+            password_file_delete: false,
+            connect_timeout_secs: 30,
+            probe_timeout: None,
+            copy_source: None,
+            copy_force: false,
+            copy_version: false,
+            service_name_override: None,
+            use_system_account: false,
+            encoding: EncMode::Auto,
+            redirect_stdin: None,
+            redirect_stdout: Some("C:\\Temp\\dry_run_redirect.txt".to_string()),
+            redirect_stderr: None,
+            dry_run: false,
+            parallel: 1,
+            warnings: Vec::new(),
+        };
+        assert_eq!(dry_run(&opts), crate::error::EXIT_ARGS);
+    }
+}
