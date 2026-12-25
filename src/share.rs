@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 use std::io::Read;
 use std::mem::size_of;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -214,41 +215,58 @@ fn connect_one(
     }
 }
 
-/// 対象の TCP 445 に接続できるか、timeout_secs 秒で判定する。
-/// 接続できたら Ok、名前解決不能・タイムアウト・全滅なら ConnectTimeout。
-/// プローブ用ソケットは閉じるので、直後に WNetAddConnection2W で認証する。
-pub fn probe_smb(host: &str, timeout_secs: u32) -> Result<()> {
-    use std::net::{TcpStream, ToSocketAddrs};
-
-    if host.contains('\0') {
-        return Err(PsexecRsError::Args("invalid host".into()));
-    }
-    let timeout = Duration::from_secs(timeout_secs as u64);
-    let (tx, rx) = std::sync::mpsc::channel();
-    let host_s = host.to_string();
-    // DNS 解決はブロックし得るので別スレッドで行い、呼び出し側は timeout で待つ。
-    // 解決不能・タイムアウトは即 ConnectTimeout 扱い。
-    std::thread::spawn(move || {
-        let r = (host_s.as_str(), 445u16)
-            .to_socket_addrs()
-            .map(|it| it.collect::<Vec<_>>());
-        let _ = tx.send(r);
-    });
-    let addrs = match rx.recv_timeout(timeout) {
-        Ok(Ok(a)) if !a.is_empty() => a,
-        _ => return Err(PsexecRsError::ConnectTimeout(host.to_string())),
-    };
+/// 名前解決と TCP 接続で timeout の締切を共有する。
+/// 名前解決はキャンセルできないため別スレッドで行い、待ち時間は締切までの残りだけにする。
+fn probe_smb_with<F, G>(timeout: Duration, resolve: F, connect: G) -> bool
+where
+    F: FnOnce() -> std::io::Result<Vec<SocketAddr>> + Send + 'static,
+    G: Fn(&SocketAddr, Duration) -> bool,
+{
     let deadline = Instant::now() + timeout;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(resolve());
+    });
+    let wait = deadline.saturating_duration_since(Instant::now());
+    let addrs = match rx.recv_timeout(wait) {
+        Ok(Ok(a)) if !a.is_empty() => a,
+        _ => return false,
+    };
     for addr in addrs {
         let rem = deadline.saturating_duration_since(Instant::now());
         if rem.is_zero() {
             break;
         }
-        if TcpStream::connect_timeout(&addr, rem).is_ok() {
-            return Ok(());
+        if connect(&addr, rem) {
+            return true;
         }
     }
-    Err(PsexecRsError::ConnectTimeout(host.to_string()))
+    false
+}
+
+/// 対象の TCP 445 に接続できるか、timeout_secs 秒で判定する。
+/// 接続できたら Ok、名前解決不能・タイムアウト・全滅なら ConnectTimeout。
+/// プローブ用ソケットは閉じるので、直後に WNetAddConnection2W で認証する。
+pub fn probe_smb(host: &str, timeout_secs: u32) -> Result<()> {
+    if host.contains('\0') {
+        return Err(PsexecRsError::Args("invalid host".into()));
+    }
+    let timeout = Duration::from_secs(timeout_secs as u64);
+    let host_s = host.to_string();
+    let ok = probe_smb_with(
+        timeout,
+        move || {
+            (host_s.as_str(), 445u16)
+                .to_socket_addrs()
+                .map(|it| it.collect::<Vec<_>>())
+        },
+        |addr, rem| TcpStream::connect_timeout(addr, rem).is_ok(),
+    );
+    if ok {
+        Ok(())
+    } else {
+        Err(PsexecRsError::ConnectTimeout(host.to_string()))
+    }
 }
 
 /// SCM 用に IPC$、コピー用に ADMIN$ へ接続する。
@@ -490,6 +508,32 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_smb_shares_timeout_budget_between_dns_and_tcp() {
+        let timeout = Duration::from_millis(500);
+        let start = Instant::now();
+        let ok = probe_smb_with(
+            timeout,
+            || {
+                std::thread::sleep(Duration::from_millis(100));
+                Ok(vec![SocketAddr::from(([192, 0, 2, 1], 445))])
+            },
+            |_addr, rem| {
+                assert!(
+                    rem <= Duration::from_millis(450),
+                    "TCP へ残り時間が渡されていない: {rem:?}"
+                );
+                false
+            },
+        );
+        assert!(!ok);
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "probe_smb_with took {:?}",
+            start.elapsed()
+        );
+    }
 
     #[test]
     fn probe_smb_nonexistent_host_is_bounded() {
