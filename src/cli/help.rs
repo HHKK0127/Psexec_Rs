@@ -108,11 +108,17 @@ pub(super) const HELP_OPTIONS: &[HelpOption] = &[
 
     HelpOption { section: HelpSection::Other, usage: "-accepteula / -nobanner", description: "Accept EULA / suppress banner (parsed and ignored)", unimplemented: None, probe: &["-nobanner", "cmd"] },
     HelpOption { section: HelpSection::Other, usage: "-background / -bg", description: "Background mode (CPU=Idle, memory=Low, I/O=VeryLow; -low differs only in memory/I/O)", unimplemented: None, probe: &["-background", "cmd"] },
+];
 
+#[cfg(feature = "mcp")]
+pub(super) const MCP_HELP_OPTIONS: &[HelpOption] = &[
     HelpOption { section: HelpSection::Mcp, usage: "mcp --encoding mode", description: "Default child output decoding for MCP: auto|utf8|cp932|sjis|raw (default auto)\nopts.encoding in JS overrides; not applied to psexec.hosts", unimplemented: None, probe: &["mcp", "--encoding", "cp932"] },
     HelpOption { section: HelpSection::Mcp, usage: "mcp --allow-host glob", description: "Allow hosts matching glob (repeatable; default allow all)", unimplemented: None, probe: &["mcp", "--allow-host", "*"] },
     HelpOption { section: HelpSection::Mcp, usage: "mcp --eval file|-", description: "Evaluate a script once and print the JSON result", unimplemented: None, probe: &["mcp", "--eval", "x.js"] },
 ];
+
+#[cfg(not(feature = "mcp"))]
+pub(super) const MCP_HELP_OPTIONS: &[HelpOption] = &[];
 
 pub(super) fn format_help_option(opt: &HelpOption) -> Vec<String> {
     let mut out = Vec::new();
@@ -132,12 +138,22 @@ pub(super) fn format_help_option(opt: &HelpOption) -> Vec<String> {
 
 pub(super) fn format_help_options() -> Vec<String> {
     let mut out = Vec::new();
-    for (idx, (section, title)) in HELP_SECTIONS.iter().enumerate() {
-        if idx > 0 {
+    let mut emitted = false;
+    for (section, title) in HELP_SECTIONS.iter() {
+        let opts: Vec<&HelpOption> = HELP_OPTIONS
+            .iter()
+            .chain(MCP_HELP_OPTIONS.iter())
+            .filter(|o| o.section == *section)
+            .collect();
+        if opts.is_empty() {
+            continue;
+        }
+        if emitted {
             out.push(String::new());
         }
+        emitted = true;
         out.push((*title).to_string());
-        for opt in HELP_OPTIONS.iter().filter(|o| o.section == *section) {
+        for opt in opts {
             out.extend(format_help_option(opt));
         }
     }

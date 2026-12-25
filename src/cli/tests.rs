@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use super::help::{format_help_option, format_help_options, HELP_OPTIONS};
+use super::help::{format_help_option, format_help_options, HELP_OPTIONS, MCP_HELP_OPTIONS};
 use super::options::parse_processors;
 use super::*;
 
@@ -736,7 +736,7 @@ fn help_options_match_parser_and_implementation_status() {
     );
     assert!(help.contains("-n seconds               Timeout for connection (default: 30)"));
 
-    for opt in HELP_OPTIONS {
+    for opt in HELP_OPTIONS.iter().chain(MCP_HELP_OPTIONS.iter()) {
         assert!(
             help.contains(opt.usage),
             "help output missing usage {:?}",
@@ -807,7 +807,6 @@ fn invalid_host_characters_are_rejected() {
 
 #[cfg(not(feature = "mcp"))]
 #[test]
-#[ignore = "TODO #118: no-default-features のヘルプに MCP 項目が残る"]
 fn no_default_help_hides_mcp_options() {
     let help = format_help_options().join("\n");
     assert!(
