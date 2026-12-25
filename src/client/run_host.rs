@@ -104,7 +104,7 @@ pub(super) fn run_host(
     let suffix = rand_suffix();
     let detach = settings.detach;
     // リダイレクトはクライアント側のローカルファイル。切り離しや捕捉実行では使わない。
-    let redirects = if detach || capture {
+    let mut redirects = if detach || capture {
         RedirectIo::default()
     } else {
         open_redirects(opts)?
@@ -480,6 +480,18 @@ pub(super) fn run_host(
             clamped,
             effective_ms,
         });
+    }
+
+    // 接続・起動まで成功したので、ここで初めて出力ファイルを切り詰める。
+    if let Err(e) = redirects.truncate_outputs() {
+        CTRL_HANDLE.store(0, Ordering::Relaxed);
+        for h in [control, stdin, stdout, stderr] {
+            pipes::disconnect(h);
+            pipes::close(h);
+        }
+        drop(guard);
+        drop(session);
+        return Err(e);
     }
 
     // stdout / stderr は別々に符号化を判定する（サービスの OEM CP は補助）。

@@ -1,7 +1,10 @@
 use std::env;
+use std::fs::{File, OpenOptions};
 use std::process::{exit, Command, Stdio};
 
-use psexec_rs::cli::{parse_command_line_args, print_help, print_usage, to_run_options, CliArgs};
+use psexec_rs::cli::{
+    parse_command_line_args, print_help, print_usage, to_run_options, CliArgs, RunOptions,
+};
 use psexec_rs::error::EXIT_ARGS;
 
 fn main() {
@@ -165,6 +168,71 @@ fn exit_restored(code: i32) -> ! {
     exit(code)
 }
 
+struct LocalRedirects {
+    stdin: Option<File>,
+    stdout: Option<File>,
+    stderr: Option<File>,
+}
+
+/// ローカル実行のリダイレクト先を開く。出力は全パスを開き終えるまで切り詰めない。
+fn open_local_redirects(opts: &RunOptions) -> Result<LocalRedirects, String> {
+    let paths = [
+        opts.redirect_stdin.as_deref(),
+        opts.redirect_stdout.as_deref(),
+        opts.redirect_stderr.as_deref(),
+    ];
+    for i in 0..paths.len() {
+        for j in (i + 1)..paths.len() {
+            if let (Some(a), Some(b)) = (paths[i], paths[j]) {
+                if a.eq_ignore_ascii_case(b) {
+                    return Err("-stdin/-stdout/-stderr に同じファイルは指定できません".into());
+                }
+            }
+        }
+    }
+    let stdin = match paths[0] {
+        Some(p) => Some(File::open(p).map_err(|e| format!("-stdin {}: {}", p, e))?),
+        None => None,
+    };
+    let stdout = match paths[1] {
+        Some(p) => Some(
+            OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(p)
+                .map_err(|e| format!("-stdout {}: {}", p, e))?,
+        ),
+        None => None,
+    };
+    let stderr = match paths[2] {
+        Some(p) => Some(
+            OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(p)
+                .map_err(|e| format!("-stderr {}: {}", p, e))?,
+        ),
+        None => None,
+    };
+    let mut stdout = stdout;
+    let mut stderr = stderr;
+    if let Some(f) = stdout.as_mut() {
+        f.set_len(0)
+            .map_err(|e| format!("-stdout {}: {}", paths[1].unwrap_or(""), e))?;
+    }
+    if let Some(f) = stderr.as_mut() {
+        f.set_len(0)
+            .map_err(|e| format!("-stderr {}: {}", paths[2].unwrap_or(""), e))?;
+    }
+    Ok(LocalRedirects {
+        stdin,
+        stdout,
+        stderr,
+    })
+}
+
 /// ローカル実行。コンピュータ名を省略した場合の既定。
 fn run_local(cli: CliArgs) -> i32 {
     let opts = to_run_options(cli);
@@ -185,38 +253,21 @@ fn run_local(cli: CliArgs) -> i32 {
     for (k, v) in &opts.settings.environment {
         cmd.env(k, v);
     }
-    if let Some(path) = &opts.redirect_stdin {
-        match std::fs::File::open(path) {
-            Ok(f) => {
-                cmd.stdin(Stdio::from(f));
-            }
-            Err(e) => {
-                psexec_rs::log_error!("failed to open -stdin file '{}': {}", path, e);
-                return EXIT_ARGS;
-            }
+    let redirects = match open_local_redirects(&opts) {
+        Ok(files) => files,
+        Err(e) => {
+            psexec_rs::log_error!("[!] {}", e);
+            return EXIT_ARGS;
         }
+    };
+    if let Some(f) = redirects.stdin {
+        cmd.stdin(Stdio::from(f));
     }
-    if let Some(path) = &opts.redirect_stdout {
-        match std::fs::File::create(path) {
-            Ok(f) => {
-                cmd.stdout(Stdio::from(f));
-            }
-            Err(e) => {
-                psexec_rs::log_error!("failed to create -stdout file '{}': {}", path, e);
-                return EXIT_ARGS;
-            }
-        }
+    if let Some(f) = redirects.stdout {
+        cmd.stdout(Stdio::from(f));
     }
-    if let Some(path) = &opts.redirect_stderr {
-        match std::fs::File::create(path) {
-            Ok(f) => {
-                cmd.stderr(Stdio::from(f));
-            }
-            Err(e) => {
-                psexec_rs::log_error!("failed to create -stderr file '{}': {}", path, e);
-                return EXIT_ARGS;
-            }
-        }
+    if let Some(f) = redirects.stderr {
+        cmd.stderr(Stdio::from(f));
     }
 
     if opts.settings.dont_wait {
@@ -298,5 +349,28 @@ mod tests {
             content.contains("hi"),
             "redirect output missing: {content:?}"
         );
+    }
+
+    #[test]
+    fn local_redirect_open_failure_keeps_existing_stdout() {
+        let dir = std::env::temp_dir().join(format!(
+            "psexec_local_redirect_preflight_{}_{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("out.txt");
+        std::fs::write(&out, b"keep").unwrap();
+        let bad = dir.join("missing_subdir").join("err.txt");
+        let out_s = out.to_string_lossy().into_owned();
+        let bad_s = bad.to_string_lossy().into_owned();
+        let cli = parse_args(&[
+            "-stdout", &out_s, "-stderr", &bad_s, "cmd", "/c", "echo", "hi",
+        ]);
+        let code = run_local(cli);
+        let content = std::fs::read(&out).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(code, EXIT_ARGS);
+        assert_eq!(content, b"keep", "既存の stdout ファイルが切り詰められた");
     }
 }

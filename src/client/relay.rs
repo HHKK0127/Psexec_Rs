@@ -208,13 +208,47 @@ pub(super) struct RedirectIo {
     stderr: Option<RedirectTarget>,
 }
 
-/// 実行前にリダイレクト先を開く。stdin は読み取り専用、stdout/stderr は作成（切り詰め）。
+/// 実行前にリダイレクト先を開く。stdin は読み取り専用、stdout/stderr は
+/// 書き込み用に開くが、切り詰めは [RedirectIo::truncate_outputs] まで行わない。
 pub(super) fn open_redirects(opts: &RunOptions) -> Result<RedirectIo> {
+    let paths = [
+        opts.redirect_stdin.as_deref(),
+        opts.redirect_stdout.as_deref(),
+        opts.redirect_stderr.as_deref(),
+    ];
+    for i in 0..paths.len() {
+        for j in (i + 1)..paths.len() {
+            if let (Some(a), Some(b)) = (paths[i], paths[j]) {
+                if a.eq_ignore_ascii_case(b) {
+                    return Err(PsexecRsError::Args(
+                        "-stdin/-stdout/-stderr に同じファイルは指定できません".into(),
+                    ));
+                }
+            }
+        }
+    }
     Ok(RedirectIo {
-        stdin: open_redirect(opts.redirect_stdin.as_deref(), "-stdin", false)?,
-        stdout: open_redirect(opts.redirect_stdout.as_deref(), "-stdout", true)?,
-        stderr: open_redirect(opts.redirect_stderr.as_deref(), "-stderr", true)?,
+        stdin: open_redirect(paths[0], "-stdin", false)?,
+        stdout: open_redirect(paths[1], "-stdout", true)?,
+        stderr: open_redirect(paths[2], "-stderr", true)?,
     })
+}
+
+impl RedirectIo {
+    /// stdout/stderr を実際に切り詰める。接続・起動が完了してから呼ぶ。
+    pub(super) fn truncate_outputs(&mut self) -> Result<()> {
+        if let Some(t) = self.stdout.as_mut() {
+            if let Err(e) = t.file.set_len(0) {
+                return Err(PsexecRsError::Args(format!("-stdout {}: {}", t.path, e)));
+            }
+        }
+        if let Some(t) = self.stderr.as_mut() {
+            if let Err(e) = t.file.set_len(0) {
+                return Err(PsexecRsError::Args(format!("-stderr {}: {}", t.path, e)));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn open_redirect(path: Option<&str>, flag: &str, create: bool) -> Result<Option<RedirectTarget>> {
@@ -222,7 +256,11 @@ fn open_redirect(path: Option<&str>, flag: &str, create: bool) -> Result<Option<
         return Ok(None);
     };
     let file = if create {
-        std::fs::File::create(path)
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
     } else {
         std::fs::File::open(path)
     };
@@ -757,7 +795,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "TODO #117: stderr の open 失敗前に stdout を切り詰めている"]
     fn open_redirects_does_not_truncate_existing_file_if_other_path_fails() {
         let dir = std::env::temp_dir().join(format!(
             "psexec_redirect_test_{}_{}",
