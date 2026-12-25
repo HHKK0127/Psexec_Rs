@@ -76,7 +76,7 @@ psexec_rs \\host -s -i -d explorer.exe "shell:AppsFolder\Microsoft.WindowsNotepa
 [trace] stage=relay ms=51 total=722
 ```
 
-sweep（古い転送ファイルと孤児サービスの掃除）は `connect` 後にスレッドで開始され、`copy` / `svc-create` と並行します。trace では `stage=orphans-start` の後に `stage=copy` / `stage=svc-create`、その後に `stage=orphans-join ms=... sweep_ms=...` が出ます（join は `svc-start` の直前）。`sweep_ms` は sweep スレッド自身の実行時間（join 待ちを含まない）です。sweep の候補は `psexec_rs_` プレフィックス・`\\host\ADMIN$\Temp\psexecrs\known.txt`（リモートの `C:\Windows\Temp\psexecrs\known.txt`）・`-r` 名だけで、候補以外は `QueryServiceConfigW` を呼びません。sweep が失敗しても実行は続き、`orphans-join` の行に `failed` が付きます。
+sweep（古い転送ファイルと孤児サービスの掃除）は `connect` 後にスレッドで開始され、`copy` / `svc-create` と並行します。trace では `stage=orphans-start` の後に `stage=copy` / `stage=svc-create`、その後に `stage=orphans-join ms=... sweep_ms=...` が出ます（join は `svc-start` の直前）。`sweep_ms` は sweep スレッド自身の実行時間（join 待ちを含まない）です。sweep の候補は `psexec_rs_` プレフィックス・`\\host\ADMIN$\..\ProgramData\psexec_rs\known.txt`（リモートの `%ProgramData%\psexec_rs\known.txt`）・`-r` 名だけで、候補以外は `QueryServiceConfigW` を呼びません。sweep が失敗しても実行は続き、`orphans-join` の行に `failed` が付きます。
 
 初回の実行だけ 20 秒以上かかることがあります。対象機の AV が転送した exe をスキャンするためで、2 回目以降は 1 秒未満になります。
 

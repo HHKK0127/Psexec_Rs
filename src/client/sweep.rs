@@ -110,11 +110,12 @@ pub(super) fn sweep_orphan_service_exes(host: &str, now_ft: u64) -> u32 {
     count
 }
 
-/// 既知サービス名リストの置き場: `\\host\C$\ProgramData\psexec_rs\known.txt`
-/// （リモートの `%ProgramData%\psexec_rs\known.txt`、ACL は SYSTEM と Administrators のみ）。
+/// 既知サービス名リストの置き場: `\\host\ADMIN$\..\ProgramData\psexec_rs\known.txt`
+/// （ADMIN$ は `%SystemRoot%` なので `..\ProgramData` がシステムドライブの ProgramData）。
+/// ACL は SYSTEM と Administrators のみ。
 fn known_dir(host: &str) -> String {
     format!(
-        "\\\\{}\\C$\\ProgramData\\psexec_rs",
+        "\\\\{}\\ADMIN$\\..\\ProgramData\\psexec_rs",
         host.trim_start_matches('\\')
     )
 }
@@ -186,8 +187,14 @@ pub(super) fn read_known(host: &str) -> Vec<String> {
     let path = known_path(host);
     use std::io::Read;
     // SMB 越しの往復を減らすため、open は 1 回だけにする。
-    let Ok(mut f) = std::fs::File::open(&path) else {
-        return Vec::new();
+    let mut f = match std::fs::File::open(&path) {
+        Ok(f) => f,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                crate::log_debug!("[debug] known.txt open failed path={}: {}", path, e);
+            }
+            return Vec::new();
+        }
     };
     // ファイル更新時刻から 24 時間を超えたら行を使わない（UTC の絶対時刻で比較）。
     let stale = f
@@ -220,7 +227,8 @@ pub(super) fn write_known(host: &str, names: &[String]) {
         return;
     }
     let dir = known_dir(host);
-    if std::fs::create_dir_all(&dir).is_err() {
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        crate::log_debug!("[debug] known.txt create_dir failed path={}: {}", dir, e);
         return;
     }
     restrict_known_dir_acl(&dir);
@@ -233,7 +241,9 @@ pub(super) fn write_known(host: &str, names: &[String]) {
         body.push_str(t);
         body.push('\n');
     }
-    if std::fs::write(&path, body).is_ok() {
+    if let Err(e) = std::fs::write(&path, body) {
+        crate::log_debug!("[debug] known.txt write failed path={}: {}", path, e);
+    } else {
         restrict_known_file_acl(&path);
     }
 }
@@ -246,7 +256,8 @@ pub(super) fn append_known_service(host: &str, name: &str) {
     }
     let dir = known_dir(host);
     let path = known_path(host);
-    if std::fs::create_dir_all(&dir).is_err() {
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        crate::log_debug!("[debug] known.txt create_dir failed path={}: {}", dir, e);
         return;
     }
     restrict_known_dir_acl(&dir);
@@ -264,7 +275,9 @@ pub(super) fn append_known_service(host: &str, name: &str) {
         body.push_str(&l);
         body.push('\n');
     }
-    if std::fs::write(&path, body).is_ok() {
+    if let Err(e) = std::fs::write(&path, body) {
+        crate::log_debug!("[debug] known.txt append failed path={}: {}", path, e);
+    } else {
         restrict_known_file_acl(&path);
     }
 }
@@ -368,7 +381,7 @@ mod tests {
     fn known_path_is_under_programdata() {
         assert_eq!(
             known_path("\\\\srv01"),
-            "\\\\srv01\\C$\\ProgramData\\psexec_rs\\known.txt"
+            "\\\\srv01\\ADMIN$\\..\\ProgramData\\psexec_rs\\known.txt"
         );
     }
 
