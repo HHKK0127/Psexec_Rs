@@ -130,9 +130,15 @@ pub(super) fn run_host(
     tr.mark("probe");
     let session = share::open(host, opts.user.as_deref(), password)?;
     tr.mark("connect");
-    // known.txt は ADMIN$ の実パスからシステムドライブを求めて C$/D$ を決める。
-    let admin_dir = session.admin_dir()?;
-    let known_root = known_root(host, &admin_dir);
+    // known.txt は ADMIN$ の実パスからシステムドライブを求める。取得失敗時は
+    // 従来どおり C を仮定し、後段のコピー処理で本来のエラーコードを返させる。
+    let known_base = match session.admin_dir() {
+        Ok(dir) => known_root(host, &dir),
+        Err(e) => {
+            crate::log_debug!("[debug] known.txt: ADMIN$ real path lookup failed: {}", e);
+            known_root(host, "C:\\Windows")
+        }
+    };
     tr.mark("admin-dir");
 
     // SCM 接続は先に済ませ、同じハンドルを sweep スレッドでも使う（接続の重複を避ける）。
@@ -149,7 +155,7 @@ pub(super) fn run_host(
     if sweep {
         tr.mark("orphans-start");
         let h = host.to_string();
-        let known_thread = known_root.clone();
+        let known_thread = known_base.clone();
         let override_name = opts.service_name_override.clone();
         sweep_thread = Some(SweepJoin(Some(std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
@@ -330,10 +336,10 @@ pub(super) fn run_host(
         tr.mark_sweep("orphans-join", sweep_ms, failed);
     }
     match cleaned_known {
-        Some(names) => write_known(&known_root, &names),
+        Some(names) => write_known(&known_base, &names),
         None => {
             // sweep しなかった / 失敗した場合も、サービス作成成功後の追記は行う。
-            append_known_service(&known_root, &name);
+            append_known_service(&known_base, &name);
         }
     }
 
