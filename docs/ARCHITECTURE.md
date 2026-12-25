@@ -77,7 +77,7 @@
 - `-r <name>` — サービス名を指定する（既定 `psexec_rs_<hex>`、`-d` は `psexec_rs_d_<hex>`）。
   空・256 文字超・`\` / `/` を含む指定は `-2`。既存と同名なら上書きせず `-6`。
   リモート exe 名は常に `psexec_rs_<hex>.exe` のままで、sweep のパス判定を保つ。
-  作成成功後に名前を `\\host\ADMIN$\..\ProgramData\psexec_rs\known.txt`（リモートの `%ProgramData%\psexec_rs\known.txt`）へ追記し、
+  作成成功後に名前を `\\host\<SystemDrive>$\ProgramData\psexec_rs\known.txt`（通常 `\\host\C$\ProgramData\psexec_rs\known.txt`、リモートの `%ProgramData%\psexec_rs\known.txt`）へ追記し、
   次回以降は `-r` なしでも候補になる。ファイル更新時刻から 24 時間を超えた行は使わない（UTC 比較）。
   外国名のサービスは `known.txt` に無ければ掃除しない（名前だけの判定は既定プレフィックス一致のみ）。
   sweep は同名サービスが無い known 行について `\\host\ADMIN$\<name>.exe` も調べ、作成時刻が 60 秒以上前なら削除して行を落とす

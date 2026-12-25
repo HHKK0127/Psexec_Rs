@@ -110,18 +110,26 @@ pub(super) fn sweep_orphan_service_exes(host: &str, now_ft: u64) -> u32 {
     count
 }
 
-/// 既知サービス名リストの置き場: `\\host\ADMIN$\..\ProgramData\psexec_rs\known.txt`
-/// （ADMIN$ は `%SystemRoot%` なので `..\ProgramData` がシステムドライブの ProgramData）。
+/// `ADMIN$` の実パス（通常 `C:\Windows`）からシステムドライブを判定し、
+/// 既知サービス名リストの置き場 `\\host\<drive>$\ProgramData\psexec_rs` を作る。
+/// C ドライブ固定を避けるため、ドライブレターは `admin_dir` の先頭から取る。
 /// ACL は SYSTEM と Administrators のみ。
-fn known_dir(host: &str) -> String {
+pub(super) fn known_root(host: &str, admin_dir: &str) -> String {
+    let bytes = admin_dir.as_bytes();
+    let drive = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        (bytes[0] as char).to_ascii_uppercase()
+    } else {
+        'C'
+    };
     format!(
-        "\\\\{}\\ADMIN$\\..\\ProgramData\\psexec_rs",
-        host.trim_start_matches('\\')
+        "\\\\{}\\{}$\\ProgramData\\psexec_rs",
+        host.trim_start_matches('\\'),
+        drive
     )
 }
 
-fn known_path(host: &str) -> String {
-    format!("{}\\known.txt", known_dir(host))
+fn known_path(root: &str) -> String {
+    format!("{}\\known.txt", root)
 }
 
 /// パスに SYSTEM / Builtin Administrators のみの保護 DACL を設定する（失敗は無視）。
@@ -183,8 +191,8 @@ fn restrict_known_file_acl(path: &str) {
 /// 既知リストの有効期限（ファイル更新時刻から 24 時間、UTC の絶対時刻で比較）。
 const KNOWN_TTL_SECS: u64 = 24 * 3600;
 
-pub(super) fn read_known(host: &str) -> Vec<String> {
-    let path = known_path(host);
+pub(super) fn read_known(root: &str) -> Vec<String> {
+    let path = known_path(root);
     use std::io::Read;
     // SMB 越しの往復を減らすため、open は 1 回だけにする。
     let mut f = match std::fs::File::open(&path) {
@@ -220,18 +228,17 @@ pub(super) fn read_known(host: &str) -> Vec<String> {
 }
 
 /// 既知リストを書き直す。空になったらファイルを消す（空行を残さない）。
-pub(super) fn write_known(host: &str, names: &[String]) {
-    let path = known_path(host);
+pub(super) fn write_known(root: &str, names: &[String]) {
+    let path = known_path(root);
     if names.is_empty() {
         let _ = std::fs::remove_file(&path);
         return;
     }
-    let dir = known_dir(host);
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        crate::log_debug!("[debug] known.txt create_dir failed path={}: {}", dir, e);
+    if let Err(e) = std::fs::create_dir_all(root) {
+        crate::log_debug!("[debug] known.txt create_dir failed path={}: {}", root, e);
         return;
     }
-    restrict_known_dir_acl(&dir);
+    restrict_known_dir_acl(root);
     let mut body = String::new();
     for n in names {
         let t = n.trim();
@@ -249,18 +256,17 @@ pub(super) fn write_known(host: &str, names: &[String]) {
 }
 
 /// サービス作成成功後に名前を 1 行追記する。書けなくても実行は続ける。
-pub(super) fn append_known_service(host: &str, name: &str) {
+pub(super) fn append_known_service(root: &str, name: &str) {
     let name = name.trim();
     if name.is_empty() {
         return;
     }
-    let dir = known_dir(host);
-    let path = known_path(host);
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        crate::log_debug!("[debug] known.txt create_dir failed path={}: {}", dir, e);
+    let path = known_path(root);
+    if let Err(e) = std::fs::create_dir_all(root) {
+        crate::log_debug!("[debug] known.txt create_dir failed path={}: {}", root, e);
         return;
     }
-    restrict_known_dir_acl(&dir);
+    restrict_known_dir_acl(root);
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let mut lines: Vec<String> = existing
         .lines()
@@ -378,10 +384,23 @@ mod tests {
     }
 
     #[test]
-    fn known_path_is_under_programdata() {
+    fn known_root_follows_admin_dir_drive() {
         assert_eq!(
-            known_path("\\\\srv01"),
-            "\\\\srv01\\ADMIN$\\..\\ProgramData\\psexec_rs\\known.txt"
+            known_root("\\\\srv01", "C:\\Windows"),
+            "\\\\srv01\\C$\\ProgramData\\psexec_rs"
+        );
+        assert_eq!(
+            known_root("srv01", "D:\\Windows"),
+            "\\\\srv01\\D$\\ProgramData\\psexec_rs"
+        );
+        // 想定外の形式は C にフォールバックする。
+        assert_eq!(
+            known_root("srv01", "relative"),
+            "\\\\srv01\\C$\\ProgramData\\psexec_rs"
+        );
+        assert_eq!(
+            known_path("\\\\srv01\\C$\\ProgramData\\psexec_rs"),
+            "\\\\srv01\\C$\\ProgramData\\psexec_rs\\known.txt"
         );
     }
 

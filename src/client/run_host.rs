@@ -15,7 +15,7 @@ use super::relay::{
     attach_start_service_context, open_redirects, relay, wait_started, Guard, RedirectIo, Trace,
 };
 use super::sweep::{
-    append_known_service, now_filetime, read_known, safe_known_name, sweep_known_exe,
+    append_known_service, known_root, now_filetime, read_known, safe_known_name, sweep_known_exe,
     sweep_old_files, sweep_orphan_service_exes, write_known, KnownExeOutcome,
 };
 use super::{fnv8, rand_suffix, Capture, CTRL_HANDLE, INTERRUPTED};
@@ -130,6 +130,10 @@ pub(super) fn run_host(
     tr.mark("probe");
     let session = share::open(host, opts.user.as_deref(), password)?;
     tr.mark("connect");
+    // known.txt は ADMIN$ の実パスからシステムドライブを求めて C$/D$ を決める。
+    let admin_dir = session.admin_dir()?;
+    let known_root = known_root(host, &admin_dir);
+    tr.mark("admin-dir");
 
     // SCM 接続は先に済ませ、同じハンドルを sweep スレッドでも使う（接続の重複を避ける）。
     let scm = Scm::connect(Some(host), opts.user.as_deref(), password)?;
@@ -145,6 +149,7 @@ pub(super) fn run_host(
     if sweep {
         tr.mark("orphans-start");
         let h = host.to_string();
+        let known_thread = known_root.clone();
         let override_name = opts.service_name_override.clone();
         sweep_thread = Some(SweepJoin(Some(std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
@@ -155,7 +160,7 @@ pub(super) fn run_host(
                     let helper = std::thread::spawn(move || {
                         sweep_old_files(&h2);
                         sweep_orphan_service_exes(&h2, now_filetime());
-                        read_known(&h2)
+                        read_known(&known_thread)
                     });
                     let names = scm::list_services_raw(scm_raw);
                     let known = helper.join().unwrap_or_default();
@@ -325,10 +330,10 @@ pub(super) fn run_host(
         tr.mark_sweep("orphans-join", sweep_ms, failed);
     }
     match cleaned_known {
-        Some(names) => write_known(host, &names),
+        Some(names) => write_known(&known_root, &names),
         None => {
             // sweep しなかった / 失敗した場合も、サービス作成成功後の追記は行う。
-            append_known_service(host, &name);
+            append_known_service(&known_root, &name);
         }
     }
 
