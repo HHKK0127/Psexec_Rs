@@ -100,6 +100,7 @@ fn warn_unimplemented(w: &mut Vec<String>, flag: &str) {
 
 pub fn to_run_options(cli: CliArgs) -> RunOptions {
     let mut w = Vec::new();
+    let remote_target = !cli.computer_list.is_empty() || cli.star_hosts;
 
     if cli.use_kerberos {
         w.push(
@@ -110,12 +111,13 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
     if cli.use_ntlm {
         warn_unimplemented(&mut w, "-ntlm");
     }
-    if cli.dont_wait
+    if remote_target
+        && cli.dont_wait
         && (cli.redirect_stdin.is_some()
             || cli.redirect_stdout.is_some()
             || cli.redirect_stderr.is_some())
     {
-        w.push("-d: -stdin/-stdout/-stderr は切り離し実行では無視されます".to_string());
+        w.push("-d: リモートの切り離し実行では -stdin/-stdout/-stderr は無視されます".to_string());
     }
     if cli.kill_if_hung {
         warn_unimplemented(&mut w, "-killhung");

@@ -219,6 +219,16 @@ fn run_local(cli: CliArgs) -> i32 {
         }
     }
 
+    if opts.settings.dont_wait {
+        return match cmd.spawn() {
+            Ok(_child) => 0,
+            Err(e) => {
+                psexec_rs::log_error!("failed to start '{}': {}", opts.settings.app, e);
+                psexec_rs::error::EXIT_LOCAL_SPAWN
+            }
+        };
+    }
+
     match cmd.status() {
         Ok(s) => s.code().unwrap_or(psexec_rs::error::EXIT_INTERNAL),
         Err(e) => {
@@ -235,4 +245,58 @@ fn run_remote(cli: CliArgs) -> i32 {
         psexec_rs::log_warn!("[!] {}", w);
     }
     psexec_rs::client::run(&opts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn parse_args(items: &[&str]) -> CliArgs {
+        let args: Vec<String> = items.iter().map(|s| s.to_string()).collect();
+        parse_command_line_args(&args).unwrap()
+    }
+
+    #[test]
+    fn local_detached_returns_without_waiting() {
+        let cli = parse_args(&["-d", "cmd", "/c", "ping -n 4 127.0.0.1 >nul"]);
+        let start = Instant::now();
+        let code = run_local(cli);
+        assert_eq!(code, 0);
+        assert!(
+            start.elapsed() < Duration::from_millis(1500),
+            "local -d waited: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn local_detached_applies_redirect() {
+        let path = std::env::temp_dir().join(format!(
+            "psexec_local_d_redirect_{}_{}.txt",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let path_s = path.to_string_lossy().into_owned();
+        let cli = parse_args(&["-d", "-stdout", &path_s, "cmd", "/c", "echo", "hi"]);
+        let code = run_local(cli);
+        assert_eq!(code, 0);
+        let mut content = String::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if let Ok(s) = std::fs::read_to_string(&path) {
+                if s.contains("hi") {
+                    content = s;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            content.contains("hi"),
+            "redirect output missing: {content:?}"
+        );
+    }
 }

@@ -226,6 +226,17 @@ fn test_redirect_with_detached_warns() {
 }
 
 #[test]
+fn test_redirect_with_detached_local_has_no_warning() {
+    let args = args_of(&["-d", "-stdout", "C:\\out.txt", "cmd"]);
+    let cli = parse_command_line_args(&args).unwrap();
+    let opts = to_run_options(cli);
+    assert!(!opts
+        .warnings
+        .iter()
+        .any(|w| w.contains("-d") && w.contains("-stdout")));
+}
+
+#[test]
 fn test_parse_password_file() {
     let args = vec![
         "\\\\server".to_string(),

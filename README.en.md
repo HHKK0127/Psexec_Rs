@@ -163,7 +163,7 @@ psexec_rs mcp --eval script.js
 
 ### Exit codes
 
-The child's exit code is returned as-is. Errors from the tool itself are negative. `-d` returns `0` once startup has been confirmed.
+The child's exit code is returned as-is. Errors from the tool itself are negative. `-d` returns `0` once startup has been confirmed (for local execution, once the child process has been spawned).
 
 | Value | Meaning |
 |---|---|
@@ -348,7 +348,7 @@ Common symptoms and solutions are collected in [docs/TROUBLESHOOTING.md](docs/TR
 - `-x` + `-i` runs with the target session's SYSTEM token (not the console user)
 - `-s` + `-i` uses the target session's SYSTEM token on the Default desktop. `-i` alone uses the console user's token
 - `-a` is 1-based and supports ranges (`1-3`) and comma lists (`1,3-4`). `0` is invalid (`-2`). Specifying more CPUs than this machine has warns and continues
-- Child output is discarded with `-d` (there is no receiver). `-stdin` / `-stdout` / `-stderr` are ignored with a warning when combined with `-d`
+- Child output is discarded with `-d` (there is no receiver). With a remote `-d`, `-stdin` / `-stdout` / `-stderr` are ignored with a warning (they work with local execution)
 - On the next run, sweep also deletes orphan exes listed in `known.txt` (no same-named service, remote creation time at least 60 seconds old = more than 60 seconds since transfer). Files younger than 60 seconds are kept to avoid disrupting transfers in parallel runs
 - With `-d`, the service and exe remain until the child exits
 - By default (without `-i`), the child is started with `CREATE_NO_WINDOW` (hidden console). No window appears, but console APIs such as `title` / `mode` / `chcp` work. A window is shown only with `-i` (`CREATE_NEW_CONSOLE` + `SW_SHOWNORMAL`), and `-x` shows only when `-i` is also given
