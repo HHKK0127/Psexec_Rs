@@ -93,6 +93,25 @@ pub(crate) fn prompt_password() -> Result<String> {
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
+fn has_redirect(opts: &RunOptions) -> bool {
+    opts.redirect_stdin.is_some()
+        || opts.redirect_stdout.is_some()
+        || opts.redirect_stderr.is_some()
+}
+
+/// 複数ホスト実行と入出力リダイレクトの併用を拒否する。問題なければ None。
+fn redirect_hosts_error(opts: &RunOptions, hosts: &[String]) -> Option<i32> {
+    if has_redirect(opts) && hosts.len() > 1 {
+        crate::log_error!(
+            "[!] -stdin/-stdout/-stderr は単一ホストでのみ使用できます（対象 {} 台）",
+            hosts.len()
+        );
+        Some(crate::error::EXIT_ARGS)
+    } else {
+        None
+    }
+}
+
 pub fn run(opts: &RunOptions) -> i32 {
     if opts.dry_run {
         return dry_run(opts);
@@ -154,15 +173,8 @@ pub fn run(opts: &RunOptions) -> i32 {
         opts.hosts.clone()
     };
 
-    let has_redirect = opts.redirect_stdin.is_some()
-        || opts.redirect_stdout.is_some()
-        || opts.redirect_stderr.is_some();
-    if has_redirect && hosts.len() > 1 {
-        crate::log_error!(
-            "[!] -stdin/-stdout/-stderr は単一ホストでのみ使用できます（対象 {} 台）",
-            hosts.len()
-        );
-        return crate::error::EXIT_ARGS;
+    if let Some(code) = redirect_hosts_error(opts, &hosts) {
+        return code;
     }
 
     // `-c` のローカル SHA-256 は全ホストで同じなので1回だけ計算して使い回す。
@@ -420,6 +432,10 @@ pub fn dry_run(opts: &RunOptions) -> i32 {
             .collect()
     };
 
+    if let Some(code) = redirect_hosts_error(opts, &hosts) {
+        return code;
+    }
+
     let local_exe = match win::module_path() {
         Ok(p) => p,
         Err(e) => {
@@ -558,7 +574,6 @@ mod tests {
     use crate::settings::Settings;
 
     #[test]
-    #[ignore = "TODO #116: dry_run が複数ホスト + リダイレクトを拒否していない"]
     fn dry_run_rejects_multi_host_with_redirect() {
         let opts = RunOptions {
             hosts: vec!["127.0.0.1".to_string(), "127.0.0.2".to_string()],
