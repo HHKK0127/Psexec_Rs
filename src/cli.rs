@@ -17,7 +17,7 @@ pub struct CliArgs {
 
     // Authentication
     pub user: Option<String>,
-    pub password: Option<String>,
+    pub password: Option<zeroize::Zeroizing<String>>,
     pub password_file: Option<String>, // -p@ <path>
     pub password_file_delete: bool,    // -p@d
     pub profile: Option<String>,       // --profile <name>（Credential Manager）

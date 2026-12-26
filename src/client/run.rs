@@ -28,7 +28,7 @@ fn resolve_password(opts: &RunOptions, allow_prompt: bool) -> Result<Option<Zero
         };
     }
     if let Some(p) = &opts.password {
-        return Ok(Some(Zeroizing::new(p.clone())));
+        return Ok(Some(p.clone()));
     }
     if let Some(path) = &opts.password_file {
         let text = Zeroizing::new(

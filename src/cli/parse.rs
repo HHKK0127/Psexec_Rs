@@ -276,7 +276,7 @@ pub fn parse_command_line_args(args: &[String]) -> Result<CliArgs, String> {
                     return Err(format!("{} requires a value", arg));
                 }
                 i += 1;
-                cli.password = Some(args[i].clone());
+                cli.password = Some(zeroize::Zeroizing::new(args[i].clone()));
             }
 
             "-p@" => {

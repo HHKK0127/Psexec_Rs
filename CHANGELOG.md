@@ -33,6 +33,7 @@
 - **AutoConsole の UTF-8 確定後に来る CP932 を壊さない（#123）**: UTF-8 判定後の `Decoder` と `from_utf8_lossy` をやめ、妥当な UTF-8 接頭辞だけを CP932 へ変換し、最初の不正バイト以降は生バイト素通しへ落とすようにした。CP932 固定の統合テスト `tests/encoding_cp932.rs` を追加。
 - **非 TTY の子出力を UTF-8 に統一する（#124）**: `ChildEncoder::new` / `ChildWriter::new` に TTY 判定を渡し、リダイレクト時の `auto` は出力 CP を 65001 に固定して、自分自身のメッセージ（非 TTY は UTF-8）との混在を解消した。`tests/diag.ps1` §11 の期待値を更新。
 - **小規模な正確性修正（#127）**: `enable_privilege` の `AdjustTokenPrivileges` 前に `SetLastError(0)` を置き、`-w` は `FILE_ATTRIBUTE_DIRECTORY` を確認してファイルを拒否するようにした。`app` のコマンドライン引用を `quote_windows_arg` に統一し、`--encoding raw` は UTF-8 BOM を剥がさず保持する。(`README.md` / `README.en.md` に `auto` の判定限界も追記)
+- **パスワードを `CliArgs` / `RunOptions` でも `Zeroizing<String>` で保持する（#125）**: `-p` の値や `RunOptions` のコピーで平文の `String` がヒープに残らないようにした。
 
 ## [1.1.5] - 2026-12-23
 

@@ -8,7 +8,7 @@ pub struct RunOptions {
     pub app_args: Vec<String>,
     pub settings: Settings,
     pub user: Option<String>,
-    pub password: Option<String>,
+    pub password: Option<zeroize::Zeroizing<String>>,
     pub profile: Option<String>,
     pub password_file: Option<String>,
     pub password_file_delete: bool,

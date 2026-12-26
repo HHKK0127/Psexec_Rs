@@ -135,7 +135,7 @@ fn test_parse_complex() {
     let cli = parse_command_line_args(&args).unwrap();
     assert_eq!(cli.computer_list, vec!["server1", "server2"]);
     assert_eq!(cli.user, Some("admin".to_string()));
-    assert_eq!(cli.password, Some("pass".to_string()));
+    assert_eq!(cli.password.as_ref().map(|p| p.as_str()), Some("pass"));
     assert!(cli.use_system_account);
     assert!(cli.interactive);
     assert_eq!(cli.session_id, Some(0));
@@ -455,7 +455,7 @@ fn test_parse_tail_host_after_options_and_command() {
     assert!(cli.interactive);
     assert_eq!(cli.session_id, None);
     assert_eq!(cli.user.as_deref(), Some("u"));
-    assert_eq!(cli.password.as_deref(), Some("p"));
+    assert_eq!(cli.password.as_ref().map(|p| p.as_str()), Some("p"));
 }
 
 #[test]
