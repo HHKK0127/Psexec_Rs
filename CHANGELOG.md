@@ -30,6 +30,7 @@
 - **`known.txt` のパスをシステムドライブ基準にする（#119 / #120）**: C$ 共有と C ドライブ固定をやめ、ADMIN$ の実パスからシステムドライブを判定して `\\host\<drive>$\ProgramData\psexec_rs\known.txt` を使うようにした（`ADMIN$\..` 方式は Windows で解決されなかったため修正）。既知リストの open/write 失敗はデバッグログに残す。
 - **`probe_smb` の名前解決をキャンセル可能にする（#121）**: DNS 解決を `GetAddrInfoExW` のオーバーラップ + イベント待ちに変更し、タイムアウト時は `GetAddrInfoExCancel` で中断するようにした。タイムアウト後に待ち続けるスレッドを残さない。
 - **MCP の stdin 1 行長を 4 MiB に制限する（#122）**: 上限を超えた行は改行まで読み捨てて JSON-RPC `-32600`（Request too large）を返すようにし、巨大な1行によるメモリ消費を防ぐ。
+- **AutoConsole の UTF-8 確定後に来る CP932 を壊さない（#123）**: UTF-8 判定後の `Decoder` と `from_utf8_lossy` をやめ、妥当な UTF-8 接頭辞だけを CP932 へ変換し、最初の不正バイト以降は生バイト素通しへ落とすようにした。CP932 固定の統合テスト `tests/encoding_cp932.rs` を追加。
 
 ## [1.1.5] - 2026-12-23
 

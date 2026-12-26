@@ -558,6 +558,18 @@ fn emit_utf8(utf8: &[u8], out_cp: u32, out: &mut Vec<u8>) {
     }
 }
 
+/// 復号済みの `&str` を出力 CP で書く（lossy を挟まない）。
+fn emit_str(s: &str, out_cp: u32, out: &mut Vec<u8>) {
+    if s.is_empty() {
+        return;
+    }
+    if out_cp == 65001 {
+        out.extend_from_slice(s.as_bytes());
+    } else {
+        out.extend_from_slice(&encode_to_cp(s, out_cp));
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AutoConsoleState {
     Undecided,
@@ -568,19 +580,18 @@ enum AutoConsoleState {
 /// コンソール CP が UTF-8 以外のときの `auto` 判定。
 ///
 /// ASCII は判定保留のまま素通しし、最初の非 ASCII で strict UTF-8 検証を始める。
-/// 最初のマルチバイトが妥当なら UTF-8 で確定し、以降は UTF-8 として復号して
-/// コンソール CP に再符号化する。不正ならコンソール CP で確定し、素通しする。
-/// 判定はストリームごとに固定で、途中で切り替えない。
+/// 最初のマルチバイトが妥当なら UTF-8 で確定し、以降は妥当な UTF-8 の間だけ
+/// コンソール CP に再符号化する。最初の不正バイト以降は生バイトの素通しへ落とす
+/// （CP932 コンソールならそのまま正しく表示できる）。判定はストリーム単位。
 struct AutoConsole {
     out_cp: u32,
     state: AutoConsoleState,
-    /// 先頭の非 ASCII から確定までの保留バイト（未完成の UTF-8 シーケンス）。
+    /// 未完成の UTF-8 尾部（次チャンクへ持ち越す）。
     pending: Vec<u8>,
     /// 未判定のまま見たバイト数（64KB で素通しに確定する）。
     seen: usize,
     at_start: bool,
     bom_buf: Vec<u8>,
-    decoder: Option<Decoder>,
 }
 
 impl AutoConsole {
@@ -592,24 +603,22 @@ impl AutoConsole {
             seen: 0,
             at_start: true,
             bom_buf: Vec::new(),
-            decoder: None,
         }
     }
 
     fn push(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
         let mut i = 0;
         while i < bytes.len() {
-            if self.state == AutoConsoleState::Utf8 {
-                let mut conv = Vec::new();
-                if let Some(dec) = self.decoder.as_mut() {
-                    dec.push(&bytes[i..], &mut conv);
+            match self.state {
+                AutoConsoleState::Utf8 => {
+                    self.feed_utf8(&bytes[i..], out);
+                    return;
                 }
-                emit_utf8(&conv, self.out_cp, out);
-                return;
-            }
-            if self.state == AutoConsoleState::Passthrough {
-                out.extend_from_slice(&bytes[i..]);
-                return;
+                AutoConsoleState::Passthrough => {
+                    out.extend_from_slice(&bytes[i..]);
+                    return;
+                }
+                AutoConsoleState::Undecided => {}
             }
             let b = bytes[i];
             i += 1;
@@ -645,11 +654,9 @@ impl AutoConsole {
         }
         match self.state {
             AutoConsoleState::Utf8 => {
-                if let Some(dec) = self.decoder.as_mut() {
-                    let mut conv = Vec::new();
-                    dec.finish(&mut conv);
-                    emit_utf8(&conv, self.out_cp, out);
-                }
+                // 未完の尾部だけはこれ以上待てないので lossy で吐く。
+                let tail = std::mem::take(&mut self.pending);
+                emit_utf8(&tail, self.out_cp, out);
             }
             AutoConsoleState::Undecided => {
                 if !self.pending.is_empty() {
@@ -673,14 +680,33 @@ impl AutoConsole {
     fn feed_byte(&mut self, b: u8, out: &mut Vec<u8>) {
         match self.state {
             AutoConsoleState::Passthrough => out.push(b),
-            AutoConsoleState::Utf8 => {
-                let mut conv = Vec::new();
-                if let Some(dec) = self.decoder.as_mut() {
-                    dec.push(&[b], &mut conv);
-                }
-                emit_utf8(&conv, self.out_cp, out);
-            }
+            AutoConsoleState::Utf8 => self.feed_utf8(&[b], out),
             AutoConsoleState::Undecided => self.feed_undecided(b, out),
+        }
+    }
+
+    /// Utf8 状態。妥当な接頭辞だけ変換し、最初の不正バイトで素通しへ落とす。
+    fn feed_utf8(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
+        let mut buf = std::mem::take(&mut self.pending);
+        buf.extend_from_slice(bytes);
+        match std::str::from_utf8(&buf) {
+            Ok(s) => emit_str(s, self.out_cp, out),
+            Err(e) => {
+                let good = e.valid_up_to();
+                if good > 0 {
+                    let s = std::str::from_utf8(&buf[..good]).expect("valid_up_to は妥当な接頭辞");
+                    emit_str(s, self.out_cp, out);
+                }
+                match e.error_len() {
+                    // 未完: 次チャンクへ持ち越す。
+                    None => self.pending.extend_from_slice(&buf[good..]),
+                    // 不正: 以降は生バイトを素通しする。
+                    Some(_) => {
+                        self.state = AutoConsoleState::Passthrough;
+                        out.extend_from_slice(&buf[good..]);
+                    }
+                }
+            }
         }
     }
 
@@ -704,7 +730,6 @@ impl AutoConsole {
             } else if self.pending.len() == utf8_expected_len(self.pending[0]) {
                 let complete = std::mem::take(&mut self.pending);
                 self.state = AutoConsoleState::Utf8;
-                self.decoder = Some(Decoder::new_fixed(EncMode::Utf8, 0));
                 emit_utf8(&complete, self.out_cp, out);
             }
         }
