@@ -1,25 +1,34 @@
 use std::ffi::c_void;
 use std::io::Read;
 use std::mem::size_of;
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, TcpStream};
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_BAD_NETPATH, ERROR_LOGON_FAILURE, ERROR_NETWORK_UNREACHABLE,
-    ERROR_SESSION_CREDENTIAL_CONFLICT,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_BAD_NETPATH, ERROR_LOGON_FAILURE,
+    ERROR_NETWORK_UNREACHABLE, ERROR_SESSION_CREDENTIAL_CONFLICT, HANDLE, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::NetworkManagement::NetManagement::NetApiBufferFree;
 use windows_sys::Win32::NetworkManagement::WNet::{
     WNetAddConnection2W, WNetCancelConnection2W, NETRESOURCEW, RESOURCETYPE_ANY, RESOURCETYPE_DISK,
+};
+use windows_sys::Win32::Networking::WinSock::{
+    FreeAddrInfoExW, GetAddrInfoExCancel, GetAddrInfoExOverlappedResult, GetAddrInfoExW,
+    WSAStartup, ADDRINFOEXW, AF_INET, AF_INET6, AF_UNSPEC, IPPROTO_TCP, NS_ALL, SOCKADDR_IN,
+    SOCKADDR_IN6, SOCK_STREAM, WSADATA, WSA_IO_PENDING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CopyFileW, DeleteFileW, GetFileAttributesExW, GetFileExInfoStandard, GetFileVersionInfoSizeW,
     GetFileVersionInfoW, NetShareGetInfo, VerQueryValueW, SHARE_INFO_2, VS_FIXEDFILEINFO,
     WIN32_FILE_ATTRIBUTE_DATA,
 };
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+use windows_sys::Win32::System::IO::OVERLAPPED;
 
 use crate::error::{PsexecRsError, Result};
 use crate::win::{from_wide_ptr, Wide};
@@ -216,22 +225,15 @@ fn connect_one(
 }
 
 /// 名前解決と TCP 接続で timeout の締切を共有する。
-/// 名前解決はキャンセルできないため別スレッドで行い、待ち時間は締切までの残りだけにする。
+/// 名前解決は同期関数で、呼び出し側が締切までの残り時間を渡す。
 fn probe_smb_with<F, G>(timeout: Duration, resolve: F, connect: G) -> bool
 where
-    F: FnOnce() -> std::io::Result<Vec<SocketAddr>> + Send + 'static,
+    F: FnOnce(Duration) -> Vec<SocketAddr>,
     G: Fn(&SocketAddr, Duration) -> bool,
 {
     let deadline = Instant::now() + timeout;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(resolve());
-    });
-    let wait = deadline.saturating_duration_since(Instant::now());
-    let addrs = match rx.recv_timeout(wait) {
-        Ok(Ok(a)) if !a.is_empty() => a,
-        _ => return false,
-    };
+    let rem = deadline.saturating_duration_since(Instant::now());
+    let addrs = resolve(rem);
     for addr in addrs {
         let rem = deadline.saturating_duration_since(Instant::now());
         if rem.is_zero() {
@@ -242,6 +244,105 @@ where
         }
     }
     false
+}
+
+/// `GetAddrInfoExW` をオーバーラップ + イベントで非同期実行し、タイムアウト時に
+/// `GetAddrInfoExCancel` で中断する。待ち続けるスレッドを残さない。
+/// 失敗・タイムアウト・0 件なら空を返す。
+fn resolve_host_with_timeout(host: &str, timeout: Duration) -> Vec<SocketAddr> {
+    static WSA_READY: OnceLock<bool> = OnceLock::new();
+    let ready = *WSA_READY.get_or_init(|| {
+        let mut data = WSADATA::default();
+        unsafe { WSAStartup(0x0202, &mut data) == 0 }
+    });
+    if !ready || timeout.is_zero() {
+        return Vec::new();
+    }
+    let host_w = Wide::new(host);
+    let port_w = Wide::new("445");
+    let hints = ADDRINFOEXW {
+        ai_family: AF_UNSPEC as i32,
+        ai_socktype: SOCK_STREAM,
+        ai_protocol: IPPROTO_TCP,
+        ..Default::default()
+    };
+    let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+    if event.is_null() {
+        return Vec::new();
+    }
+    let overlapped = OVERLAPPED {
+        hEvent: event,
+        ..Default::default()
+    };
+    let mut result: *mut ADDRINFOEXW = std::ptr::null_mut();
+    let mut handle: HANDLE = std::ptr::null_mut();
+    let rc = unsafe {
+        GetAddrInfoExW(
+            host_w.pcwstr(),
+            port_w.pcwstr(),
+            NS_ALL,
+            std::ptr::null(),
+            &hints,
+            &mut result,
+            std::ptr::null(),
+            &overlapped,
+            None,
+            &mut handle,
+        )
+    };
+    let ok = if rc == 0 {
+        true
+    } else if rc == WSA_IO_PENDING {
+        let wait_ms = timeout.as_millis().clamp(1, (u32::MAX - 1) as u128) as u32;
+        match unsafe { WaitForSingleObject(event, wait_ms) } {
+            WAIT_OBJECT_0 => unsafe { GetAddrInfoExOverlappedResult(&overlapped) == 0 },
+            WAIT_TIMEOUT => {
+                unsafe {
+                    GetAddrInfoExCancel(&handle);
+                    // キャンセル完了まで待ってからオーバーラップと結果を解放する。
+                    WaitForSingleObject(event, INFINITE);
+                }
+                false
+            }
+            _ => {
+                unsafe {
+                    GetAddrInfoExCancel(&handle);
+                    WaitForSingleObject(event, INFINITE);
+                }
+                false
+            }
+        }
+    } else {
+        false
+    };
+    let mut addrs = Vec::new();
+    if ok && !result.is_null() {
+        unsafe {
+            let mut p = result;
+            while !p.is_null() {
+                let ai = &*p;
+                if ai.ai_family == AF_INET as i32 && !ai.ai_addr.is_null() {
+                    let sa = &*(ai.ai_addr as *const SOCKADDR_IN);
+                    let ip = Ipv4Addr::from(sa.sin_addr.S_un.S_addr.to_ne_bytes());
+                    addrs.push(SocketAddr::V4(SocketAddrV4::new(ip, 445)));
+                } else if ai.ai_family == AF_INET6 as i32 && !ai.ai_addr.is_null() {
+                    let sa = &*(ai.ai_addr as *const SOCKADDR_IN6);
+                    let ip = Ipv6Addr::from(sa.sin6_addr.u.Byte);
+                    addrs.push(SocketAddr::V6(SocketAddrV6::new(ip, 445, 0, 0)));
+                }
+                p = ai.ai_next;
+            }
+            FreeAddrInfoExW(result);
+        }
+    } else if !result.is_null() {
+        unsafe {
+            FreeAddrInfoExW(result);
+        }
+    }
+    unsafe {
+        CloseHandle(event);
+    }
+    addrs
 }
 
 /// 対象の TCP 445 に接続できるか、timeout_secs 秒で判定する。
@@ -255,11 +356,7 @@ pub fn probe_smb(host: &str, timeout_secs: u32) -> Result<()> {
     let host_s = host.to_string();
     let ok = probe_smb_with(
         timeout,
-        move || {
-            (host_s.as_str(), 445u16)
-                .to_socket_addrs()
-                .map(|it| it.collect::<Vec<_>>())
-        },
+        |rem| resolve_host_with_timeout(&host_s, rem),
         |addr, rem| TcpStream::connect_timeout(addr, rem).is_ok(),
     );
     if ok {
@@ -515,9 +612,9 @@ mod tests {
         let start = Instant::now();
         let ok = probe_smb_with(
             timeout,
-            || {
+            |_rem| {
                 std::thread::sleep(Duration::from_millis(100));
-                Ok(vec![SocketAddr::from(([192, 0, 2, 1], 445))])
+                vec![SocketAddr::from(([192, 0, 2, 1], 445))]
             },
             |_addr, rem| {
                 assert!(
@@ -531,6 +628,25 @@ mod tests {
         assert!(
             start.elapsed() < Duration::from_millis(500),
             "probe_smb_with took {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn resolve_host_with_timeout_resolves_localhost() {
+        let addrs = resolve_host_with_timeout("localhost", Duration::from_secs(2));
+        assert!(!addrs.is_empty(), "localhost must resolve");
+        assert!(addrs.iter().all(|a| a.port() == 445));
+        assert!(addrs.iter().any(|a| a.ip().is_loopback()));
+    }
+
+    #[test]
+    fn resolve_host_with_timeout_cancels_within_bound() {
+        let start = Instant::now();
+        let _ = resolve_host_with_timeout("localhost", Duration::from_millis(1));
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "timeout cancellation hung: {:?}",
             start.elapsed()
         );
     }
