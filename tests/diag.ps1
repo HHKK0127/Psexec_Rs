@@ -292,8 +292,8 @@ $encFile = Join-Path $encDir 'cp932.txt'
 $cp932Bytes = $cp932.GetBytes($jpText + "`r`n")
 [IO.File]::WriteAllBytes($encFile, $cp932Bytes)
 $hdr = [System.Text.Encoding]::ASCII.GetBytes("=== 127.0.0.1 ===`n")
-# auto: CP932 file passes through on non-UTF-8 consoles; CP 65001 sniffs CP932 and emits UTF-8.
-$expChild = if ($consoleCp -eq 65001) { $script:Utf8NoBom.GetBytes($jpText + "`r`n") } else { $cp932Bytes }
+# auto: Run-CliRaw redirects stdout, so non-TTY output is UTF-8; CP932 input is sniffed and converted.
+$expChild = $script:Utf8NoBom.GetBytes($jpText + "`r`n")
 $expAll = New-Object byte[] ($hdr.Length + $expChild.Length)
 [Array]::Copy($hdr, 0, $expAll, 0, $hdr.Length)
 [Array]::Copy($expChild, 0, $expAll, $hdr.Length, $expChild.Length)
@@ -302,13 +302,13 @@ $okA = ($rA.rc -eq 0 -and $rA.out.Length -eq $expAll.Length)
 if ($okA) {
     for ($i = 0; $i -lt $expAll.Length; $i++) { if ($rA.out[$i] -ne $expAll[$i]) { $okA = $false; break } }
 }
-if ($okA) { Ok "auto child output matches console CP plan (cp=$consoleCp)" }
+if ($okA) { Ok 'non-TTY auto child output is UTF-8 (CP932 input sniffed)' }
 else { Bad "auto child output cp=$consoleCp rc=$($rA.rc) got=[$([BitConverter]::ToString($rA.out))] exp=[$([BitConverter]::ToString($expAll))] err=[$($rA.err)]" }
-# UTF-8 file: auto validates UTF-8 and re-encodes to the console CP (CP65001 stays UTF-8).
+# UTF-8 file: redirected (non-TTY) auto output is UTF-8.
 $encUtf8File = Join-Path $encDir 'utf8.txt'
 $utf8Bytes = $script:Utf8NoBom.GetBytes($jpText + "`r`n")
 [IO.File]::WriteAllBytes($encUtf8File, $utf8Bytes)
-$utf8Child = if ($consoleCp -eq 0 -or $consoleCp -eq 65001) { $utf8Bytes } else { [System.Text.Encoding]::GetEncoding([int]$consoleCp).GetBytes($jpText + "`r`n") }
+$utf8Child = $utf8Bytes
 $expUtf8All = New-Object byte[] ($hdr.Length + $utf8Child.Length)
 [Array]::Copy($hdr, 0, $expUtf8All, 0, $hdr.Length)
 [Array]::Copy($utf8Child, 0, $expUtf8All, $hdr.Length, $utf8Child.Length)
@@ -317,7 +317,7 @@ $okAU = ($rAU.rc -eq 0 -and $rAU.out.Length -eq $expUtf8All.Length)
 if ($okAU) {
     for ($i = 0; $i -lt $expUtf8All.Length; $i++) { if ($rAU.out[$i] -ne $expUtf8All[$i]) { $okAU = $false; break } }
 }
-if ($okAU) { Ok "auto child UTF-8 output converts to console CP (cp=$consoleCp)" }
+if ($okAU) { Ok 'non-TTY auto child UTF-8 output stays UTF-8' }
 else { Bad "auto child UTF-8 cp=$consoleCp rc=$($rAU.rc) got=[$([BitConverter]::ToString($rAU.out))] exp=[$([BitConverter]::ToString($expUtf8All))] err=[$($rAU.err)]" }
 # raw: always child raw bytes (CP932 file) regardless of console CP.
 $expRaw = New-Object byte[] ($hdr.Length + $cp932Bytes.Length)

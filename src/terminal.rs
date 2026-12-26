@@ -753,8 +753,17 @@ pub struct ChildEncoder {
 impl ChildEncoder {
     /// ストリーム開始時に一度だけ解決する（途中で切り替えない）。
     /// `mode` は `--encoding`、`oem_cp` はサービスの OEM CP（復号の補助）。
-    pub fn new(mode: EncMode, oem_cp: u32) -> Self {
-        Self::with_console_cp(mode, console_output_cp(), oem_cp)
+    /// 非 TTY（リダイレクト）では出力 CP を UTF-8 に固定し、自分自身の
+    /// メッセージ側（非 TTY は UTF-8）と混在しないようにする。
+    pub fn new(mode: EncMode, oem_cp: u32, is_tty: bool) -> Self {
+        // 非 TTY の自動判定だけ UTF-8 に固定し、明示モード（--encoding cp932 等）は
+        // 従来どおりコンソール CP を使う。
+        let cp = if !is_tty && mode == EncMode::Auto {
+            65001
+        } else {
+            console_output_cp()
+        };
+        Self::with_console_cp(mode, cp, oem_cp)
     }
 
     /// コンソール CP を明示して解決する（テスト用）。
@@ -830,10 +839,10 @@ pub struct ChildWriter {
 }
 
 impl ChildWriter {
-    pub fn new(handle: isize, mode: EncMode, oem_cp: u32) -> Self {
+    pub fn new(handle: isize, mode: EncMode, oem_cp: u32, is_tty: bool) -> Self {
         Self {
             handle,
-            enc: ChildEncoder::new(mode, oem_cp),
+            enc: ChildEncoder::new(mode, oem_cp, is_tty),
         }
     }
 

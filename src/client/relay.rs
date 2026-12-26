@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+use std::io::IsTerminal;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -304,6 +305,9 @@ pub(super) fn relay(
     let stdin_v = stdin as isize;
     let stdout_v = stdout as isize;
     let stderr_v = stderr as isize;
+    // 子出力の出力先がコンソールかどうか。非 TTY（リダイレクト）では UTF-8 に揃える。
+    let out_tty = std::io::stdout().is_terminal();
+    let err_tty = std::io::stderr().is_terminal();
 
     // MCP の in-process 実行では STDIN が JSON-RPC チャネルなので中継しない
     // （読むとプロトコルを奪う）。CLI 実行のときだけ中継する。
@@ -375,7 +379,8 @@ pub(super) fn relay(
                 let _ = file.flush();
                 return (Vec::new(), false);
             }
-            let mut writer = crate::terminal::ChildWriter::new(out_h as isize, mode, oem_cp);
+            let mut writer =
+                crate::terminal::ChildWriter::new(out_h as isize, mode, oem_cp, out_tty);
             loop {
                 match pipes::read_raw(stdout, &mut buf) {
                     Ok(0) | Err(_) => break,
@@ -391,7 +396,7 @@ pub(super) fn relay(
             return (Vec::new(), false);
         }
         if capture_console {
-            let mut enc = crate::terminal::ChildEncoder::new(mode, oem_cp);
+            let mut enc = crate::terminal::ChildEncoder::new(mode, oem_cp, out_tty);
             let mut captured = Vec::new();
             let mut dropped = 0usize;
             let mut full = false;
@@ -485,7 +490,8 @@ pub(super) fn relay(
                 let _ = file.flush();
                 return (Vec::new(), false);
             }
-            let mut writer = crate::terminal::ChildWriter::new(err_h as isize, mode, oem_cp);
+            let mut writer =
+                crate::terminal::ChildWriter::new(err_h as isize, mode, oem_cp, err_tty);
             loop {
                 match pipes::read_raw(stderr, &mut buf) {
                     Ok(0) | Err(_) => break,
@@ -501,7 +507,7 @@ pub(super) fn relay(
             return (Vec::new(), false);
         }
         if capture_console {
-            let mut enc = crate::terminal::ChildEncoder::new(mode, oem_cp);
+            let mut enc = crate::terminal::ChildEncoder::new(mode, oem_cp, err_tty);
             let mut captured = Vec::new();
             let mut dropped = 0usize;
             let mut full = false;
