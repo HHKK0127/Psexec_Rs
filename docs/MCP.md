@@ -62,7 +62,7 @@ Claude Desktop の `claude_desktop_config.json` の例:
 
 ## トランスポート
 
-- JSON-RPC 2.0 を stdio 上で話す。**1 行 = 1 メッセージ**（改行区切り）。
+- JSON-RPC 2.0 を stdio 上で話す。**1 行 = 1 メッセージ**（改行区切り）。1 行の上限は 4 MiB で、超えた行は改行まで読み捨てて `-32600`（`id: null`）を返します。
 - メソッドは `initialize` / `notifications/initialized` / `ping` / `tools/list` / `tools/call`。
   - `initialize` は `params.protocolVersion` をそのまま返す（省略時は `2024-11-05`）。`capabilities.tools` と `serverInfo`、`instructions` を返す
   - 通知（`id` 無し、例: `notifications/initialized`）には応答しない

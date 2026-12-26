@@ -29,6 +29,7 @@
 - **MCP 無効ビルドのヘルプから MCP 項目を隠す（#118）**: `--no-default-features` では MCP のオプションとセクション見出しを `--help` に表示しないようにした。
 - **`known.txt` のパスをシステムドライブ基準にする（#119 / #120）**: C$ 共有と C ドライブ固定をやめ、ADMIN$ の実パスからシステムドライブを判定して `\\host\<drive>$\ProgramData\psexec_rs\known.txt` を使うようにした（`ADMIN$\..` 方式は Windows で解決されなかったため修正）。既知リストの open/write 失敗はデバッグログに残す。
 - **`probe_smb` の名前解決をキャンセル可能にする（#121）**: DNS 解決を `GetAddrInfoExW` のオーバーラップ + イベント待ちに変更し、タイムアウト時は `GetAddrInfoExCancel` で中断するようにした。タイムアウト後に待ち続けるスレッドを残さない。
+- **MCP の stdin 1 行長を 4 MiB に制限する（#122）**: 上限を超えた行は改行まで読み捨てて JSON-RPC `-32600`（Request too large）を返すようにし、巨大な1行によるメモリ消費を防ぐ。
 
 ## [1.1.5] - 2026-12-23
 

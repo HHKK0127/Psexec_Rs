@@ -12,6 +12,9 @@ use serde_json::{json, Value};
 
 use crate::error::ELEVATION_MSG;
 
+/// 1 リクエスト行（JSON-RPC メッセージ）の最大バイト数。
+const MAX_REQUEST_LINE: usize = 4 * 1024 * 1024;
+
 /// 非昇格時のメッセージ（stderr と tools/call の両方で使う）は `error::ELEVATION_MSG` と共通。
 const BASE_INSTRUCTIONS: &str = "資格情報は `cred set <name>` で登録し、ツール引数の `profile` で参照します（`user` も指定）。パスワードを引数に直接書かないでください。";
 
@@ -30,6 +33,57 @@ struct Ctx {
     no_progress: bool,
     /// `--encoding`（MCP の子出力復号の既定）。JS の `opts.encoding` が優先。
     default_encoding: crate::encoding::EncMode,
+}
+
+/// stdin リーダーからメインループへ渡すイベント。
+enum StdinEvent {
+    Line(String),
+    TooLarge,
+}
+
+/// 上限付きで 1 行読む。上限を超えた行は改行まで読み捨てて `TooLarge` を返す。
+fn next_stdin_event<R: BufRead>(
+    reader: &mut R,
+    limit: usize,
+) -> std::io::Result<Option<StdinEvent>> {
+    let mut buf = Vec::new();
+    let mut too_large = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if buf.is_empty() && !too_large {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if too_large || buf.len().saturating_add(take) > limit {
+                reader.consume(take);
+                return Ok(Some(StdinEvent::TooLarge));
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            break;
+        }
+        let take = available.len();
+        if too_large || buf.len().saturating_add(take) > limit {
+            too_large = true;
+            buf.clear();
+        } else {
+            buf.extend_from_slice(available);
+        }
+        reader.consume(take);
+    }
+    if too_large {
+        return Ok(Some(StdinEvent::TooLarge));
+    }
+    while matches!(buf.last(), Some(b'\n' | b'\r')) {
+        buf.pop();
+    }
+    Ok(Some(StdinEvent::Line(
+        String::from_utf8_lossy(&buf).into_owned(),
+    )))
 }
 
 /// `psexec_rs mcp [--allow-host <glob>...]`。
@@ -112,20 +166,16 @@ pub fn main(args: &[String]) -> i32 {
 
     // stdin は読み取りスレッドだけが触る。行はキューへ、EOF はフラグへ。
     // メインループが実行中でも切断を検出できるようにするため。
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::channel::<StdinEvent>();
     let eof = Arc::new(AtomicBool::new(false));
     {
         let eof = Arc::clone(&eof);
         std::thread::spawn(move || {
             let stdin = std::io::stdin();
-            for line in stdin.lock().lines() {
-                match line {
-                    Ok(l) => {
-                        if tx.send(l).is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
+            let mut reader = stdin.lock();
+            while let Ok(Some(event)) = next_stdin_event(&mut reader, MAX_REQUEST_LINE) {
+                if tx.send(event).is_err() {
+                    break;
                 }
             }
             eof.store(true, Ordering::SeqCst);
@@ -146,7 +196,20 @@ pub fn main(args: &[String]) -> i32 {
     teprintln!("[mcp] ready");
 
     let mut out = std::io::stdout();
-    while let Ok(line) = rx.recv() {
+    while let Ok(event) = rx.recv() {
+        let line = match event {
+            StdinEvent::Line(line) => line,
+            StdinEvent::TooLarge => {
+                let resp = json!({
+                    "jsonrpc": "2.0", "id": null,
+                    "error": {"code": -32600, "message": "Request too large"}
+                });
+                let _ = writeln!(out, "{}", resp);
+                let _ = out.flush();
+                teprintln!("[mcp] request line exceeds {} bytes", MAX_REQUEST_LINE);
+                continue;
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -2246,6 +2309,35 @@ mod tests {
         assert_eq!(ok, b"abc");
         let err = read_all_limited(std::io::Cursor::new(b"abcd".to_vec()), 3).unwrap_err();
         assert_eq!(err.0, "too_large");
+    }
+
+    #[test]
+    fn stdin_line_limit_accepts_limit_and_recovers_after_oversize() {
+        let data = b"abc\r\n0123456789\nnext\n";
+        let mut r = std::io::Cursor::new(&data[..]);
+        match next_stdin_event(&mut r, 5).unwrap() {
+            Some(StdinEvent::Line(s)) => assert_eq!(s, "abc"),
+            _ => panic!("expected first line"),
+        }
+        assert!(matches!(
+            next_stdin_event(&mut r, 5).unwrap(),
+            Some(StdinEvent::TooLarge)
+        ));
+        match next_stdin_event(&mut r, 5).unwrap() {
+            Some(StdinEvent::Line(s)) => assert_eq!(s, "next"),
+            _ => panic!("expected line after oversized line"),
+        }
+        assert!(next_stdin_event(&mut r, 5).unwrap().is_none());
+    }
+
+    #[test]
+    fn stdin_line_limit_rejects_unterminated_oversized_line() {
+        let mut r = std::io::Cursor::new(&b"abcdef"[..]);
+        assert!(matches!(
+            next_stdin_event(&mut r, 4).unwrap(),
+            Some(StdinEvent::TooLarge)
+        ));
+        assert!(next_stdin_event(&mut r, 4).unwrap().is_none());
     }
 
     #[test]
