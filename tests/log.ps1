@@ -23,8 +23,7 @@ function Ok($m)  { Write-Host "ok   - $m" -ForegroundColor Green;  $script:pass+
 function Bad($m) { Write-Host "FAIL - $m" -ForegroundColor Red;    $script:fail++ }
 if (-not (Test-Path $Exe)) { Write-Host "psexec_rs not found: $Exe" -ForegroundColor Red; exit 2 }
 $Exe = (Resolve-Path $Exe).Path
-$dir = Join-Path $env:TEMP 'psexec_rs_log_test'
-Remove-Item $dir -Recurse -Force -ea 0
+$dir = Join-Path $env:TEMP ("psexec_rs_log_" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force $dir | Out-Null
 
 function Run-Cli {
@@ -42,7 +41,7 @@ function Run-Cli {
     $p = [System.Diagnostics.Process]::Start($psi)
     $ot = $p.StandardOutput.ReadToEndAsync()
     $et = $p.StandardError.ReadToEndAsync()
-    $p.WaitForExit()
+    if (-not $p.WaitForExit(120000)) { try { $p.Kill() } catch {}; throw "Run-Cli timeout in log.ps1" }
     return @{ out = $ot.Result; err = $et.Result; rc = $p.ExitCode }
 }
 $base = @('\\127.0.0.1', '-t', '30', 'cmd', '/c', 'echo logtest')
@@ -102,6 +101,25 @@ $secText = if (Test-Path $lf3) { Get-Content $lf3 -Encoding UTF8 -Raw } else { '
 if ($secText -notmatch 'SECRET_PW_9481' -and $r.err -notmatch 'SECRET_PW_9481' -and $r.out -notmatch 'SECRET_PW_9481') { Ok 'secret: -p value absent from log/stderr/stdout' }
 else { Bad 'secret: -p value leaked' }
 
+# 3b. -c hash mismatch after copy removes the remote file and fails with -8.
+$copyTool = Join-Path $dir 'copy_tool.exe'
+Copy-Item -LiteralPath 'C:\Windows\System32\hostname.exe' -Destination $copyTool -Force
+$r = Run-Cli 'copy-hash-mismatch' @('-c', $copyTool, '\\127.0.0.1', '-t', '30', 'cmd', '/c', 'echo x') @{ 'PSEXEC_RS_TEST_COPY_BAD_HASH' = '1' }
+if ($r.rc -eq -8 -and $r.err -match 'hash mismatch after copy') { Ok '-c hash mismatch after copy -> -8' }
+else { Bad "copy hash mismatch: rc=$($r.rc) err=[$($r.err)]" }
+
+# 3c. sc qc must not expose the -p value in the service configuration.
+$qcSvc = 'psexec_rs_qc_' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
+$qcSecret = 'SCQC_SECRET_7f3a'
+$r = Run-Cli 'scqc' @('--log-level', 'error', '-d', '-r', $qcSvc, '-p', $qcSecret, '\\127.0.0.1', '-t', '30', 'cmd', '/c', 'ping -n 5 127.0.0.1')
+$qcText = ''
+if ($r.rc -eq 0) { $qcText = (& sc.exe qc $qcSvc 2>&1 | Out-String); & sc.exe delete $qcSvc *> $null }
+if ($r.rc -eq 0 -and $qcText -match [regex]::Escape($qcSvc) -and $qcText -notmatch [regex]::Escape($qcSecret)) {
+    Ok 'sc qc: service config does not contain -p value'
+} else { Bad "sc qc: rc=$($r.rc) qc=[$qcText] err=[$($r.err)]" }
+$deadline = (Get-Date).AddSeconds(20)
+while ((Get-Date) -lt $deadline -and (Get-Service -Name $qcSvc -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 300 }
+
 # 4. -d info line
 $r = Run-Cli 'detach' (@('--log-level', 'info', '-d') + $base)
 if ($r.rc -eq 0 -and $r.err -match '\[i\] -d: submitted host=127\.0\.0\.1 service=\S+') { Ok '-d: info line' }
@@ -120,7 +138,7 @@ $errT = $p.StandardError.ReadToEndAsync()
 function Mcp-Send([string]$req, [int]$id) {
     $b = (New-Object System.Text.UTF8Encoding($false)).GetBytes($req + "`n")
     $p.StandardInput.BaseStream.Write($b, 0, $b.Length); $p.StandardInput.BaseStream.Flush()
-    $t = $p.StandardOutput.ReadLineAsync(); if ($t.Wait(10000)) { return $t.Result } else { return $null }
+    $t = $p.StandardOutput.ReadLineAsync(); if ($t.Wait(30000)) { return $t.Result } else { return $null }
 }
 $null = Mcp-Send ('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute","arguments":{"script":"1+1"}}}') 1
 $errReq = '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute","arguments":{"script":"let b = ;"}}}'
@@ -154,7 +172,7 @@ function Send-McpProc($Proc, [string]$Req) {
     $b = (New-Object System.Text.UTF8Encoding($false)).GetBytes($Req + "`n")
     $Proc.StandardInput.BaseStream.Write($b, 0, $b.Length); $Proc.StandardInput.BaseStream.Flush()
     $t = $Proc.StandardOutput.ReadLineAsync()
-    if ($t.Wait(15000)) { return $t.Result } else { return $null }
+    if ($t.Wait(30000)) { return $t.Result } else { return $null }
 }
 function Close-McpProc($Proc) {
     try { $Proc.StandardInput.Close() } catch {}
@@ -284,6 +302,8 @@ $r = Run-Cli 'console-chcp' @('--log-level', 'error', '\\127.0.0.1', '-t', '30',
 if ($r.rc -eq 0 -and $r.out -match '\d{3,}') {
     Ok 'hidden console: chcp returns a code page'
 } else { Bad "console chcp: rc=$($r.rc) out=[$($r.out)]" }
+
+Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host '----'
 if ($fail -gt 0) { Write-Host "FAILURES: $fail (pass $pass)" -ForegroundColor Red; exit 1 }

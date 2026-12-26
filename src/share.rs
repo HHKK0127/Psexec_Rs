@@ -517,13 +517,18 @@ impl Session {
         }
 
         // SHA-256 照合（内容の完全性）。不一致・読み取り失敗ならリモートを消して -8/-4。
-        let got_hash = match sha256_file(Path::new(&unc)) {
+        let mut got_hash = match sha256_file(Path::new(&unc)) {
             Ok(h) => h,
             Err(e) => {
                 delete_remote_path(&unc);
                 return Err(mk(e.to_string()));
             }
         };
+        // Test hook: force a post-copy hash mismatch so the cleanup/error path is
+        // exercised without racing a real file change.
+        if std::env::var_os("PSEXEC_RS_TEST_COPY_BAD_HASH").is_some() {
+            got_hash[0] ^= 0xff;
+        }
         if got_hash != expect_hash {
             delete_remote_path(&unc);
             return Err(mk(format!(

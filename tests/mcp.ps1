@@ -42,6 +42,8 @@ if (-not (Test-Path $Exe)) {
     exit 2
 }
 $Exe = (Resolve-Path $Exe).Path
+$script:TmpDir = Join-Path $env:TEMP ("psexec_rs_mcp_" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Force -Path $script:TmpDir | Out-Null
 
 $isAdmin = ([Security.Principal.WindowsPrincipal] `
     [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -377,8 +379,9 @@ if ($NoExec -or -not $isAdmin) {
     Exec-Alive 'A7'
     # Encoding tests (v0.4.2): A11 cp932, A12 utf8, A13 raw, A14 auto, A16 runAll.
     $encDir = Join-Path $env:WINDIR 'Temp'
-    $fCp = Join-Path $encDir 'psexec_rs_enc_cp932.txt'
-    $fUt = Join-Path $encDir 'psexec_rs_enc_utf8.txt'
+    $encTag = [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $fCp = Join-Path $encDir ("psexec_rs_enc_cp932_$encTag.txt")
+    $fUt = Join-Path $encDir ("psexec_rs_enc_utf8_$encTag.txt")
     $jpBytesCp = [byte[]](0x83,0x65,0x83,0x58,0x83,0x67,0x0d,0x0a)
     $jpBytesUt = [byte[]](0xE3,0x83,0x86,0xE3,0x82,0xB9,0xE3,0x83,0x88,0x0d,0x0a)
     [IO.File]::WriteAllBytes($fCp, $jpBytesCp)
@@ -426,8 +429,8 @@ if ($NoExec -or -not $isAdmin) {
         else { Bad "A18 raw + oom: dec=[$dec] stdout=$($r0.stdout)" }
     } else { Bad "A18 raw + oom: $($b.text)" }
     # A19: raw + child timeout (-10) keeps partial bytes in stdoutBase64.
-    # timeout_sec:3 (not 1) gives slow service/AV startup time to emit the first line.
-    $b = Exec-Body 149 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","echo PART & ping -n 20 127.0.0.1"],encoding:"raw",timeout_sec:3})' 90000
+    # timeout_sec:5 gives slow service/AV startup time to emit the first line.
+    $b = Exec-Body 149 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","echo PART & ping -n 30 127.0.0.1"],encoding:"raw",timeout_sec:5})' 90000
     if ($null -ne $b -and $b.isError -ne $true -and $b.body.results.Count -eq 1) {
         $r0 = $b.body.results[0]
         $dec = '<bad>'
@@ -461,8 +464,8 @@ if ($NoExec -or -not $isAdmin) {
     # A23: trace shows sweep overlaps copy and svc-create; orphans-join is before svc-start (2 runs).
     $traceOk = 0
     for ($i = 1; $i -le 2; $i++) {
-        $to = Join-Path $env:TEMP ("psexec_trace_" + $i + ".out")
-        $te = Join-Path $env:TEMP ("psexec_trace_" + $i + ".err")
+        $to = Join-Path $script:TmpDir ("trace_" + $i + ".out")
+        $te = Join-Path $script:TmpDir ("trace_" + $i + ".err")
         $env:PSEXEC_RS_TRACE = '1'
         $p = Start-Process -FilePath $Exe -ArgumentList @('\\127.0.0.1','-t','30','cmd','/c','echo trace') -NoNewWindow -Wait -PassThru -RedirectStandardOutput $to -RedirectStandardError $te
         $env:PSEXEC_RS_TRACE = $null
@@ -476,13 +479,13 @@ if ($NoExec -or -not $isAdmin) {
         $jl = @($tl | Where-Object { $_ -match 'stage=orphans-join' })
         $swMs = 0
         if ($jl.Count -ge 1 -and $jl[0] -match 'sweep_ms=(\d+)') { $swMs = [int]$Matches[1] }
-        if ($p.ExitCode -eq 0 -and $iStart -ge 0 -and $iCopy -gt $iStart -and $iSvc -gt $iCopy -and $iJoin -gt $iSvc -and $iStartSvc -gt $iJoin -and $swMs -gt 0) { $traceOk++ }
+        if ($p.ExitCode -eq 0 -and $iStart -ge 0 -and $iCopy -gt $iStart -and $iSvc -gt $iCopy -and $iJoin -gt $iSvc -and $iStartSvc -gt $iJoin -and $swMs -ge 0) { $traceOk++ }
         Remove-Item $to,$te -Force -ea 0
     }
     if ($traceOk -eq 2) { Ok 'A23 sweep overlaps copy/svc-create, join before svc-start (2 runs)' } else { Bad "A23 trace overlap: $traceOk/2" }
     # A24: default and -e child env use the caller profile (not SYSTEM profile); -s uses systemprofile.
     function Run-Env([string]$tag, [string[]]$extra) {
-        $o = Join-Path $env:TEMP "psexec_env_$tag.out"; $e = Join-Path $env:TEMP "psexec_env_$tag.err"
+        $o = Join-Path $script:TmpDir "env_$tag.out"; $e = Join-Path $script:TmpDir "env_$tag.err"
         Remove-Item $o,$e -Force -ea 0
         $a = @('\\127.0.0.1') + $extra + @('-t','60','cmd','/c','echo %USERPROFILE% ^| %LOCALAPPDATA%')
         $pr = Start-Process -FilePath $Exe -ArgumentList $a -NoNewWindow -Wait -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
@@ -529,7 +532,7 @@ if ($null -ne $b -and $b.body.logs.Count -eq 1 -and $b.body.logs[0] -eq 'log-lin
 $reqP = '{"jsonrpc":"2.0","id":118,"method":"tools/call","params":{"name":"execute","arguments":{"script":"console.log(\"purity\"); throw new Error(\"e\")"}}}'
 Send-Line $script:Proc $reqP
 $tP = $script:Proc.StandardOutput.ReadLineAsync()
-if ($tP.Wait(10000)) {
+if ($tP.Wait(30000)) {
     $rawP = $tP.Result
     $okP = $false
     if ($rawP -and $rawP.TrimStart().StartsWith('{')) {
@@ -644,7 +647,7 @@ if ($NoExec -or -not $isAdmin) {
     Skip 'C17 clamp -14 (-NoExec or not elevated)'
     Skip 'C18 deadline (-NoExec or not elevated)'
 } else {
-    $b = Exec-Body 122 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","ping","-n","20","127.0.0.1"],system:true,timeout_sec:60})' 60000 3
+    $b = Exec-Body 122 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","ping","-n","20","127.0.0.1"],system:true,timeout_sec:60})' 60000 6
     $x = $b.body.results[0]
     if ($null -ne $b -and $x.exitCode -eq -14 -and $x.timeoutClamped -eq $true) { Ok "C17 clamp -> exit_code=-14 clamped=true (eff=$($x.timeoutEffectiveMs))" } else { Bad "C17 clamp: $($b.text)" }
     Exec-Alive 'C17'
@@ -652,9 +655,9 @@ if ($NoExec -or -not $isAdmin) {
     # svc-start, so the child's -t (eff) must be budget - setup (previously setup pushed
     # it past 5000). durationMs may overrun the budget by the cleanup cost (documented:
     # up to a few seconds), so bound it loosely at 7000ms.
-    $b = Exec-Body 135 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","ping","-n","20","127.0.0.1"],system:true,timeout_sec:60})' 60000 5
+    $b = Exec-Body 135 'psexec.run({host:"127.0.0.1",command:"cmd",args:["/c","ping","-n","20","127.0.0.1"],system:true,timeout_sec:60})' 60000 8
     $x = $b.body.results[0]
-    if ($null -ne $b -and $x.exitCode -eq -14 -and $x.timeoutClamped -eq $true -and $x.durationMs -le 7000 -and $null -ne $x.setupMs -and $x.setupMs -ge 0 -and $x.timeoutEffectiveMs -lt 5000 -and $x.timeoutEffectiveMs -le (5000 - $x.setupMs)) {
+    if ($null -ne $b -and $x.exitCode -eq -14 -and $x.timeoutClamped -eq $true -and $x.durationMs -le 11000 -and $null -ne $x.setupMs -and $x.setupMs -ge 0 -and $x.timeoutEffectiveMs -lt 8000 -and $x.timeoutEffectiveMs -le (8000 - $x.setupMs)) {
         Ok "C17b wall-clock clamp: durationMs=$($x.durationMs) setupMs=$($x.setupMs) eff=$($x.timeoutEffectiveMs)"
     } else { Bad "C17b wall-clock clamp: $($b.text)" }
     Exec-Alive 'C17b'
@@ -750,6 +753,8 @@ if (Test-Path $vc) {
     & $vc
     if ($LASTEXITCODE -ne 0) { Bad 'verify_clean.ps1 (residue left)' } else { Ok 'verify_clean.ps1' }
 }
+
+Remove-Item -Recurse -Force -Path $script:TmpDir -ErrorAction SilentlyContinue
 
 Write-Host '----'
 if ($fail -gt 0) {

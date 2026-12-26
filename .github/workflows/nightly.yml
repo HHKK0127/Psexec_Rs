@@ -1,0 +1,33 @@
+name: nightly
+
+on:
+  schedule:
+    # 03:00 JST (18:00 UTC). Full integration suite against localhost needs an
+    # elevated Windows runner; keep it out of the per-push workflow.
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+jobs:
+  full-e2e:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@1.93.1
+        with:
+          components: rustfmt, clippy
+      - name: Build
+        run: cargo build --release
+      - name: Full E2E (scripts/test_e2e.ps1)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test_e2e.ps1
+      - name: Sweep tests (tests/sweep.ps1)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\sweep.ps1
+      - name: Full MCP protocol / execution tests (tests/mcp.ps1)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\mcp.ps1
+      - name: Diagnostic render tests (tests/diag.ps1)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\diag.ps1
+      - name: Log level / file tests (tests/log.ps1)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\log.ps1
+      - name: Residue check
+        if: always()
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_clean.ps1 -HostName localhost

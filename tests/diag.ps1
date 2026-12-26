@@ -28,6 +28,8 @@ function Ok($m)   { Write-Host "ok   - $m" -ForegroundColor Green;  $script:pass
 function Bad($m)  { Write-Host "FAIL - $m" -ForegroundColor Red;    $script:fail++ }
 if (-not (Test-Path $Exe)) { Write-Host "psexec_rs not found: $Exe" -ForegroundColor Red; exit 2 }
 $Exe = (Resolve-Path $Exe).Path
+$script:TestRoot = Join-Path $env:TEMP ("psexec_rs_diag_" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Force -Path $script:TestRoot | Out-Null
 
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
@@ -60,7 +62,7 @@ function Run-Diag {
     $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
     $p.StandardInput.BaseStream.Flush()
     $t = $p.StandardOutput.ReadLineAsync()
-    $okRead = $t.Wait(15000)
+    $okRead = $t.Wait(30000)
     $raw = if ($okRead) { $t.Result } else { $null }
     $jsonOk = $false
     if ($null -ne $raw) {
@@ -162,7 +164,7 @@ if ($rUtf.jsonOk -and $rUtf.stderr -match ([regex]::Escape($jp))) { Ok 'console-
 else { Bad "utf8 output: [$($rUtf.stderr)]" }
 
 # 9. --eval (#060): JSON on stdout (UTF-8), frame + file:// link on stderr, stdin script
-$evalDir = Join-Path $env:TEMP 'psexec_rs_eval'
+$evalDir = Join-Path $script:TestRoot 'eval'
 New-Item -ItemType Directory -Force -Path $evalDir | Out-Null
 $okFile = Join-Path $evalDir 'ok.js'
 $badFile = Join-Path $evalDir 'bad.js'
@@ -192,7 +194,7 @@ function Run-Eval {
     $p.StandardInput.Close()
     $o = $p.StandardOutput.ReadToEnd()
     $e = $p.StandardError.ReadToEnd()
-    $p.WaitForExit()
+    if (-not $p.WaitForExit(60000)) { try { $p.Kill() } catch {}; throw "Run-Eval timeout: $($ArgList -join ' ')" }
     return @{ out = $o; err = $e; rc = $p.ExitCode }
 }
 function Get-Field($obj, $name) { return $obj.PSObject.Properties[$name].Value }
@@ -244,7 +246,7 @@ function Run-Cli {
     $p = [System.Diagnostics.Process]::Start($psi)
     $ot = $p.StandardOutput.ReadToEndAsync()
     $et = $p.StandardError.ReadToEndAsync()
-    $p.WaitForExit()
+    if (-not $p.WaitForExit(120000)) { try { $p.Kill() } catch {}; throw "Run-Cli timeout: $($ArgList -join ' ')" }
     return @{ out = $ot.Result; err = $et.Result; rc = $p.ExitCode }
 }
 $rT1 = Run-Cli @('-t', '30', '-h', 'cmd', '/c', 'hostname', '\\127.0.0.1')
@@ -271,7 +273,7 @@ function Run-CliRaw {
     $ms = New-Object System.IO.MemoryStream
     $ot = $p.StandardOutput.BaseStream.CopyToAsync($ms)
     $et = $p.StandardError.ReadToEndAsync()
-    $p.WaitForExit()
+    if (-not $p.WaitForExit(120000)) { try { $p.Kill() } catch {}; throw "Run-CliRaw timeout: $($ArgList -join ' ')" }
     try { [void]$ot.Wait(30000) } catch {}
     $bytes = $ms.ToArray()
     return @{ out = $bytes; err = $et.Result; rc = $p.ExitCode }
@@ -286,7 +288,7 @@ public static class PsexecRsDiagCp {
 }
 '@
 $consoleCp = [PsexecRsDiagCp]::GetConsoleOutputCP()
-$encDir = Join-Path $env:TEMP 'psexec_rs_diag_enc'
+$encDir = Join-Path $script:TestRoot 'enc'
 New-Item -ItemType Directory -Force -Path $encDir | Out-Null
 $encFile = Join-Path $encDir 'cp932.txt'
 $cp932Bytes = $cp932.GetBytes($jpText + "`r`n")
@@ -336,7 +338,7 @@ if ($rU.rc -eq -2 -and $rU.err -match 'unknown option: --bogus-option') { Ok 'un
 else { Bad "unknown option rc=$($rU.rc) err=[$($rU.err)]" }
 
 # 12. quoted arguments (#073): spaces in arguments survive the remote command line.
-$quoteDir = Join-Path $env:TEMP 'psexec_rs_diag quote'
+$quoteDir = Join-Path $script:TestRoot 'diag quote'
 New-Item -ItemType Directory -Force -Path $quoteDir | Out-Null
 [IO.File]::WriteAllText((Join-Path $quoteDir 'marker_073.txt'), 'marker', $script:Utf8NoBom)
 $quoteScript = Join-Path $quoteDir 'quote test 073.ps1'
@@ -376,8 +378,8 @@ if ($rL.rc -eq 0 -and $adminDenyOnly) {
 
 # 14. -d regression (#077): detached child must survive after the client exits.
 # The client does not pass -parent for -d, so the service watchdog is not armed.
-$detachMarker = Join-Path $env:TEMP 'psexec_rs_diag_detach_077.txt'
-$detachScript = Join-Path $env:TEMP 'psexec_rs_diag_detach_077.cmd'
+$detachMarker = Join-Path $script:TestRoot 'detach_077.txt'
+$detachScript = Join-Path $script:TestRoot 'detach_077.cmd'
 Remove-Item $detachMarker -Force -ErrorAction SilentlyContinue
 $detachBody = "@ping -n 11 127.0.0.1 >nul`r`n@echo alive > `"$detachMarker`"`r`n"
 [IO.File]::WriteAllText($detachScript, $detachBody, [System.Text.Encoding]::ASCII)
@@ -422,7 +424,7 @@ Remove-Item $detachMarker -Force -ErrorAction SilentlyContinue
 Remove-Item $detachScript -Force -ErrorAction SilentlyContinue
 
 # 15. -c reuse hash check (#097): same-size corrupted remote file is recopied.
-$reuseDir = Join-Path $env:TEMP 'psexec_rs_diag_reuse'
+$reuseDir = Join-Path $script:TestRoot 'reuse'
 New-Item -ItemType Directory -Force -Path $reuseDir | Out-Null
 $reuseLocal = Join-Path $reuseDir 'reuse_hostname.exe'
 Copy-Item -LiteralPath 'C:\Windows\System32\hostname.exe' -Destination $reuseLocal -Force
@@ -447,7 +449,7 @@ if ($mName.Success) {
 Remove-Item -Recurse -Force -Path $reuseDir -ErrorAction SilentlyContinue
 
 # 16. self-delete escaping % (#101): -c app filename containing % is cleaned up.
-$pctDir = Join-Path $env:TEMP 'psexec_rs_diag_pct'
+$pctDir = Join-Path $script:TestRoot 'pct'
 New-Item -ItemType Directory -Force -Path $pctDir | Out-Null
 $pctLocal = Join-Path $pctDir 'pct_%TEMP%_hostname.exe'
 Copy-Item -LiteralPath 'C:\Windows\System32\hostname.exe' -Destination $pctLocal -Force
@@ -469,6 +471,54 @@ if ($mP.Success) {
     Bad "dry-run percent copy_remote not found: [$($rDryP.out)] err=[$($rDryP.err)]"
 }
 Remove-Item -Recurse -Force -Path $pctDir -ErrorAction SilentlyContinue
+
+# 17. -stdout redirect writes child bytes exactly (no re-encoding, byte-for-byte).
+$outDir = Join-Path $script:TestRoot 'stdout'
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+$binSrc = Join-Path $outDir 'bytes.txt'
+$binDst = Join-Path $outDir 'child.out'
+$binBytes = [byte[]](0x83,0x65,0x83,0x58,0x83,0x67,0x0d,0x0a,0x5c,0x7e,0x81,0x40)
+[IO.File]::WriteAllBytes($binSrc, $binBytes)
+$rSo = Run-CliRaw @('--encoding', 'auto', '-t', '30', '-stdout', $binDst, '\\127.0.0.1', 'cmd', '/c', 'type', $binSrc)
+$gotBytes = if (Test-Path -LiteralPath $binDst) { [IO.File]::ReadAllBytes($binDst) } else { @() }
+$okSo = ($rSo.rc -eq 0 -and $gotBytes.Length -eq $binBytes.Length)
+if ($okSo) {
+    for ($i = 0; $i -lt $binBytes.Length; $i++) { if ($gotBytes[$i] -ne $binBytes[$i]) { $okSo = $false; break } }
+}
+if ($okSo) { Ok '-stdout writes child bytes exactly (raw byte match)' }
+else { Bad "-stdout bytes rc=$($rSo.rc) got=[$([BitConverter]::ToString($gotBytes))] exp=[$([BitConverter]::ToString($binBytes))] err=[$($rSo.err)]" }
+Remove-Item -Recurse -Force -Path $outDir -ErrorAction SilentlyContinue
+
+# 18. two clients in parallel to the same host must not collide (service/exe/known).
+function Start-ParallelCli([string]$tag) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = '\\127.0.0.1 -t 30 cmd /c echo ' + $tag
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $ot = $p.StandardOutput.ReadToEndAsync()
+    $et = $p.StandardError.ReadToEndAsync()
+    return @{ p = $p; ot = $ot; et = $et }
+}
+$x1 = Start-ParallelCli 'par1'
+$x2 = Start-ParallelCli 'par2'
+$done1 = $x1.p.WaitForExit(120000)
+$done2 = $x2.p.WaitForExit(120000)
+if (-not $done1) { try { $x1.p.Kill() } catch {} }
+if (-not $done2) { try { $x2.p.Kill() } catch {} }
+$po1 = if ($done1) { $x1.ot.Result } else { '' }
+$po2 = if ($done2) { $x2.ot.Result } else { '' }
+if ($done1 -and $done2 -and $x1.p.ExitCode -eq 0 -and $x2.p.ExitCode -eq 0 -and $po1 -match 'par1' -and $po2 -match 'par2') {
+    Ok 'two clients in parallel to the same host both succeed'
+} else {
+    Bad "parallel same host done=$done1/$done2 rc=$($x1.p.ExitCode)/$($x2.p.ExitCode) out1=[$po1] err1=[$($x1.et.Result)] out2=[$po2] err2=[$($x2.et.Result)]"
+}
+
+Remove-Item -Recurse -Force -Path $script:TestRoot -ErrorAction SilentlyContinue
 
 Write-Host '----'
 if ($fail -gt 0) {

@@ -354,7 +354,7 @@ Win32 呼び出しは `win.rs` / `share.rs` / `scm.rs` / `pipes.rs` / `client.rs
 - `-i` はログオン中のセッションが必要です
 - Store アプリ版の `notepad` / `calc` などは `-i` でも起動しません（AppModel 経由の起動は未対応）。`explorer.exe "shell:AppsFolder\<AUMID>"` での回避策は [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) を参照
 - `-n` は TCP 接続・パイプ接続・名前解決（DNS）に効きます。SMB の認証・交渉（`WNetAddConnection2W`）は中断できないため、TCP 445 が応答しないホストでは OS 既定の待ち（到達不能ホストで約 50 秒）で `-4` になります
-- 実機での自動統合テストは `scripts/test_e2e.ps1` にありますが、CI では実行していません。GitHub Actions は `cargo fmt --check` / `cargo build --release` / `cargo test --release` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / `--no-default-features` の clippy・build・test / `cargo audit` を実行します
+- 実機での自動統合テストは `scripts/test_e2e.ps1` にあります。push/PR の `build` ワークフローは `cargo fmt --check` / `cargo build --release` / `cargo test --release` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / `--no-default-features` の clippy・build・test / `cargo audit` を実行し、`nightly` ワークフロー（毎日 03:00 JST と手動）は `scripts/test_e2e.ps1` / `tests/sweep.ps1` / `tests/mcp.ps1`（`-NoExec` なし）/ `tests/diag.ps1` / `tests/log.ps1` / `scripts/verify_clean.ps1` を実行します
 
 ## ロードマップ
 
@@ -401,7 +401,7 @@ powershell -File tests\diag.ps1
 powershell -File tests\log.ps1
 ```
 
-`test_e2e.ps1` は `-s` で `NT AUTHORITY\SYSTEM`、`-t` の強制終了、`-d` の継続、`-c` の後始末、`-i` の起動、非 exe の起動失敗、残留ゼロを確認します。CI は `build` / `test` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / `--no-default-features` の検証を実行します。
+`test_e2e.ps1` は `-s` で `NT AUTHORITY\SYSTEM`、`-t` の強制終了、`-d` の継続、`-c` の後始末、`-i` の起動、非 exe の起動失敗、`-w` にファイルを渡したときの失敗、残留ゼロを確認します。CI の `build` は `build` / `test` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / `--no-default-features` を、`nightly` は上記を含むフル統合テストを実行します。
 
 1 ステップ = 1 コミット。`cargo build --release` が警告を出したら次に進みません。
 

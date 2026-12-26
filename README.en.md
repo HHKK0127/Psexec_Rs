@@ -356,7 +356,7 @@ Common symptoms and solutions are collected in [docs/TROUBLESHOOTING.md](docs/TR
 - `-i` requires a logged-on session
 - Store app versions of `notepad` / `calc` etc. do not start even with `-i` (AppModel activation is not supported). See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for the `explorer.exe "shell:AppsFolder\<AUMID>"` workaround
 - `-n` applies to TCP connections, pipe connections, and name resolution (DNS). SMB authentication/negotiation (`WNetAddConnection2W`) cannot be interrupted, so a host that does not respond on TCP 445 fails with `-4` after the OS default wait (about 50 seconds for an unreachable host)
-- Real-machine automated integration tests live in `scripts/test_e2e.ps1` but are not run in CI. GitHub Actions runs `cargo fmt --check` / `cargo build --release` / `cargo test --release` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / clippy, build, and test with `--no-default-features` / `cargo audit`
+- Real-machine automated integration tests live in `scripts/test_e2e.ps1`. The `build` workflow on push/PR runs `cargo fmt --check` / `cargo build --release` / `cargo test --release` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / clippy, build, and test with `--no-default-features` / `cargo audit`; the `nightly` workflow (daily at 03:00 JST and manual) runs `scripts/test_e2e.ps1` / `tests/sweep.ps1` / `tests/mcp.ps1` (without `-NoExec`) / `tests/diag.ps1` / `tests/log.ps1` / `scripts/verify_clean.ps1`
 
 ## Roadmap
 
@@ -403,7 +403,7 @@ powershell -File tests\diag.ps1
 powershell -File tests\log.ps1
 ```
 
-`test_e2e.ps1` checks `-s` running as `NT AUTHORITY\SYSTEM`, forced termination with `-t`, continuation with `-d`, cleanup after `-c`, starting with `-i`, launch failure for a non-exe, and zero residue. CI runs `build` / `test` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / the `--no-default-features` check.
+`test_e2e.ps1` checks `-s` running as `NT AUTHORITY\SYSTEM`, forced termination with `-t`, continuation with `-d`, cleanup after `-c`, starting with `-i`, launch failure for a non-exe, failure when `-w` points at a file, and zero residue. The `build` CI runs `build` / `test` / `tests/mcp.ps1 -NoExec` / `tests/diag.ps1` / `tests/log.ps1` / the `--no-default-features` check; `nightly` runs the full integration suite.
 
 One step = one commit. If `cargo build --release` produces a warning, do not proceed.
 
