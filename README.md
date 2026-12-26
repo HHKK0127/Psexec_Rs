@@ -101,7 +101,7 @@ psexec_rs \\computer[,computer2[,...] | @file | *]
 
 ### 出力の符号化と端末描画
 
-- `--encoding auto|utf8|cp932|sjis|raw`（既定 `auto`）: **子プロセスの stdout / stderr** をどう復号するか。`auto` はストリームごとに UTF-8 の妥当性を検査する。コンソール出力 CP（`GetConsoleOutputCP`）が 65001 以外でも、ASCII は素通しのまま最初の非 ASCII バイトから strict に UTF-8 を検証し、妥当なマルチバイトなら UTF-8 として復号してコンソール CP に再符号化する。不正ならコンソール CP のまま素通しする（CP932 コンソールでは CP932 素通し）。65001（またはコンソール無しのパイプ）では従来どおりストリームを sniff し、CP932 なら UTF-8 に変換する。判定はストリームごとに固定で、64KB 判定できないままならその時点で確定する。`raw` は生バイト素通し
+- `--encoding auto|utf8|cp932|sjis|raw`（既定 `auto`）: **子プロセスの stdout / stderr** をどう復号するか。`auto` はストリームごとに UTF-8 の妥当性を検査する。コンソール出力 CP（`GetConsoleOutputCP`）が 65001 以外でも、ASCII は素通しのまま最初の非 ASCII バイトから strict に UTF-8 を検証し、妥当なマルチバイトなら UTF-8 として復号してコンソール CP に再符号化する。不正ならコンソール CP のまま素通しする（CP932 コンソールでは CP932 素通し）。65001（またはコンソール無しのパイプ）では従来どおりストリームを sniff し、CP932 なら UTF-8 に変換する。判定はストリームごとに固定で、64KB 判定できないままならその時点で確定する。`raw` は生バイト素通し。`auto` は先頭付近の `E3 81 82` のようなバイト列を UTF-8 の「あ」と判定することがあるため、CP932 と分かっているストリームでは `--encoding cp932` を推奨する
 - `--console-encoding auto|utf8|cp932|raw`（既定 `auto`）: **psexec_rs 自身**が端末へ書くメッセージ・枠の符号化。`auto` は stderr がコンソールなら `GetConsoleOutputCP`（65001→utf8 / 932→cp932 / その他→raw）、リダイレクトなら utf8。`--encoding raw` のときは二重変換を避けるため無視して素通しになる
 - `--hyperlink auto|always|never`（既定 `auto`）: stderr に描くエラー枠の中の http(s) URL を OSC 8 のハイパーリンクにする。優先順位は 明示フラグ > `NO_HYPERLINK`（非空）> `FORCE_HYPERLINK`（非空かつ `0` 以外）> TTY と端末能力（`WT_SESSION` / `KITTY_WINDOW_ID` / `VTE_VERSION>=5000` / 既知の `TERM_PROGRAM`）。conhost は非対応扱い
 

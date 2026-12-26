@@ -12,7 +12,7 @@
 //! - `Cp932`: 先行バイトを1バイト持ち越して `MultiByteToWideChar(932)` → UTF-8
 //! - `Raw`: 素通し
 //!
-//! 先頭の `EF BB BF`（UTF-8 BOM）は剥がす。
+//! 先頭の `EF BB BF`（UTF-8 BOM）は剥がす（`Raw` を除く）。
 
 use windows_sys::Win32::Globalization::{MultiByteToWideChar, WideCharToMultiByte, CP_UTF8};
 
@@ -277,8 +277,12 @@ impl Decoder {
         }
     }
 
-    /// 先頭 BOM を剥がしてから状態機械へ渡す。
+    /// 先頭 BOM を剥がしてから状態機械へ渡す（`Raw` は生バイトを保持する）。
     fn feed(&mut self, b: u8, out: &mut Vec<u8>) {
+        if self.state == State::Raw {
+            out.push(b);
+            return;
+        }
         if self.at_start {
             // 先頭が 0xEF でなければ BOM ではない。
             if self.bom_buf.is_empty() && b != 0xEF {
@@ -556,6 +560,15 @@ mod tests {
         d.push(&[0x00, 0x93, 0xFA, 0xFF], &mut out);
         d.finish(&mut out);
         assert_eq!(out, vec![0x00, 0x93, 0xFA, 0xFF]);
+    }
+
+    #[test]
+    fn forced_raw_preserves_utf8_bom() {
+        let mut d = dec(EncMode::Raw, 932);
+        let mut out = Vec::new();
+        d.push(&[0xEF, 0xBB, 0xBF, b'a'], &mut out);
+        d.finish(&mut out);
+        assert_eq!(out, vec![0xEF, 0xBB, 0xBF, b'a']);
     }
 
     #[test]

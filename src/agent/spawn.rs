@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileAttributesW, MoveFileExW, INVALID_FILE_ATTRIBUTES, MOVEFILE_DELAY_UNTIL_REBOOT,
+    GetFileAttributesW, MoveFileExW, FILE_ATTRIBUTE_DIRECTORY, INVALID_FILE_ATTRIBUTES,
+    MOVEFILE_DELAY_UNTIL_REBOOT,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
@@ -25,6 +26,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::agent::job::Job;
+use crate::cli::quote_windows_arg;
 use crate::error::{PsexecRsError, Result, EXIT_REMOTE_SPAWN};
 use crate::win::Wide;
 
@@ -63,6 +65,12 @@ pub struct SpawnArgs<'a> {
     pub job: Option<&'a Job>,
 }
 
+/// 子プロセスのコマンドライン。アプリパスは必ず Windows の引用規則でクォートし
+/// （末尾バックスラッシュの二重化を含む）、引数はクライアントが指定した生の文字列を使う。
+fn build_cmdline(app: &str, args: &str) -> String {
+    format!("{} {}", quote_windows_arg(app), args)
+}
+
 /// 子プロセスのコンソール生成フラグ（`CREATE_SUSPENDED` を含む）。
 ///
 /// `-i`（可視コンソール）だけが `CREATE_NEW_CONSOLE`。それ以外は `CREATE_NO_WINDOW`
@@ -82,15 +90,16 @@ pub fn spawn(a: &SpawnArgs<'_>) -> Result<Spawned> {
     // クライアントからはリモートパスなので届かず、サービス側でしか判定できない。
     if !a.working_dir.is_empty() {
         let wd = Wide::new(a.working_dir);
-        if unsafe { GetFileAttributesW(wd.pcwstr()) } == INVALID_FILE_ATTRIBUTES {
+        let attrs = unsafe { GetFileAttributesW(wd.pcwstr()) };
+        if attrs == INVALID_FILE_ATTRIBUTES || attrs & FILE_ATTRIBUTE_DIRECTORY == 0 {
             return Err(PsexecRsError::RemoteSpawn(format!(
-                "-w: 作業ディレクトリが存在しません: {}",
+                "-w: 作業ディレクトリが存在しないかディレクトリではありません: {}",
                 a.working_dir
             )));
         }
     }
 
-    let mut cmdline = Wide::new(&format!("\"{}\" {}", a.app, a.args));
+    let mut cmdline = Wide::new(&build_cmdline(a.app, a.args));
     let cwd = Wide::new(if a.working_dir.is_empty() {
         "."
     } else {
@@ -412,6 +421,14 @@ mod tests {
         let p = system_cmd_exe().to_ascii_lowercase();
         assert!(p.ends_with("\\cmd.exe"), "unexpected cmd path: {}", p);
         assert!(p.contains("\\system32\\"), "unexpected cmd path: {}", p);
+    }
+
+    #[test]
+    fn cmdline_quotes_app_with_trailing_backslash() {
+        assert_eq!(
+            build_cmdline("C:\\dir with space\\", "/c echo"),
+            "\"C:\\dir with space\\\\\" /c echo"
+        );
     }
 
     #[test]

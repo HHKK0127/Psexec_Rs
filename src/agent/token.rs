@@ -9,7 +9,7 @@
 use std::ffi::c_void;
 
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LUID};
+use windows_sys::Win32::Foundation::{CloseHandle, SetLastError, HANDLE, LUID};
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, CheckTokenMembership, CreateRestrictedToken, CreateWellKnownSid,
     DuplicateTokenEx, EqualSid, GetLengthSid, GetTokenInformation, LookupAccountSidW,
@@ -326,6 +326,7 @@ pub fn enable_privilege(name: windows_sys::core::PCWSTR) -> Result<()> {
         // 第2引数 DisableAllPrivileges=0 なので、列挙した特権だけを変更する
         // （既存の有効特権は巻き込まない）。
         let set = if found != 0 {
+            SetLastError(0);
             AdjustTokenPrivileges(token, 0, &tp, 0, std::ptr::null_mut(), std::ptr::null_mut())
         } else {
             0
