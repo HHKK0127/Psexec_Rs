@@ -32,6 +32,7 @@ pub static STOP: AtomicBool = AtomicBool::new(false);
 static CHILD: AtomicIsize = AtomicIsize::new(0);
 static STATUS: AtomicIsize = AtomicIsize::new(0);
 static PIPE_BASE: Mutex<String> = Mutex::new(String::new());
+static KEY_PATH: Mutex<String> = Mutex::new(String::new());
 static PARENT_PID: Mutex<u32> = Mutex::new(0);
 
 fn report(state: u32, accepted: u32, exit_code: u32) {
@@ -201,7 +202,8 @@ fn run_body() {
     let _ = token::enable_increase_base_priority();
 
     let base = PIPE_BASE.lock().map(|g| g.clone()).unwrap_or_default();
-    let mut session = match session::open(&base) {
+    let key_path = KEY_PATH.lock().map(|g| g.clone()).unwrap_or_default();
+    let mut session = match session::open(&base, &key_path) {
         Ok(s) => s,
         Err(e) => {
             teprintln!("[!] session setup failed: {}", e);
@@ -317,6 +319,7 @@ fn arg_value(flag: &str) -> Option<String> {
 pub fn service_main() -> i32 {
     let name = arg_value("-name").unwrap_or_else(|| "psexec_rs".into());
     *PIPE_BASE.lock().unwrap() = arg_value("-pipe").unwrap_or_default();
+    *KEY_PATH.lock().unwrap() = arg_value("-key").unwrap_or_default();
     *PARENT_PID.lock().unwrap() = arg_value("-parent")
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);

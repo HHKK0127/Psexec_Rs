@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::HANDLE;
 
 use crate::cli::RunOptions;
 use crate::consts::{PIPE_PREFIX, SERVICE_PREFIX};
 use crate::error::{PsexecRsError, Result};
+use crate::pipe_auth;
 use crate::pipes::{self, Direction};
-use crate::proto::MSGID_OK;
+use crate::proto::{RemMsg, MSGID_CHALLENGE, MSGID_HELLO, MSGID_OK};
 use crate::scm::{self, Scm};
 use crate::share;
 
@@ -15,8 +18,8 @@ use super::relay::{
     attach_start_service_context, open_redirects, relay, wait_started, Guard, RedirectIo, Trace,
 };
 use super::sweep::{
-    append_known_service, known_root, now_filetime, read_known, safe_known_name, sweep_known_exe,
-    sweep_old_files, sweep_orphan_service_exes, write_known, KnownExeOutcome,
+    append_known_service, known_root, now_filetime, program_data_root, read_known, safe_known_name,
+    sweep_known_exe, sweep_old_files, sweep_orphan_service_exes, write_known, KnownExeOutcome,
 };
 use super::{fnv8, rand_suffix, Capture, CTRL_HANDLE, INTERRUPTED};
 
@@ -50,6 +53,63 @@ pub(super) struct RunOutcome {
     pub(super) elapsed_ms: u64,
     pub(super) clamped: bool,
     pub(super) effective_ms: u64,
+}
+
+/// 使い捨ての認証鍵ファイルを、run_host のどの終了経路でも消すためのガード。
+struct RemoteKeyCleanup {
+    path: String,
+}
+
+impl Drop for RemoteKeyCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// サービスが PROGRAMDATA 配下に書いた認証鍵を SMB 越しに読む。
+/// 書き込み直後の可視性を考慮して、存在しない場合だけ短時間リトライする。
+fn read_auth_secret(path: &str) -> Result<zeroize::Zeroizing<[u8; pipe_auth::SECRET_LEN]>> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match std::fs::read(path) {
+            Ok(bytes) if bytes.len() == pipe_auth::SECRET_LEN => {
+                let mut secret = [0u8; pipe_auth::SECRET_LEN];
+                secret.copy_from_slice(&bytes);
+                return Ok(zeroize::Zeroizing::new(secret));
+            }
+            Ok(bytes) => {
+                return Err(PsexecRsError::PipeComm(format!(
+                    "auth secret has invalid length: {}",
+                    bytes.len()
+                )));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                return Err(PsexecRsError::PipeComm(format!(
+                    "auth secret read failed: {}",
+                    e
+                )));
+            }
+        }
+    }
+}
+
+/// FromService ストリームの先頭タグを timeout 以内に検証する。
+fn verify_stream_tag(
+    h: HANDLE,
+    expected: &[u8; pipe_auth::STREAM_TAG_LEN],
+    timeout: Duration,
+) -> Result<()> {
+    let mut got = [0u8; pipe_auth::STREAM_TAG_LEN];
+    pipes::read_exact_timeout(h, &mut got, timeout)?;
+    if !pipe_auth::ct_eq(&got, expected) {
+        return Err(PsexecRsError::PipeComm(
+            "stream authentication failed".into(),
+        ));
+    }
+    Ok(())
 }
 
 // opts / host / exe / 実行フラグは呼び出し元から直接渡す。構造体化すると
@@ -132,12 +192,31 @@ pub(super) fn run_host(
     tr.mark("connect");
     // known.txt は ADMIN$ の実パスからシステムドライブを求める。取得失敗時は
     // 従来どおり C を仮定し、後段のコピー処理で本来のエラーコードを返させる。
-    let known_base = match session.admin_dir() {
-        Ok(dir) => known_root(host, &dir),
+    let (known_base, key_local, key_unc) = match session.admin_dir() {
+        Ok(dir) => {
+            let unc_root = known_root(host, &dir);
+            let local_root = program_data_root(&dir);
+            let key_name = format!("auth-{}.key", suffix);
+            (
+                unc_root.clone(),
+                format!("{}\\{}", local_root, key_name),
+                format!("{}\\{}", unc_root, key_name),
+            )
+        }
         Err(e) => {
             crate::log_debug!("[debug] known.txt: ADMIN$ real path lookup failed: {}", e);
-            known_root(host, "C:\\Windows")
+            let unc_root = known_root(host, "C:\\Windows");
+            let local_root = program_data_root("C:\\Windows");
+            let key_name = format!("auth-{}.key", suffix);
+            (
+                unc_root.clone(),
+                format!("{}\\{}", local_root, key_name),
+                format!("{}\\{}", unc_root, key_name),
+            )
         }
+    };
+    let _key_cleanup = RemoteKeyCleanup {
+        path: key_unc.clone(),
     };
     tr.mark("admin-dir");
 
@@ -304,11 +383,13 @@ pub(super) fn run_host(
         format!(" -parent {}", std::process::id())
     };
     let name_arg = crate::cli::quote_windows_arg(&name);
+    let key_arg = crate::cli::quote_windows_arg(&key_local);
     let bin_path = format!(
-        "\"{}\" -service -name {} -pipe {}{}{}",
+        "\"{}\" -service -name {} -pipe {} -key {}{}{}",
         remote_exe,
         name_arg,
         base,
+        key_arg,
         parent_arg,
         if detach { " -detach" } else { "" }
     );
@@ -380,6 +461,38 @@ pub(super) fn run_host(
 
     let control = pipes::connect_client(&pipe("ctl"), Direction::Duplex, connect_timeout)?;
     tr.mark("pipe-ctl");
+    let secret = match read_auth_secret(&key_unc) {
+        Ok(s) => s,
+        Err(e) => {
+            pipes::close(control);
+            return Err(e);
+        }
+    };
+    let nonce = pipe_auth::random_bytes();
+    let mut hello = RemMsg::new(MSGID_HELLO, 0);
+    hello
+        .writer()
+        .raw(&pipe_auth::hello_payload(&secret, &nonce));
+    if let Err(e) = pipes::write_msg(control, &hello) {
+        pipes::close(control);
+        return Err(e);
+    }
+    let challenge = match pipes::read_msg(control) {
+        Ok(r) => r,
+        Err(e) => {
+            pipes::close(control);
+            return Err(e);
+        }
+    };
+    if challenge.msg_id != MSGID_CHALLENGE
+        || !pipe_auth::verify_challenge(&secret, &nonce, challenge.payload())
+    {
+        pipes::close(control);
+        return Err(PsexecRsError::PipeComm(
+            "service authentication failed".into(),
+        ));
+    }
+    tr.mark("auth-ok");
     if let Err(e) = pipes::write_msg(control, &settings.to_msg(std::process::id())) {
         pipes::close(control);
         return Err(e);
@@ -401,6 +514,16 @@ pub(super) fn run_host(
             return Err(e);
         }
     };
+    if let Err(e) = verify_stream_tag(
+        stdout,
+        &pipe_auth::stream_tag(&secret, pipe_auth::STREAM_OUT),
+        connect_timeout,
+    ) {
+        pipes::close(control);
+        pipes::close(stdin);
+        pipes::close(stdout);
+        return Err(e);
+    }
     let stderr = match pipes::connect_client(&pipe("err"), Direction::FromService, connect_timeout)
     {
         Ok(h) => h,
@@ -411,6 +534,16 @@ pub(super) fn run_host(
             return Err(e);
         }
     };
+    if let Err(e) = verify_stream_tag(
+        stderr,
+        &pipe_auth::stream_tag(&secret, pipe_auth::STREAM_ERR),
+        connect_timeout,
+    ) {
+        for h in [control, stdin, stdout, stderr] {
+            pipes::close(h);
+        }
+        return Err(e);
+    }
     tr.mark("pipe-stdio");
 
     let reply = match pipes::read_msg(control) {

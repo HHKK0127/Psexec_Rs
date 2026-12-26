@@ -14,10 +14,11 @@ use crate::agent::job::{self, Job};
 use crate::agent::spawn::{self, SpawnArgs};
 use crate::agent::token::{self, Caller};
 use crate::error::{PsexecRsError, Result, EXIT_REMOTE_SPAWN, EXIT_TIMEOUT};
+use crate::pipe_auth::{self, SECRET_LEN};
 use crate::pipes::{self, Direction, PipeSd};
 use crate::proto::{
-    RemMsg, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_INFO, MSGID_OK, MSGID_SETTINGS, MSGID_STOP,
-    MSGID_WARNING,
+    RemMsg, MSGID_CHALLENGE, MSGID_EXIT_CODE, MSGID_FAILED, MSGID_HELLO, MSGID_INFO, MSGID_OK,
+    MSGID_SETTINGS, MSGID_STOP, MSGID_WARNING,
 };
 use crate::settings::Settings;
 use crate::win::Wide;
@@ -65,47 +66,153 @@ pub struct Session {
     loaded_profile: Option<HANDLE>,
 }
 
-pub fn open(base: &str) -> Result<Session> {
+/// 認証用の秘密鍵を、SYSTEM と Administrators だけが読めるファイルへ書く。
+fn write_secret_file(path: &str, secret: &[u8; SECRET_LEN]) -> Result<()> {
+    if path.is_empty() {
+        return Err(PsexecRsError::PipeComm("認証鍵のパスが空です".into()));
+    }
+    let p = std::path::Path::new(path);
+    let parent = p
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .ok_or_else(|| PsexecRsError::PipeComm("認証鍵のパスが不正です".into()))?;
+    std::fs::create_dir_all(parent).map_err(|e| {
+        PsexecRsError::PipeComm(format!("認証鍵ディレクトリを作成できません: {}", e))
+    })?;
+    let parent_s = parent.to_string_lossy();
+    if !crate::win::protect_system_admins_dacl(&parent_s, true) {
+        return Err(PsexecRsError::PipeComm(
+            "認証鍵ディレクトリの ACL を設定できません".into(),
+        ));
+    }
+    std::fs::write(p, secret)
+        .map_err(|e| PsexecRsError::PipeComm(format!("認証鍵を書き込めません: {}", e)))?;
+    if !crate::win::protect_system_admins_dacl(path, false) {
+        let _ = std::fs::remove_file(p);
+        return Err(PsexecRsError::PipeComm(
+            "認証鍵ファイルの ACL を設定できません".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// オープン途中のパイプを失敗経路で切断・クローズするガード。
+struct OpenPipes {
+    handles: Vec<HANDLE>,
+    armed: bool,
+}
+
+impl OpenPipes {
+    fn new() -> Self {
+        Self {
+            handles: Vec::new(),
+            armed: true,
+        }
+    }
+    fn push(&mut self, h: HANDLE) {
+        self.handles.push(h);
+    }
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for OpenPipes {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        for h in self.handles.drain(..) {
+            pipes::disconnect(h);
+            pipes::close(h);
+        }
+    }
+}
+
+/// セッションを開く。秘密鍵ファイルはハンドシェイクが終わったら必ず消す。
+pub fn open(base: &str, key_path: &str) -> Result<Session> {
+    let secret = pipe_auth::random_secret();
+    write_secret_file(key_path, &secret)?;
+    let res = open_inner(base, &secret);
+    let _ = std::fs::remove_file(key_path);
+    res
+}
+
+fn open_inner(base: &str, secret: &[u8; SECRET_LEN]) -> Result<Session> {
     let mut sd = PipeSd::new()?;
+    let mut cleanup = OpenPipes::new();
 
     let control = pipes::create(
         &format!("\\\\.\\pipe\\{}-ctl", base),
         Direction::Duplex,
         &mut sd,
     )?;
+    cleanup.push(control);
     let stdin = pipes::create(
         &format!("\\\\.\\pipe\\{}-in", base),
         Direction::ToService,
         &mut sd,
     )?;
+    cleanup.push(stdin);
     let stdout = pipes::create(
         &format!("\\\\.\\pipe\\{}-out", base),
         Direction::FromService,
         &mut sd,
     )?;
+    cleanup.push(stdout);
     let stderr = pipes::create(
         &format!("\\\\.\\pipe\\{}-err", base),
         Direction::FromService,
         &mut sd,
     )?;
+    cleanup.push(stderr);
 
     pipes::connect_server_timeout(control, PIPE_CONNECT_TIMEOUT)?;
     let caller = token::verify_admin(control)?;
+
+    // まず nonce ハンドシェイクでクライアントを認証し、サービスを証明する。
+    let hello = pipes::read_msg(control)?;
+    if hello.msg_id != MSGID_HELLO {
+        return Err(PsexecRsError::PipeComm("expected HELLO".into()));
+    }
+    let nonce = pipe_auth::verify_hello(secret, hello.payload())
+        .ok_or_else(|| PsexecRsError::PipeComm("client authentication failed".into()))?;
+    let mut challenge = RemMsg::new(MSGID_CHALLENGE, 0);
+    challenge
+        .writer()
+        .raw(&pipe_auth::server_proof(secret, &nonce));
+    pipes::write_msg(control, &challenge)?;
 
     let msg = pipes::read_msg(control)?;
     if msg.msg_id != MSGID_SETTINGS {
         return Err(PsexecRsError::PipeComm("expected SETTINGS".into()));
     }
     let settings = Settings::from_msg(&msg)?;
+    let process_id = msg.process_id;
 
-    for h in [stdin, stdout, stderr] {
-        pipes::connect_server_timeout(h, PIPE_CONNECT_TIMEOUT)?;
-        if !token::same_caller(&caller, h)? {
-            return Err(PsexecRsError::Internal("stream caller mismatch".into()));
-        }
+    pipes::connect_server_timeout(stdin, PIPE_CONNECT_TIMEOUT)?;
+    if !token::same_caller(&caller, stdin)? {
+        return Err(PsexecRsError::Internal("stream caller mismatch".into()));
     }
+    pipes::connect_server_timeout(stdout, PIPE_CONNECT_TIMEOUT)?;
+    if !token::same_caller(&caller, stdout)? {
+        return Err(PsexecRsError::Internal("stream caller mismatch".into()));
+    }
+    pipes::write_raw_all(
+        stdout,
+        &pipe_auth::stream_tag(secret, pipe_auth::STREAM_OUT),
+    )?;
+    pipes::connect_server_timeout(stderr, PIPE_CONNECT_TIMEOUT)?;
+    if !token::same_caller(&caller, stderr)? {
+        return Err(PsexecRsError::Internal("stream caller mismatch".into()));
+    }
+    pipes::write_raw_all(
+        stderr,
+        &pipe_auth::stream_tag(secret, pipe_auth::STREAM_ERR),
+    )?;
 
-    pipes::write_msg(control, &RemMsg::new(MSGID_OK, msg.process_id))?;
+    pipes::write_msg(control, &RemMsg::new(MSGID_OK, process_id))?;
+    cleanup.disarm();
 
     Ok(Session {
         control,
@@ -121,7 +228,6 @@ pub fn open(base: &str) -> Result<Session> {
         loaded_profile: None,
     })
 }
-
 impl Drop for Session {
     fn drop(&mut self) {
         if let Some(h) = self.loaded_profile.take() {

@@ -390,6 +390,47 @@ pub fn write_msg(h: HANDLE, msg: &RemMsg) -> Result<()> {
     Ok(())
 }
 
+/// `buf` 全体を書き切る（部分書き込みを繰り返す）。
+pub fn write_raw_all(h: HANDLE, buf: &[u8]) -> Result<()> {
+    let mut off = 0;
+    while off < buf.len() {
+        let n = write_raw(h, &buf[off..])?;
+        if n == 0 {
+            return Err(PsexecRsError::PipeComm("short write".into()));
+        }
+        off += n;
+    }
+    Ok(())
+}
+
+/// `buf` 全体を timeout 以内に読み切る。ストリーム認証タグの読み取り用。
+/// パイプが切断されたらエラー、時間切れもエラーにする。
+pub fn read_exact_timeout(h: HANDLE, buf: &mut [u8], timeout: Duration) -> Result<()> {
+    let deadline = Instant::now() + timeout;
+    let mut got = 0;
+    while got < buf.len() {
+        match peek_available(h) {
+            None => return Err(PsexecRsError::PipeComm("broken pipe".into())),
+            Some(0) => {
+                if Instant::now() >= deadline {
+                    return Err(PsexecRsError::PipeComm(
+                        "timed out waiting for stream authentication".into(),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Some(_) => {
+                let n = read_raw(h, &mut buf[got..])?;
+                if n == 0 {
+                    return Err(PsexecRsError::PipeComm("broken pipe".into()));
+                }
+                got += n;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn read_raw(h: HANDLE, buf: &mut [u8]) -> Result<usize> {
     let mut n = 0u32;
     let r = unsafe {

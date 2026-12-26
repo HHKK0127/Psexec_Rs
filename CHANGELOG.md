@@ -34,6 +34,7 @@
 - **非 TTY の子出力を UTF-8 に統一する（#124）**: `ChildEncoder::new` / `ChildWriter::new` に TTY 判定を渡し、リダイレクト時の `auto` は出力 CP を 65001 に固定して、自分自身のメッセージ（非 TTY は UTF-8）との混在を解消した。`tests/diag.ps1` §11 の期待値を更新。
 - **小規模な正確性修正（#127）**: `enable_privilege` の `AdjustTokenPrivileges` 前に `SetLastError(0)` を置き、`-w` は `FILE_ATTRIBUTE_DIRECTORY` を確認してファイルを拒否するようにした。`app` のコマンドライン引用を `quote_windows_arg` に統一し、`--encoding raw` は UTF-8 BOM を剥がさず保持する。(`README.md` / `README.en.md` に `auto` の判定限界も追記)
 - **パスワードを `CliArgs` / `RunOptions` でも `Zeroizing<String>` で保持する（#125）**: `-p` の値や `RunOptions` のコピーで平文の `String` がヒープに残らないようにした。
+- **パイプのサービス → クライアント方向を nonce ハンドシェイクで認証する（#126）**: サービスは起動時に 32 バイトの乱数鍵を `ProgramData\psexec_rs\auth-<suffix>.key`（SYSTEM と Administrators のみの保護 DACL）へ書き、クライアントは SMB で読む。制御パイプは `MSGID_HELLO`（nonce + client proof）と `MSGID_CHALLENGE`（server proof）で相互認証し、クライアントはサーバ証明を確認するまで `SETTINGS` を送らない。stdout / stderr は子出力の先頭にストリーム認証タグを付け、クライアントが検証する。鍵ファイルはハンドシェイク後に削除し、`verify_admin` 失敗などの途中エラーでは開いたパイプを切断して閉じる。`docs/THREAT_MODEL.md` / `docs/ARCHITECTURE.md` / README を更新した。
 
 ## [1.1.5] - 2026-12-23
 

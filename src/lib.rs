@@ -15,6 +15,7 @@ pub mod jsengine;
 pub mod log;
 #[cfg(feature = "mcp")]
 pub mod mcp;
+pub mod pipe_auth;
 pub mod pipes;
 pub mod progress;
 pub mod proto;

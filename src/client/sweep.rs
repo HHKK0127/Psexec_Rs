@@ -114,78 +114,37 @@ pub(super) fn sweep_orphan_service_exes(host: &str, now_ft: u64) -> u32 {
 /// 既知サービス名リストの置き場 `\\host\<drive>$\ProgramData\psexec_rs` を作る。
 /// C ドライブ固定を避けるため、ドライブレターは `admin_dir` の先頭から取る。
 /// ACL は SYSTEM と Administrators のみ。
-pub(super) fn known_root(host: &str, admin_dir: &str) -> String {
+fn system_drive(admin_dir: &str) -> char {
     let bytes = admin_dir.as_bytes();
-    let drive = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         (bytes[0] as char).to_ascii_uppercase()
     } else {
         'C'
-    };
+    }
+}
+
+pub(super) fn known_root(host: &str, admin_dir: &str) -> String {
     format!(
         "\\\\{}\\{}$\\ProgramData\\psexec_rs",
         host.trim_start_matches('\\'),
-        drive
+        system_drive(admin_dir)
     )
 }
 
+/// サービスへ渡すローカル側の ProgramData パス（`-key` の置き場）。
+pub(super) fn program_data_root(admin_dir: &str) -> String {
+    format!("{}:\\ProgramData\\psexec_rs", system_drive(admin_dir))
+}
 fn known_path(root: &str) -> String {
     format!("{}\\known.txt", root)
 }
 
-/// パスに SYSTEM / Builtin Administrators のみの保護 DACL を設定する（失敗は無視）。
-fn restrict_known_dacl(path: &str, sddl: &str) -> bool {
-    use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
-        SDDL_REVISION_1, SE_FILE_OBJECT,
-    };
-    use windows_sys::Win32::Security::{
-        GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION,
-    };
-
-    let sddl_w: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        let mut sd: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl_w.as_ptr(),
-            SDDL_REVISION_1,
-            &mut sd,
-            std::ptr::null_mut(),
-        ) == 0
-        {
-            return false;
-        }
-        let mut present = 0;
-        let mut dacl: *mut ACL = std::ptr::null_mut();
-        let mut defaulted = 0;
-        if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) == 0
-            || present == 0
-        {
-            LocalFree(sd);
-            return false;
-        }
-        let wide = Wide::new(path);
-        let rc = SetNamedSecurityInfoW(
-            wide.pcwstr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            dacl,
-            std::ptr::null(),
-        );
-        LocalFree(sd);
-        rc == ERROR_SUCCESS
-    }
-}
-
 fn restrict_known_dir_acl(dir: &str) {
-    let _ = restrict_known_dacl(dir, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+    let _ = win::protect_system_admins_dacl(dir, true);
 }
 
 fn restrict_known_file_acl(path: &str) {
-    let _ = restrict_known_dacl(path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)");
+    let _ = win::protect_system_admins_dacl(path, false);
 }
 
 /// 既知リストの有効期限（ファイル更新時刻から 24 時間、UTC の絶対時刻で比較）。
@@ -402,6 +361,11 @@ mod tests {
             known_path("\\\\srv01\\C$\\ProgramData\\psexec_rs"),
             "\\\\srv01\\C$\\ProgramData\\psexec_rs\\known.txt"
         );
+        assert_eq!(
+            program_data_root("D:\\Windows"),
+            "D:\\ProgramData\\psexec_rs"
+        );
+        assert_eq!(program_data_root("relative"), "C:\\ProgramData\\psexec_rs");
     }
 
     #[test]

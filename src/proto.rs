@@ -19,6 +19,10 @@ pub const MSGID_STARTED: u16 = 9;
 pub const MSGID_WARNING: u16 = 10;
 /// 助言（`[info]` で stderr に出す）。終了コードは変えない。
 pub const MSGID_INFO: u16 = 11;
+/// 認証ハンドシェイクのクライアント nonce + client proof。
+pub const MSGID_HELLO: u16 = 12;
+/// 認証ハンドシェイクの server proof。
+pub const MSGID_CHALLENGE: u16 = 13;
 
 const HEADER_FIXED: usize = 2 + 4 + 4; // msg_id + process_id + payload_len
 pub const MAX_PAYLOAD: usize = 1 << 20;
@@ -138,6 +142,11 @@ impl RemMsg {
             pos: 0,
         }
     }
+
+    /// 本文の生バイト列。`MSGID_HELLO` / `MSGID_CHALLENGE` のバイナリ検証に使う。
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
+    }
 }
 
 pub struct Writer<'a> {
@@ -157,6 +166,10 @@ impl Writer<'_> {
     pub fn str(&mut self, s: &str) {
         let b = s.as_bytes();
         self.u32(b.len() as u32);
+        self.buf.extend_from_slice(b);
+    }
+    /// 長さ前置なしの生バイト列。
+    pub fn raw(&mut self, b: &[u8]) {
         self.buf.extend_from_slice(b);
     }
 }
@@ -194,6 +207,10 @@ impl Reader<'_> {
         let b = self.take(n)?;
         Some(String::from_utf8_lossy(b).into_owned())
     }
+    /// 生バイト列を `n` バイト読む。
+    pub fn raw(&mut self, n: usize) -> Option<&[u8]> {
+        self.take(n)
+    }
 }
 
 #[cfg(test)]
@@ -226,6 +243,23 @@ mod tests {
         assert_eq!(r.u64(), Some(0x0102_0304_0506_0708));
         assert_eq!(r.bool(), Some(true));
         assert_eq!(r.str().as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn round_trip_hello_and_challenge_preserve_binary_payload() {
+        for msg_id in [MSGID_HELLO, MSGID_CHALLENGE] {
+            let payload: Vec<u8> = (0..64).map(|i| i as u8).collect();
+            let mut m = RemMsg::new(msg_id, 0);
+            m.writer().raw(&payload);
+            let wire = m.encode();
+            assert_eq!(&wire[..2], &msg_id.to_le_bytes());
+            let d = RemMsg::decode(&wire).unwrap();
+            assert_eq!(d.msg_id, msg_id);
+            assert_eq!(d.payload(), payload.as_slice());
+            let mut r = d.reader();
+            assert_eq!(r.raw(payload.len()), Some(payload.as_slice()));
+            assert_eq!(r.raw(1), None);
+        }
     }
 
     #[test]

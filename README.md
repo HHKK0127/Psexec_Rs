@@ -317,6 +317,7 @@ Win32 呼び出しは `win.rs` / `share.rs` / `scm.rs` / `pipes.rs` / `client.rs
 - 資格情報は `CreateServiceW` の `lpPassword` で渡すため、`sc qc` にパスワードは出ません
 - パスワードは `Zeroizing<String>` で保持し、`lpPassword` 用のワイドバッファも使用後にゼロ化します
 - パイプの DACL は SYSTEM と Administrators に限定し、接続後に SID を検証します
+- サービスは起動ごとに使い捨ての認証鍵を保護ディレクトリへ書き、nonce ハンドシェイクで制御パイプと出力ストリームを認証します。偽のパイプサーバは設定を受け取れず、偽の出力や終了コードも返せません
 - サービスは既定で `LocalSystem` として動作します。**対象機に SYSTEM のシェルが一時的に開く**ことを前提にしてください
 - `-i` 指定時もサービスは `LocalSystem` で動き、子だけがコンソールユーザーのトークンになります
 - 正常終了・異常終了・Ctrl-C・クライアント強制終了のいずれでも、サービスとリモート exe を削除します

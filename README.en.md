@@ -319,6 +319,7 @@ Win32 calls are confined to `win.rs` / `share.rs` / `scm.rs` / `pipes.rs` / `cli
 - Credentials are passed via `CreateServiceW`'s `lpPassword`, so they do not appear in `sc qc`
 - Passwords are held in `Zeroizing<String>`, and the wide buffer for `lpPassword` is zeroed after use
 - Pipe DACLs are restricted to SYSTEM and Administrators, and the SID is verified after connecting
+- On each run the service writes a one-time authentication key to a protected directory and authenticates the control pipe and output streams with a nonce handshake. A fake pipe server cannot receive SETTINGS or forge output or exit codes
 - The service runs as `LocalSystem` by default. Assume that **a SYSTEM shell is temporarily available on the target**
 - Even with `-i`, the service runs as `LocalSystem`; only the child uses the console user's token
 - The service and remote exe are removed on normal exit, error exit, Ctrl-C, and forced client termination

@@ -96,7 +96,11 @@
 ## セキュリティ境界
 
 - パイプの DACL は SYSTEM と Administrators に限定する
+- サービスは起動時に 32 バイトの認証鍵を `ProgramData\psexec_rs\auth-<suffix>.key`（SYSTEM と Administrators のみの保護 DACL）へ書き、クライアントは SMB で読む。ハンドシェイク後に削除する
+- 制御パイプは `MSGID_HELLO`（nonce + client proof）と `MSGID_CHALLENGE`（server proof）で相互認証し、クライアントはサーバ証明を確認するまで `SETTINGS` を送らない
+- FromService の stdout / stderr は子出力の前に 32 バイトの認証タグを付け、クライアントが検証してから中継する
 - 接続後に接続元の SID を検証し、ストリーム接続が同一主体か確認する
+- `verify_admin` やストリーム検証の失敗時は開いたパイプを切断して閉じる
 - サービスアカウントのパスワードは `CreateServiceW` の `lpPassword` で渡す（`sc qc` に出ない）
 - パスワードは `Zeroizing` で保持し、早期 return でもゼロ化する
 - `-x` + `-i` は対象セッションの SYSTEM トークン（自トークンを複製し `TokenSessionId` を
