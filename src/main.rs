@@ -175,6 +175,24 @@ struct LocalRedirects {
     stderr: Option<File>,
 }
 
+/// ローカル実行の子プロセスを子孫ごと終了させる（タイムアウト時用）。
+fn kill_local_process_tree(pid: u32) {
+    let taskkill = std::env::var_os("SystemRoot")
+        .map(|r| {
+            std::path::PathBuf::from(r)
+                .join("System32")
+                .join("taskkill.exe")
+        })
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| std::path::PathBuf::from("taskkill"));
+    let _ = Command::new(taskkill)
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 /// ローカル実行のリダイレクト先を開く。出力は全パスを開き終えるまで切り詰めない。
 fn open_local_redirects(opts: &RunOptions) -> Result<LocalRedirects, String> {
     let paths = [
@@ -298,6 +316,7 @@ fn run_local(cli: CliArgs) -> i32 {
             )
         };
         if r == windows_sys::Win32::Foundation::WAIT_TIMEOUT {
+            kill_local_process_tree(child.id());
             let _ = child.kill();
             let _ = child.wait();
             psexec_rs::log_warn!(
