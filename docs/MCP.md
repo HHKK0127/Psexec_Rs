@@ -135,7 +135,7 @@ const r = psexec.runAll(h.hosts, { command: "cmd", args: ["/c", "hostname"], par
 
 ### `psexec.run(opts)`
 
-ホスト 1 台でコマンドを実行します。`opts` は `psexec_run` の引数と同じオブジェクトです（`host` と `command` が必須）。`psexec.run` は子プロセスを二重に起動せず、CLI と同じ実行経路を直接呼びます。
+ホスト 1 台でコマンドを実行します。`opts` は `psexec_run` の引数と同じオブジェクトです（`host` と `command` が必須）。ただし `psexec.run` の `host` は単一ホストのみで、カンマ区切りの複数ホストや `*` は使えません（`psexec_run` ツールまたは `psexec.runAll` を使ってください）。`psexec.run` は子プロセスを二重に起動せず、CLI と同じ実行経路を直接呼びます。
 
 戻り値:
 

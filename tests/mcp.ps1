@@ -147,6 +147,15 @@ if ($NoExec) {
         '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"psexec_run","arguments":{"host":"127.0.0.1","command":"cmd","args":["/c","whoami"]}}}' 3 60000
     if ($run -and $run.result.content[0].text -match 'exit_code=0') { Ok 'psexec_run exit_code=0' }
     else { Bad 'psexec_run exit_code=0' }
+    $runList = Exchange 'psexec_run_list' `
+        '{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"psexec_run","arguments":{"host":"127.0.0.1,127.0.0.1","command":"cmd","args":["/c","echo","list"]}}}' 13 90000
+    $listText = if ($runList) { [string]$runList.result.content[0].text } else { '' }
+    $hostCount = ([regex]::Matches($listText, '(?m)^=== 127\.0\.0\.1 ===\s*$')).Count
+    if ($runList -and $runList.result.isError -ne $true -and $listText -match 'exit_code=0' -and $hostCount -eq 2) {
+        Ok 'psexec_run comma-separated host list'
+    } else {
+        Bad "psexec_run host list: hosts=$hostCount text=[$listText]"
+    }
 }
 
 # Non-elevated: psexec_run must be rejected before spawning a child.

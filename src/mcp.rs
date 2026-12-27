@@ -1508,17 +1508,25 @@ fn build_argv(
     argv
 }
 
+/// `psexec_run` の host は単一ホスト、カンマ区切りのリスト、`*` を受け付ける。
+fn valid_run_host(host: &str) -> bool {
+    !host.is_empty()
+        && host
+            .split(',')
+            .all(|h| h == "*" || crate::share::valid_host_name(h))
+}
+
 fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
     let host = args.get("host").and_then(|v| v.as_str()).unwrap_or("");
     let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
     if host.is_empty() || command.is_empty() {
         return ok(id, tool_err_text("host と command は必須です"));
     }
-    if !crate::share::valid_host_name(host) {
+    if !valid_run_host(host) {
         return ok(
             id,
             tool_err_text(&format!(
-                "invalid host '{}': allowed characters are ASCII alphanumerics, '-', '.', '_', ':'",
+                "invalid host '{}': allowed characters are ASCII alphanumerics, '-', '.', '_', ':' (comma-separated hosts and * are supported)",
                 host
             )),
         );
@@ -2273,6 +2281,19 @@ mod tests {
         assert!(host_allowed("\\\\SRV01", &allow));
         assert!(host_allowed(" SRV01 ", &allow));
         assert!(!host_allowed("other", &allow));
+    }
+
+    #[test]
+    fn valid_run_host_accepts_lists_and_star() {
+        assert!(valid_run_host("127.0.0.1"));
+        assert!(valid_run_host("127.0.0.1,127.0.0.1"));
+        assert!(valid_run_host("srv01,srv02"));
+        assert!(valid_run_host("*"));
+        assert!(valid_run_host("*,a"));
+        assert!(!valid_run_host(""));
+        assert!(!valid_run_host("a,"));
+        assert!(!valid_run_host("bad host"));
+        assert!(!valid_run_host("*foo"));
     }
 
     #[test]
