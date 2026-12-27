@@ -128,6 +128,57 @@ pub fn to_run_options(cli: CliArgs) -> RunOptions {
     if cli.service_display_name.is_some() {
         warn_unimplemented(&mut w, "-sdname");
     }
+    if !remote_target {
+        // ローカル実行 (run_local) が実際には適用しないオプションを黙って無視しない。
+        if cli.use_system_account {
+            w.push(
+                "-s / -system: ローカル実行では無視されます（現在のユーザーで実行します）".into(),
+            );
+        }
+        if cli.interactive {
+            w.push("-i: ローカル実行では無視されます".into());
+        }
+        if cli.console {
+            w.push("-x: ローカル実行では無視されます".into());
+        }
+        if cli.run_limited {
+            w.push("-l: ローカル実行では無視されます".into());
+        }
+        if cli.elevate {
+            w.push("-h / -elevated: ローカル実行では無視されます".into());
+        }
+        if cli.background {
+            w.push("-background: ローカル実行では無視されます".into());
+        }
+        if cli.priority != ProcessPriority::Normal {
+            w.push("優先度指定: ローカル実行では無視されます".into());
+        }
+        if cli.processors.is_some() {
+            w.push("-a: ローカル実行では無視されます".into());
+        }
+        if cli.copy_files || cli.copy_to.is_some() {
+            w.push("-c: ローカル実行ではコピーを行いません（無視されます）".into());
+        }
+        if cli.user.is_some()
+            || cli.password.is_some()
+            || cli.password_file.is_some()
+            || cli.profile.is_some()
+        {
+            w.push("-u / -p / -p@ / --profile: ローカル実行では認証情報を使用しません".into());
+        }
+        if cli.service_name.is_some() {
+            w.push("-r: ローカル実行では無視されます".into());
+        }
+        if cli.timeout_seconds.is_some() {
+            w.push("-n: ローカル実行では無視されます".into());
+        }
+        if cli.no_profile {
+            w.push("-e: ローカル実行では無視されます".into());
+        }
+        if cli.dont_wait && cli.terminate_after.is_some() {
+            w.push("-d: ローカル切り離し実行では -t を無視します".into());
+        }
+    }
 
     // --parallel は 16 でクランプする。
     let mut parallel = cli.parallel;

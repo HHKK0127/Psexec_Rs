@@ -1,5 +1,6 @@
 use std::env;
 use std::fs::{File, OpenOptions};
+use std::os::windows::io::AsRawHandle;
 use std::process::{exit, Command, Stdio};
 
 use psexec_rs::cli::{
@@ -280,11 +281,37 @@ fn run_local(cli: CliArgs) -> i32 {
         };
     }
 
-    match cmd.status() {
-        Ok(s) => s.code().unwrap_or(psexec_rs::error::EXIT_INTERNAL),
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
         Err(e) => {
             psexec_rs::log_error!("failed to start '{}': {}", opts.settings.app, e);
-            psexec_rs::error::EXIT_LOCAL_SPAWN
+            return psexec_rs::error::EXIT_LOCAL_SPAWN;
+        }
+    };
+    let timeout_secs = opts.settings.timeout_secs;
+    if timeout_secs > 0 {
+        let ms = timeout_secs.saturating_mul(1000);
+        let r = unsafe {
+            windows_sys::Win32::System::Threading::WaitForSingleObject(
+                child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
+                ms,
+            )
+        };
+        if r == windows_sys::Win32::Foundation::WAIT_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            psexec_rs::log_warn!(
+                "[!] ローカル実行がタイムアウトしました（{} 秒）",
+                timeout_secs
+            );
+            return psexec_rs::error::EXIT_TIMEOUT;
+        }
+    }
+    match child.wait() {
+        Ok(s) => s.code().unwrap_or(psexec_rs::error::EXIT_INTERNAL),
+        Err(e) => {
+            psexec_rs::log_error!("failed to wait for '{}': {}", opts.settings.app, e);
+            psexec_rs::error::EXIT_INTERNAL
         }
     }
 }
@@ -348,6 +375,29 @@ mod tests {
         assert!(
             content.contains("hi"),
             "redirect output missing: {content:?}"
+        );
+    }
+
+    #[test]
+    fn local_ignored_flags_are_warned() {
+        let cli = parse_args(&["-s", "-a", "1", "-t", "2", "cmd", "/c", "echo", "x"]);
+        let opts = to_run_options(cli);
+        assert!(opts.warnings.iter().any(|w| w.contains("-s")));
+        assert!(opts.warnings.iter().any(|w| w.contains("-a")));
+        // -t はローカルでも実装済みなので「無視」警告を出さない。
+        assert!(!opts.warnings.iter().any(|w| w.contains("-t")));
+    }
+
+    #[test]
+    fn local_timeout_returns_exit_timeout() {
+        let cli = parse_args(&["-t", "1", "cmd", "/c", "ping", "-n", "6", "127.0.0.1"]);
+        let start = Instant::now();
+        let code = run_local(cli);
+        assert_eq!(code, psexec_rs::error::EXIT_TIMEOUT);
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "local timeout waited too long: {:?}",
+            start.elapsed()
         );
     }
 
