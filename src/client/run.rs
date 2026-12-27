@@ -112,6 +112,19 @@ fn redirect_hosts_error(opts: &RunOptions, hosts: &[String]) -> Option<i32> {
     }
 }
 
+/// Ctrl-C 中断が立っていれば、ホストを実行していなくても -11 を優先する。
+fn effective_exit_code(code: i32, interrupted: bool) -> i32 {
+    if interrupted {
+        crate::error::EXIT_INTERRUPTED
+    } else {
+        code
+    }
+}
+
+fn interrupted_code(code: i32) -> i32 {
+    effective_exit_code(code, INTERRUPTED.load(Ordering::Relaxed))
+}
+
 pub fn run(opts: &RunOptions) -> i32 {
     if opts.dry_run {
         return dry_run(opts);
@@ -248,6 +261,7 @@ pub fn run(opts: &RunOptions) -> i32 {
             }
         }
     }
+    code = interrupted_code(code);
     if code != 0 {
         crate::log_error!("[!] exit_code={}", code);
     }
@@ -403,12 +417,8 @@ fn run_parallel(
     });
 
     let codes = codes.into_inner().unwrap();
-    for c in codes.into_iter().flatten() {
-        if c != 0 {
-            return c;
-        }
-    }
-    0
+    let first_error = codes.into_iter().flatten().find(|&c| c != 0).unwrap_or(0);
+    interrupted_code(first_error)
 }
 
 /// `--dry-run`: 接続・サービス作成・コピーを行わず、解決結果だけを stdout に出す。
@@ -572,6 +582,14 @@ mod tests {
     use super::*;
     use crate::encoding::EncMode;
     use crate::settings::Settings;
+
+    #[test]
+    fn interrupted_overrides_success_and_failure_exit_codes() {
+        assert_eq!(effective_exit_code(0, true), crate::error::EXIT_INTERRUPTED);
+        assert_eq!(effective_exit_code(3, true), crate::error::EXIT_INTERRUPTED);
+        assert_eq!(effective_exit_code(3, false), 3);
+        assert_eq!(effective_exit_code(0, false), 0);
+    }
 
     #[test]
     fn dry_run_rejects_multi_host_with_redirect() {
