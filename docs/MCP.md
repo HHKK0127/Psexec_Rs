@@ -84,7 +84,7 @@ Claude Desktop の `claude_desktop_config.json` の例:
 | `command` | string | cmd | 必須 |
 | `args` | string[] | cmd 以降 | |
 | `system` | bool | `-s` | |
-| `interactive` | bool \| number | `-i [session]` | 入力は不可（下記の制約） |
+| `interactive` | bool \| number | `-i [session]` | 数値は 0 以上の整数（セッション ID）。bool は `-i`。入力は不可（下記の制約） |
 | `detached` | bool | `-d` | |
 | `timeout_sec` | number | `-t` | 既定 300、上限 3600 |
 | `working_dir` | string | `-w` | |

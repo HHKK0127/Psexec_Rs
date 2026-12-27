@@ -1209,6 +1209,9 @@ fn run_json(
             "error": format!("invalid host '{}': allowed characters are ASCII alphanumerics, '-', '.', '_', ':'", host)
         });
     }
+    if let Err(e) = validate_interactive(opts) {
+        return json!({"ok": false, "host": host, "error": e});
+    }
     // 文字コード（`--encoding` と同じ経路）。優先順位は opts.encoding > CLI --encoding > auto。
     // `raw` は生バイトを base64 で返す（`stdout`/`stderr` は null）。
     let encoding = match resolve_encoding(opts, default_encoding) {
@@ -1516,6 +1519,18 @@ fn valid_run_host(host: &str) -> bool {
             .all(|h| h == "*" || crate::share::valid_host_name(h))
 }
 
+/// `interactive` は bool または 0 以上の整数（セッション ID）だけを許可する。
+fn validate_interactive(args: &Value) -> Result<(), String> {
+    match args.get("interactive") {
+        None | Some(Value::Null) | Some(Value::Bool(_)) => Ok(()),
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(v) if v <= i32::MAX as u64 => Ok(()),
+            _ => Err("interactive must be a boolean or a non-negative integer session id".into()),
+        },
+        Some(_) => Err("interactive must be a boolean or a non-negative integer session id".into()),
+    }
+}
+
 fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
     let host = args.get("host").and_then(|v| v.as_str()).unwrap_or("");
     let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
@@ -1530,6 +1545,9 @@ fn tool_run(id: Value, args: &Value, ctx: &Ctx) -> Value {
                 host
             )),
         );
+    }
+    if let Err(e) = validate_interactive(args) {
+        return ok(id, tool_err_text(&e));
     }
     // 非昇格なら子を起動しない（ADMIN$ 書き込みと SCM 接続ができない）
     if !ctx.elevated {
@@ -2294,6 +2312,19 @@ mod tests {
         assert!(!valid_run_host("a,"));
         assert!(!valid_run_host("bad host"));
         assert!(!valid_run_host("*foo"));
+    }
+
+    #[test]
+    fn interactive_is_validated() {
+        assert!(validate_interactive(&json!({})).is_ok());
+        assert!(validate_interactive(&json!({"interactive": true})).is_ok());
+        assert!(validate_interactive(&json!({"interactive": false})).is_ok());
+        assert!(validate_interactive(&json!({"interactive": 0})).is_ok());
+        assert!(validate_interactive(&json!({"interactive": 42})).is_ok());
+        assert!(validate_interactive(&json!({"interactive": 1.5})).is_err());
+        assert!(validate_interactive(&json!({"interactive": -1})).is_err());
+        assert!(validate_interactive(&json!({"interactive": "1"})).is_err());
+        assert!(validate_interactive(&json!({"interactive": 2147483648u32})).is_err());
     }
 
     #[test]
