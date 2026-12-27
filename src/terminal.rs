@@ -891,6 +891,20 @@ pub(crate) fn encode_decoded_for_console(bytes: &[u8]) -> Vec<u8> {
     }
 }
 
+/// psexec_rs 自身のメッセージ（UTF-8）を、通常の stderr 書き出しと同じ
+/// `--console-encoding` の解決結果で符号化する。並列実行の capture 経路でも
+/// 非 TTY・明示 console-encoding を通常経路と一致させるために使う。
+pub(crate) fn encode_local_text(bytes: &[u8]) -> Vec<u8> {
+    encode_local_text_with(bytes, current().console_enc)
+}
+
+fn encode_local_text_with(bytes: &[u8], enc: ConsoleEnc) -> Vec<u8> {
+    match enc {
+        ConsoleEnc::Utf8 | ConsoleEnc::Raw => bytes.to_vec(),
+        ConsoleEnc::Cp932 => encode_cp932(&String::from_utf8_lossy(bytes)),
+    }
+}
+
 /// 復号済みの子出力（UTF-8）をコンソール出力 CP で符号化して stdout へ書く。
 /// 枠の VT 処理・ハイパーリンクは通さない。`--encoding raw` の素通しは呼び出し側で `out_bytes`。
 pub fn write_child(bytes: &[u8]) {
@@ -1146,6 +1160,17 @@ mod tests {
         let cp932 = encode_cp932("日本語テスト");
         let out = convert_child_for_test(EncMode::Auto, 0, &cp932);
         assert_eq!(out, "日本語テスト".as_bytes());
+    }
+
+    #[test]
+    fn local_text_encoding_respects_console_mode() {
+        let utf8 = "日本語".as_bytes();
+        assert_eq!(encode_local_text_with(utf8, ConsoleEnc::Utf8), utf8);
+        assert_eq!(encode_local_text_with(utf8, ConsoleEnc::Raw), utf8);
+        assert_eq!(
+            encode_local_text_with(utf8, ConsoleEnc::Cp932),
+            encode_cp932("日本語")
+        );
     }
 
     #[test]

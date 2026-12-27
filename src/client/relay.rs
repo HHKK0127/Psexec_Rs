@@ -686,7 +686,7 @@ pub(super) fn relay(
     };
     if !ctrl_err.is_empty() {
         if capture_console {
-            ctrl_err = crate::terminal::encode_decoded_for_console(&ctrl_err);
+            ctrl_err = crate::terminal::encode_local_text(&ctrl_err);
         }
         ctrl_err.extend_from_slice(&cap.err);
         cap.err = ctrl_err;
@@ -694,10 +694,17 @@ pub(super) fn relay(
     (code, cap)
 }
 
-/// 切り離し起動の STARTED を待つ。戻り値は `(終了コード, OEM コードページ)`。
+/// 起動確認の STARTED を待つ。戻り値は `(終了コード, OEM コードページ)`。
 /// 成功時は `(0, cp)`。timeout_secs を超えたら `(EXIT_PIPE_COMM, 0)`。
 /// FAILED を受けたらサービスが送ってきたエラーコードをそのまま返す。
-pub(super) fn wait_started(control: HANDLE, timeout_secs: u64) -> (i32, u32) {
+/// `capture` 中はサービスからの WARNING/INFO/FAILED を stdout/stderr へ直接出さず
+/// `log` に溜め、呼び出し側でホストごとのブロックにまとめる。
+pub(super) fn wait_started(
+    control: HANDLE,
+    timeout_secs: u64,
+    capture: bool,
+    log: &mut Vec<u8>,
+) -> (i32, u32) {
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         match pipes::peek_available(control) {
@@ -720,15 +727,30 @@ pub(super) fn wait_started(control: HANDLE, timeout_secs: u64) -> (i32, u32) {
             Ok(m) if m.msg_id == MSGID_FAILED => {
                 let mut r = m.reader();
                 let code = r.u32().unwrap_or(0) as i32;
-                crate::log_error!("[!] {}", r.str().unwrap_or_default());
+                let text = r.str().unwrap_or_default();
+                if capture {
+                    log.extend_from_slice(format!("[!] {}\n", text).as_bytes());
+                } else {
+                    crate::log_error!("[!] {}", text);
+                }
                 return (code, 0);
             }
             Ok(m) if m.msg_id == MSGID_WARNING => {
-                crate::log_warn!("[!] {}", m.reader().str().unwrap_or_default());
+                let text = m.reader().str().unwrap_or_default();
+                if capture {
+                    log.extend_from_slice(format!("[!] {}\n", text).as_bytes());
+                } else {
+                    crate::log_warn!("[!] {}", text);
+                }
                 continue;
             }
             Ok(m) if m.msg_id == MSGID_INFO => {
-                crate::log_info!("[info] {}", m.reader().str().unwrap_or_default());
+                let text = m.reader().str().unwrap_or_default();
+                if capture {
+                    log.extend_from_slice(format!("[info] {}\n", text).as_bytes());
+                } else {
+                    crate::log_info!("[info] {}", text);
+                }
                 continue;
             }
             Ok(_) => continue,

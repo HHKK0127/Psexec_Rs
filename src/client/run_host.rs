@@ -569,7 +569,7 @@ pub(super) fn run_host(
     CTRL_HANDLE.store(control as isize, Ordering::Relaxed);
 
     // 起動確認（通常・切り離し共通）。STARTED / FAILED / 切断 のいずれかを待つ。
-    let (started, oem_cp) = wait_started(control, 20);
+    let (started, oem_cp) = wait_started(control, 20, capture, &mut log);
     tr.mark("started");
     if started != 0 {
         CTRL_HANDLE.store(0, Ordering::Relaxed);
@@ -582,7 +582,11 @@ pub(super) fn run_host(
         drop(guard);
         drop(session);
         let cap = Capture {
-            err: log,
+            err: if capture_console {
+                crate::terminal::encode_local_text(&log)
+            } else {
+                log
+            },
             ..Default::default()
         };
         return Ok(RunOutcome {
@@ -612,7 +616,11 @@ pub(super) fn run_host(
             run_t0.elapsed().as_millis()
         );
         let cap = Capture {
-            err: log,
+            err: if capture_console {
+                crate::terminal::encode_local_text(&log)
+            } else {
+                log
+            },
             ..Default::default()
         };
         return Ok(RunOutcome {
@@ -673,7 +681,7 @@ pub(super) fn run_host(
     // run_host 自身のメッセージを子の stderr の前に置く。
     if !log.is_empty() {
         let mut merged = if capture_console {
-            crate::terminal::encode_decoded_for_console(&log)
+            crate::terminal::encode_local_text(&log)
         } else {
             log
         };

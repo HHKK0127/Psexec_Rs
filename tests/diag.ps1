@@ -489,6 +489,16 @@ if ($okSo) { Ok '-stdout writes child bytes exactly (raw byte match)' }
 else { Bad "-stdout bytes rc=$($rSo.rc) got=[$([BitConverter]::ToString($gotBytes))] exp=[$([BitConverter]::ToString($binBytes))] err=[$($rSo.err)]" }
 Remove-Item -Recurse -Force -Path $outDir -ErrorAction SilentlyContinue
 
+# 17b. --parallel non-TTY error message is UTF-8 (same as non-TTY child output).
+$rPar = Run-Cli @('--parallel', '2', '\\127.0.0.1,127.0.0.1', '-w', 'C:\Windows\win.ini', '-t', '30', 'cmd', '/c', 'echo', 'x')
+$parErr = [string]$rPar.err
+$workDirWord = -join ([char[]](0x4F5C, 0x696D, 0x30C7, 0x30A3, 0x30EC, 0x30AF, 0x30C8, 0x30EA))
+if ($rPar.rc -eq -9 -and $parErr.Contains($workDirWord) -and $parErr -match '-w:') {
+    Ok 'parallel non-TTY error message is UTF-8'
+} else {
+    Bad "parallel non-TTY stderr rc=$($rPar.rc) err=[$parErr]"
+}
+
 # 19. local stdin EOF must be propagated to the remote child (it must not wait until -t).
 $psiIn = New-Object System.Diagnostics.ProcessStartInfo
 $psiIn.FileName = $Exe

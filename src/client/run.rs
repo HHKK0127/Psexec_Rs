@@ -389,7 +389,7 @@ fn run_parallel(
                         if let Some(h) = e.hint() {
                             msg.push_str(&format!("[!] {}: {}\n", host, h));
                         }
-                        cap.err = crate::terminal::encode_decoded_for_console(msg.as_bytes());
+                        cap.err = crate::terminal::encode_local_text(msg.as_bytes());
                         (e.code(), cap)
                     }
                 };
