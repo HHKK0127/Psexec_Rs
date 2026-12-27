@@ -135,7 +135,10 @@ fn filter_pairs(wide: &[u16]) -> (Vec<u16>, usize) {
             break;
         }
     }
-    // MULTI_SZ の終端（二重 NUL）
+    // MULTI_SZ の終端（二重 NUL）。全削除で空になった場合も [0, 0] にする。
+    if kept.is_empty() {
+        kept.push(0);
+    }
     kept.push(0);
     (kept, removed)
 }
@@ -204,6 +207,14 @@ mod tests {
             kept,
             multi(&["\\??\\C:\\Temp\\foo.tmp", "\\??\\C:\\Temp\\bar.tmp"])
         );
+    }
+
+    #[test]
+    fn test_filter_pairs_all_removed_is_empty_double_nul() {
+        let input = multi(&["*1\\??\\C:\\Windows\\psexec_rs_dead_unittest_zzz.exe", ""]);
+        let (kept, removed) = filter_pairs(&input);
+        assert_eq!(removed, 1);
+        assert_eq!(kept, vec![0, 0]);
     }
 
     #[test]
