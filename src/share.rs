@@ -505,9 +505,14 @@ impl Session {
             )));
         }
 
-        // サイズ照合（部分コピーを弾く）。
-        let got_size = remote_size(&unc)
-            .ok_or_else(|| mk("copy 後のリモートファイルが見つかりません".into()))?;
+        // サイズ照合（部分コピーを弾く）。取得失敗時もコピー済みファイルを残さない。
+        let got_size = match remote_size(&unc) {
+            Some(size) => size,
+            None => {
+                delete_remote_path(&unc);
+                return Err(mk("copy 後のリモートファイルが見つかりません".into()));
+            }
+        };
         if got_size != expect_size {
             delete_remote_path(&unc);
             return Err(mk(format!(

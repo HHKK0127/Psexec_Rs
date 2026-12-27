@@ -35,6 +35,7 @@
 - **小規模な正確性修正（#127）**: `enable_privilege` の `AdjustTokenPrivileges` 前に `SetLastError(0)` を置き、`-w` は `FILE_ATTRIBUTE_DIRECTORY` を確認してファイルを拒否するようにした。`app` のコマンドライン引用を `quote_windows_arg` に統一し、`--encoding raw` は UTF-8 BOM を剥がさず保持する。(`README.md` / `README.en.md` に `auto` の判定限界も追記)
 - **パスワードを `CliArgs` / `RunOptions` でも `Zeroizing<String>` で保持する（#125）**: `-p` の値や `RunOptions` のコピーで平文の `String` がヒープに残らないようにした。
 - **パイプのサービス → クライアント方向を nonce ハンドシェイクで認証する（#126）**: サービスは起動時に 32 バイトの乱数鍵を `ProgramData\psexec_rs\auth-<suffix>.key`（SYSTEM と Administrators のみの保護 DACL）へ書き、クライアントは SMB で読む。制御パイプは `MSGID_HELLO`（nonce + client proof）と `MSGID_CHALLENGE`（server proof）で相互認証し、クライアントはサーバ証明を確認するまで `SETTINGS` を送らない。stdout / stderr は子出力の先頭にストリーム認証タグを付け、クライアントが検証する。鍵ファイルはハンドシェイク後に削除し、`verify_admin` 失敗などの途中エラーでは開いたパイプを切断して閉じる。`docs/THREAT_MODEL.md` / `docs/ARCHITECTURE.md` / README を更新した。
+- **コピー後のサイズ取得失敗時もリモートファイルを削除する（#136）**: `copy_file` の `remote_size` が `None` の失敗経路でも `delete_remote_path` を呼ぶようにした。
 - **PendingFileRenameOperations の全削除時に空 MULTI_SZ を正しく書く（#135）**: `filter_pairs` が全ペア削除で `[0,0]`（二重 NUL）を返すよう修正し、単体テストを追加。
 - **MCP の `interactive` 数値引数を検証する（#134）**: bool または 0 以上の整数（`i32::MAX` 以下）のみ許可し、小数・負数・文字列などは `psexec_run` / `psexec.run` の引数エラーにした。単体テストと `docs/MCP.md` の記述を追加。
 - **ホスト間・並列投入間の Ctrl-C でも終了コード `-11` を返す（#133）**: `run()` と `run_parallel()` の終了コード確定時に `INTERRUPTED` を確認し、未実行ホストが残っていても `EXIT_INTERRUPTED` を優先するようにした。純粋関数の単体テストを追加。
