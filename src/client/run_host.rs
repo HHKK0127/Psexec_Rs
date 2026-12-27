@@ -169,7 +169,6 @@ pub(super) fn run_host(
     } else {
         open_redirects(opts)?
     };
-    let stdin_redirected = opts.redirect_stdin.is_some() && !detach && !capture;
     // リモート exe 名は常に `psexec_rs_<hex>.exe` にする。`-r` でサービス名を固定しても
     // sweep_orphans が binPath の `psexec_rs` で自ツールと判定できるようにするため。
     let exe_base = if detach {
@@ -662,10 +661,6 @@ pub(super) fn run_host(
 
     tr.mark("relay-done");
     CTRL_HANDLE.store(0, Ordering::Relaxed);
-    if !stdin_redirected {
-        pipes::disconnect(stdin);
-        pipes::close(stdin);
-    }
     for h in [control, stdout, stderr] {
         pipes::disconnect(h);
         pipes::close(h);

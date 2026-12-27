@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use std::io::IsTerminal;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::HANDLE;
@@ -195,6 +196,40 @@ unsafe extern "system" fn on_ctrl(_t: u32) -> windows_sys::core::BOOL {
     1
 }
 
+/// 子へ渡す stdin パイプ。中継スレッドと relay 本体の双方から一度だけ閉じ、
+/// ローカル stdin の EOF を子へ伝える（二重 close を防ぐ）。
+struct StdinPipe {
+    // HANDLE は Send/Sync でないため isize に落として共有する。
+    handle: isize,
+    closed: Mutex<bool>,
+}
+
+impl StdinPipe {
+    fn new(handle: HANDLE) -> Arc<Self> {
+        Arc::new(Self {
+            handle: handle as isize,
+            closed: Mutex::new(false),
+        })
+    }
+
+    /// 閉じられていなければ書く。false なら中継を終了する。
+    fn write(&self, buf: &[u8]) -> bool {
+        let closed = self.closed.lock().unwrap_or_else(|e| e.into_inner());
+        if *closed {
+            return false;
+        }
+        pipes::write_raw(self.handle as HANDLE, buf).is_ok()
+    }
+
+    fn close(&self) {
+        let mut closed = self.closed.lock().unwrap_or_else(|e| e.into_inner());
+        if !*closed {
+            *closed = true;
+            pipes::close(self.handle as HANDLE);
+        }
+    }
+}
+
 /// `-stdin` / `-stdout` / `-stderr` で開いたローカルファイル。
 struct RedirectTarget {
     file: std::fs::File,
@@ -297,12 +332,11 @@ pub(super) fn relay(
         stdout: redirect_out,
         stderr: redirect_err,
     } = redirects;
-    let stdin_closed_by_thread = redirect_in.is_some();
     // HANDLE は Send でないため isize に落としてスレッドへ渡す。
     let in_h = win::std_handle(STD_INPUT_HANDLE) as isize;
     let out_h = win::std_handle(STD_OUTPUT_HANDLE) as isize;
     let err_h = win::std_handle(STD_ERROR_HANDLE) as isize;
-    let stdin_v = stdin as isize;
+    let stdin_pipe = StdinPipe::new(stdin);
     let stdout_v = stdout as isize;
     let stderr_v = stderr as isize;
     // 子出力の出力先がコンソールかどうか。非 TTY（リダイレクト）では UTF-8 に揃える。
@@ -312,15 +346,15 @@ pub(super) fn relay(
     // MCP の in-process 実行では STDIN が JSON-RPC チャネルなので中継しない
     // （読むとプロトコルを奪う）。CLI 実行のときだけ中継する。
     let t_in = if let Some(RedirectTarget { mut file, path }) = redirect_in {
+        let stdin_pipe = Arc::clone(&stdin_pipe);
         Some(std::thread::spawn(move || {
             use std::io::Read;
-            let stdin = stdin_v as HANDLE;
             let mut buf = [0u8; 8192];
             loop {
                 match file.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        if pipes::write_raw(stdin, &buf[..n]).is_err() {
+                        if !stdin_pipe.write(&buf[..n]) {
                             break;
                         }
                     }
@@ -331,23 +365,25 @@ pub(super) fn relay(
                 }
             }
             // EOF を子へ伝えるため、クライアント側の stdin パイプを閉じる。
-            pipes::close(stdin);
+            stdin_pipe.close();
         }))
     } else if forward_stdin {
+        let stdin_pipe = Arc::clone(&stdin_pipe);
         Some(std::thread::spawn(move || {
             let in_h = in_h as HANDLE;
-            let stdin = stdin_v as HANDLE;
             let mut buf = [0u8; 4096];
             loop {
                 match pipes::read_raw(in_h, &mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if pipes::write_raw(stdin, &buf[..n]).is_err() {
+                        if !stdin_pipe.write(&buf[..n]) {
                             break;
                         }
                     }
                 }
             }
+            // ローカル stdin の EOF を子へ伝える（これがないと子が待ち続ける）。
+            stdin_pipe.close();
         }))
     } else {
         None
@@ -637,9 +673,7 @@ pub(super) fn relay(
     for h in [stdout, stderr] {
         pipes::disconnect(h);
     }
-    if !stdin_closed_by_thread {
-        pipes::disconnect(stdin);
-    }
+    stdin_pipe.close();
     // stdin 中継はコンソール入力待ちでブロックし得るため join しない（プロセス終了で消える）。
     drop(t_in);
     let (out_buf, out_truncated) = t_out.join().unwrap_or_default();

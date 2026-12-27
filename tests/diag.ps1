@@ -489,6 +489,28 @@ if ($okSo) { Ok '-stdout writes child bytes exactly (raw byte match)' }
 else { Bad "-stdout bytes rc=$($rSo.rc) got=[$([BitConverter]::ToString($gotBytes))] exp=[$([BitConverter]::ToString($binBytes))] err=[$($rSo.err)]" }
 Remove-Item -Recurse -Force -Path $outDir -ErrorAction SilentlyContinue
 
+# 19. local stdin EOF must be propagated to the remote child (it must not wait until -t).
+$psiIn = New-Object System.Diagnostics.ProcessStartInfo
+$psiIn.FileName = $Exe
+$psiIn.Arguments = '\\127.0.0.1 -t 5 cmd /c findstr x'
+$psiIn.UseShellExecute = $false
+$psiIn.RedirectStandardInput = $true
+$psiIn.RedirectStandardOutput = $true
+$psiIn.RedirectStandardError = $true
+$psiIn.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+$psiIn.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+$pIn = [System.Diagnostics.Process]::Start($psiIn)
+$pIn.StandardInput.Close()
+$otIn = $pIn.StandardOutput.ReadToEndAsync()
+$etIn = $pIn.StandardError.ReadToEndAsync()
+$doneIn = $pIn.WaitForExit(30000)
+if (-not $doneIn) { try { $pIn.Kill() } catch {} }
+if ($doneIn -and $pIn.ExitCode -ne -10) {
+    Ok "remote child receives stdin EOF (rc=$($pIn.ExitCode))"
+} else {
+    Bad "remote stdin EOF done=$doneIn rc=$($pIn.ExitCode) out=[$($otIn.Result)] err=[$($etIn.Result)]"
+}
+
 # 18. two clients in parallel to the same host must not collide (service/exe/known).
 function Start-ParallelCli([string]$tag) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
